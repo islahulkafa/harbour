@@ -36,6 +36,12 @@ struct ThemePalette {
     ColorRgba status_warning;
     ColorRgba status_paused;
     ColorRgba status_error;
+    ColorRgba icon_blue;
+    ColorRgba icon_green;
+    ColorRgba icon_orange;
+    ColorRgba icon_red;
+    ColorRgba icon_purple;
+    ColorRgba icon_teal;
 
     [[nodiscard]] static ThemePalette Dark() noexcept;
     [[nodiscard]] static ThemePalette Light() noexcept;

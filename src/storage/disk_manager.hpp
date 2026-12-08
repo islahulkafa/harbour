@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "crypto/error.hpp"
+#include "crypto/sha256.hpp"
 #include "platform/file.hpp"
 #include "platform/thread_pool.hpp"
 #include "storage/block_cache.hpp"
@@ -43,6 +45,14 @@ struct DiskVerifyResult {
     std::uint32_t piece{0};
     bool passed{false};
     std::optional<Error> error;
+    std::vector<Sha256Hash> block_hashes;
+};
+
+struct DiskBlockHashesResult {
+    TorrentId torrent_id{0};
+    std::uint32_t piece{0};
+    std::uint64_t request_tag{0};
+    Result<std::vector<Sha256Hash>> block_hashes;
 };
 
 struct DiskCheckResult {
@@ -73,7 +83,8 @@ using DiskCompletion = std::variant<
     DiskCheckResult,
     DiskFlushResult,
     DiskMoveResult,
-    DiskFinalizeResult
+    DiskFinalizeResult,
+    DiskBlockHashesResult
 >;
 
 class DiskManager {
@@ -100,6 +111,10 @@ public:
         bool use_incomplete_ext = false
     );
     void UpdatePriorities(TorrentId id, std::vector<FilePriority> priorities);
+    void AsyncUpdatePieceLayers(
+        TorrentId id,
+        std::map<Sha256Hash, std::vector<Sha256Hash>> layers
+    );
     void UnregisterTorrent(TorrentId id);
     void ClearPieceCache(TorrentId id, std::uint32_t piece);
 
@@ -117,6 +132,11 @@ public:
         std::uint64_t request_tag = 0
     );
     void AsyncVerifyPiece(TorrentId id, std::uint32_t piece);
+    void AsyncComputePieceBlockHashes(
+        TorrentId id,
+        std::uint32_t piece,
+        std::uint64_t request_tag = 0
+    );
     void AsyncCheckExistingData(TorrentId id);
     void AsyncFlushTorrent(TorrentId id);
     void AsyncFinalizeFile(TorrentId id, std::size_t file_index);

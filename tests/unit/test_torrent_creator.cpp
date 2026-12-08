@@ -35,6 +35,7 @@ TEST(TorrentCreatorTest, CreatesSingleAndMultiFileTorrentsAndSupportsCancel) {
     opts.source_path = root / "bundle";
     opts.tracker_tiers = {{"http://tracker1.local/announce"}, {"udp://tracker2.local:6969"}};
     opts.piece_length = 16384U;
+    opts.version = TorrentVersion::V1;
     opts.is_private = true;
     opts.comment = "Created by test";
 

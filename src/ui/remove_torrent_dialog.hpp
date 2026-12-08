@@ -3,6 +3,7 @@
 #include "storage/disk_manager.hpp"
 #include "ui/animation.hpp"
 #include "ui/theme.hpp"
+#include "ui/win32_window.hpp"
 
 #include "include/core/SkCanvas.h"
 #include "include/core/SkFont.h"
@@ -44,6 +45,7 @@ public:
     bool OnKeyDown(std::uint32_t vk);
     bool StepAnimation(float dt_sec, bool animations_enabled) noexcept;
     [[nodiscard]] bool IsAnimating() const noexcept;
+    [[nodiscard]] CursorShape CursorForPoint(float x, float y) const noexcept;
 
     [[nodiscard]] std::optional<RemoveTorrentDecision> TakeDecision();
 

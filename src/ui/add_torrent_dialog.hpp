@@ -6,6 +6,7 @@
 #include "ui/animation.hpp"
 #include "ui/theme.hpp"
 #include "ui/widget_state.hpp"
+#include "ui/win32_window.hpp"
 
 #include "include/core/SkCanvas.h"
 #include "include/core/SkFont.h"
@@ -72,6 +73,7 @@ public:
     bool OnChar(std::uint32_t codepoint);
     bool StepAnimation(float dt_sec, bool animations_enabled) noexcept;
     [[nodiscard]] bool IsAnimating() const noexcept;
+    [[nodiscard]] CursorShape CursorForPoint(float x, float y) const noexcept;
 
     [[nodiscard]] std::optional<AddTorrentSubmission> TakeSubmission();
 
@@ -103,6 +105,9 @@ private:
     SkRect file_list_rect_{};
     float mouse_x_{0.0F};
     float mouse_y_{0.0F};
+    float win_w_{540.0F};
+    float win_h_{460.0F};
+    DropdownState dropdown_;
 };
 
 } // namespace harbour

@@ -21,6 +21,7 @@ add_library(harbour_core STATIC
     core/version.cpp
     crypto/sha1.cpp
     crypto/sha256.cpp
+    crypto/merkle_tree.cpp
     crypto/rc4.cpp
     crypto/bigint.cpp
     crypto/random.cpp

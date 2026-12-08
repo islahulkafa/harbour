@@ -514,6 +514,9 @@ TorrentSession* Session::FindTorrentByHash(const InfoHash& hash) {
         if (ts->Hash() == hash) {
             return ts.get();
         }
+        if (const auto sec = ts->SecondarySwarmHash(); sec.has_value() && *sec == hash) {
+            return ts.get();
+        }
     }
     return nullptr;
 }
@@ -615,11 +618,16 @@ void Session::ProcessCommands() {
             ts->InitializeWithMeta(std::move(c->meta), std::move(c->priorities));
             if (dht_ && !ts->IsPrivate()) {
                 dht_->StartGetPeersLookup(ts->Hash(), bound_listen_port_.load(), true);
+                if (const auto sec = ts->SecondarySwarmHash(); sec.has_value()) {
+                    dht_->StartGetPeersLookup(*sec, bound_listen_port_.load(), true);
+                }
             }
             torrents_.insert_or_assign(c->id, std::move(ts));
             need_rebalance = true;
         } else if (auto* c = std::get_if<CmdAddMagnet>(&cmd)) {
-            if (FindTorrentByHash(c->magnet.info_hash) != nullptr) {
+            if (FindTorrentByHash(c->magnet.info_hash) != nullptr ||
+                (c->magnet.info_hash_v2.has_value() &&
+                 FindTorrentByHash(TruncateV2InfoHash(*c->magnet.info_hash_v2)) != nullptr)) {
                 continue;
             }
             std::vector<std::vector<std::string>> tiers;
@@ -641,6 +649,7 @@ void Session::ProcessCommands() {
                 *trackers_,
                 *poller_
             );
+            ts->SetSwarmHashes(c->magnet.info_hash_v1, c->magnet.info_hash_v2);
             WireTorrentCallbacks(*ts);
             ts->SetCategory(std::move(c->category));
             ts->SetQueuePosition(NextQueuePosition());
@@ -996,9 +1005,12 @@ Session::InboundStep Session::StepInboundHandshake(PeerConnection& peer) {
             return InboundStep::Failed;
         }
         std::vector<InfoHash> hashes;
-        hashes.reserve(torrents_.size());
+        hashes.reserve(torrents_.size() * 2U);
         for (const auto& [_, ts] : torrents_) {
             hashes.push_back(ts->Hash());
+            if (const auto sec = ts->SecondarySwarmHash(); sec.has_value()) {
+                hashes.push_back(*sec);
+            }
         }
         peer.mse_responder = std::make_unique<MseResponder>(std::move(hashes));
         peer.SetState(PeerState::MseHandshaking);
@@ -1051,11 +1063,14 @@ Session::InboundStep Session::StepInboundHandshake(PeerConnection& peer) {
         }
         peer.ConsumeRx(kHandshakeSize);
         peer.SetPeerHandshake(hs);
+        peer.peer_supports_v2 = hs.SupportsV2();
+        peer.negotiated_info_hash = hs.info_hash;
         peer.SetState(PeerState::Active);
 
         PeerHandshake reply{};
         reply.SetSupportsExtensions(true);
         reply.SetSupportsDht(!target->IsPrivate() && settings_.enable_dht && !dht_);
+        reply.SetSupportsV2(target->HasV2());
         reply.info_hash = hs.info_hash;
         reply.peer_id = local_peer_id_;
         peer.QueueRawSend(EncodeHandshake(reply));
@@ -1221,6 +1236,9 @@ void Session::ReactorLoop(std::stop_token stop_token) {
             for (const auto& [_, ts] : torrents_) {
                 if (!ts->IsPrivate() && ts->State() != TorrentState::Paused) {
                     pub_hashes.push_back(ts->Hash());
+                    if (const auto sec = ts->SecondarySwarmHash(); sec.has_value()) {
+                        pub_hashes.push_back(*sec);
+                    }
                 }
             }
             lsd_->Announce(bound_listen_port_.load(), pub_hashes);
@@ -1315,6 +1333,9 @@ bool ValidateResumeAgainstDisk(
         any_have = true;
         const auto slices = mapper.MapPieceRange(p, 0U, meta.PieceSize(p));
         for (const auto& s : slices) {
+            if (s.is_pad) {
+                continue;
+            }
             const FilePriority prio = s.file_index < resume.file_priorities.size()
                 ? resume.file_priorities[s.file_index]
                 : FilePriority::Normal;
@@ -1355,6 +1376,21 @@ std::vector<std::byte> RebuildTorrentFileBytes(const TorrentMeta& meta) {
             alist.emplace_back(std::move(tl));
         }
         root.emplace("announce-list", BencodeValue{std::move(alist)});
+    }
+    if (!meta.piece_layers.empty()) {
+        BencodeDict pl;
+        for (const auto& [root_hash, layer] : meta.piece_layers) {
+            std::string raw;
+            raw.reserve(layer.size() * 32U);
+            for (const auto& h : layer) {
+                raw.append(reinterpret_cast<const char*>(h.data()), 32U);
+            }
+            pl.emplace(
+                std::string(reinterpret_cast<const char*>(root_hash.data()), 32U),
+                BencodeValue{std::move(raw)}
+            );
+        }
+        root.emplace("piece layers", BencodeValue{std::move(pl)});
     }
     root.emplace("info", std::move(*decoded_info));
     return EncodeBencode(BencodeValue{std::move(root)});
@@ -1433,6 +1469,11 @@ void Session::LoadPersistedState() {
                     save_path = rdec->save_path;
                 }
                 prios = rdec->file_priorities;
+                for (const auto& [root_hash, layer] : rdec->piece_layers) {
+                    if (!meta->piece_layers.contains(root_hash)) {
+                        meta->piece_layers.emplace(root_hash, layer);
+                    }
+                }
                 if (!ValidateResumeAgainstDisk(*meta, *rdec, save_path)) {
                     rdec->have_pieces.clear();
                 }

@@ -271,7 +271,7 @@ void TorrentOptionsDialog::Draw(
         y += 42.0F;
 
         list_rect_ = SkRect::MakeLTRB(content.left(), y, content.right(), ok_btn_.top() - 28.0F);
-        const SkRRect frame = SkRRect::MakeRectXY(list_rect_, 6.0F, 6.0F);
+        const SkRRect frame = SkRRect::MakeRectXY(list_rect_, 2.0F, 2.0F);
         SkPaint lbg;
         lbg.setColor(ToSkColor(palette.bg_canvas));
         canvas->drawRRect(frame, lbg);
@@ -306,13 +306,13 @@ void TorrentOptionsDialog::Draw(
             if (sel.has_value() && *sel == i) {
                 SkPaint sbg;
                 sbg.setColor(ToSkColor(palette.bg_selected));
-                canvas->drawRRect(SkRRect::MakeRectXY(row, 4.0F, 4.0F), sbg);
+                canvas->drawRRect(SkRRect::MakeRectXY(row, 2.0F, 2.0F), sbg);
             }
             DrawTextBox(
                 canvas,
                 items[i],
                 body_font,
-                palette.text_primary,
+                (sel.has_value() && *sel == i) ? palette.text_on_accent : palette.text_primary,
                 SkRect::MakeLTRB(row.left() + 8.0F, row.top(), row.right() - 8.0F, row.bottom()),
                 TextAlign::Left,
                 true
@@ -366,6 +366,26 @@ bool TorrentOptionsDialog::OnMouseMove(float x, float y) {
     mouse_y_ = y;
     hovered_tab_ = HitTestTabBar(tab_bar_rect_, kOptionTabs.size(), x, y);
     return true;
+}
+
+CursorShape TorrentOptionsDialog::CursorForPoint(float x, float y) const noexcept {
+    if (!open_) {
+        return CursorShape::Arrow;
+    }
+    if (dl_rect_.contains(x, y) || ul_rect_.contains(x, y) ||
+        ratio_ovr_rect_.contains(x, y) || time_ovr_rect_.contains(x, y) ||
+        peer_rect_.contains(x, y) || tracker_rect_.contains(x, y) ||
+        webseed_rect_.contains(x, y)) {
+        return CursorShape::IBeam;
+    }
+    if (HitTestTabBar(tab_bar_rect_, kOptionTabs.size(), x, y).has_value() ||
+        ok_btn_.contains(x, y) || cancel_btn_.contains(x, y) ||
+        add_peer_btn_.contains(x, y) || add_tracker_btn_.contains(x, y) ||
+        remove_tracker_btn_.contains(x, y) || add_webseed_btn_.contains(x, y) ||
+        remove_webseed_btn_.contains(x, y) || list_rect_.contains(x, y)) {
+        return CursorShape::Hand;
+    }
+    return CursorShape::Arrow;
 }
 
 bool TorrentOptionsDialog::OnMouseDown(float x, float y) {

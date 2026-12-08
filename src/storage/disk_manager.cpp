@@ -3,9 +3,57 @@
 #include <algorithm>
 #include <cstring>
 
+#include "crypto/merkle_tree.hpp"
 #include "crypto/sha1.hpp"
 
 namespace harbour {
+
+namespace {
+
+[[nodiscard]] bool VerifyPieceBytes(
+    const TorrentMeta& meta,
+    std::uint32_t piece,
+    std::span<const std::byte> piece_bytes,
+    std::vector<Sha256Hash>* out_block_hashes
+) {
+    if (meta.HasV2()) {
+        if (const auto fidx = meta.FileIndexForPiece(piece);
+            fidx.has_value() && meta.files[*fidx].pieces_root.has_value()) {
+            const auto& file = meta.files[*fidx];
+            const std::uint32_t local_piece = piece - file.first_piece;
+            const std::uint64_t file_rem =
+                file.length - static_cast<std::uint64_t>(local_piece) * meta.piece_length;
+            const std::size_t real_len =
+                static_cast<std::size_t>(std::min<std::uint64_t>(piece_bytes.size(), file_rem));
+            const auto real_span = piece_bytes.subspan(0, real_len);
+
+            std::optional<Sha256Hash> expected_root;
+            if (file.length <= meta.piece_length) {
+                expected_root = *file.pieces_root;
+            } else if (const auto pl_it = meta.piece_layers.find(*file.pieces_root);
+                       pl_it != meta.piece_layers.end() && local_piece < pl_it->second.size()) {
+                expected_root = pl_it->second[local_piece];
+            }
+
+            if (expected_root.has_value()) {
+                auto blocks = ComputeBlockHashes(real_span);
+                const bool ok =
+                    ComputePieceRootFromBlocks(blocks, meta.piece_length, file.length > meta.piece_length) ==
+                    *expected_root;
+                if (!ok && out_block_hashes != nullptr) {
+                    *out_block_hashes = std::move(blocks);
+                }
+                return ok;
+            }
+        }
+    }
+    if (piece < meta.piece_hashes.size()) {
+        return Sha1Digest(piece_bytes) == meta.piece_hashes[piece];
+    }
+    return false;
+}
+
+} // namespace
 
 DiskManager::DiskManager(
     std::size_t /*io_threads*/,
@@ -69,7 +117,7 @@ std::filesystem::path DiskManager::ResolvePhysicalPath(
 }
 
 Result<void> DiskManager::FinalizeFileLocked(TorrentStorage& st, std::size_t file_index) {
-    if (file_index >= st.mapper.Meta().files.size()) {
+    if (file_index >= st.mapper.Meta().files.size() || st.mapper.Meta().files[file_index].is_pad) {
         return {};
     }
     if (!st.use_incomplete_ext ||
@@ -108,6 +156,24 @@ void DiskManager::UpdatePriorities(TorrentId id, std::vector<FilePriority> prior
         }
         if (st) {
             st->priorities = std::move(prios);
+        }
+    });
+}
+
+void DiskManager::AsyncUpdatePieceLayers(
+    TorrentId id,
+    std::map<Sha256Hash, std::vector<Sha256Hash>> layers
+) {
+    pool_.Enqueue([this, id, layers = std::move(layers)]() mutable {
+        std::shared_ptr<TorrentStorage> st;
+        {
+            std::scoped_lock lock(registry_mutex_);
+            if (auto it = torrents_.find(id); it != torrents_.end()) {
+                st = it->second;
+            }
+        }
+        if (st) {
+            st->mapper.SetPieceLayers(std::move(layers));
         }
     });
 }
@@ -159,6 +225,9 @@ Result<void> DiskManager::WriteRangeToStorage(
     for (const auto& s : slices) {
         const auto chunk = data.subspan(cursor, static_cast<std::size_t>(s.length));
         cursor += static_cast<std::size_t>(s.length);
+        if (s.is_pad) {
+            continue;
+        }
 
         const FilePriority prio = s.file_index < st.priorities.size()
             ? st.priorities[s.file_index]
@@ -217,6 +286,9 @@ Result<std::vector<std::byte>> DiskManager::ReadRangeFromStorage(
     for (const auto& s : slices) {
         const auto dst = std::span<std::byte>(out.data() + cursor, static_cast<std::size_t>(s.length));
         cursor += static_cast<std::size_t>(s.length);
+        if (s.is_pad) {
+            continue;
+        }
 
         const FilePriority prio = s.file_index < st.priorities.size()
             ? st.priorities[s.file_index]
@@ -370,22 +442,62 @@ void DiskManager::AsyncVerifyPiece(TorrentId id, std::uint32_t piece) {
                 id,
                 piece,
                 false,
-                Error(ErrorCode::OutOfRange, "Piece index out of range")
+                Error(ErrorCode::OutOfRange, "Piece index out of range"),
+                {}
             });
             return;
         }
 
         auto piece_bytes = AssemblePiece(*st, piece, false);
         if (!piece_bytes) {
-            PushCompletion(DiskVerifyResult{id, piece, false, piece_bytes.error()});
+            PushCompletion(DiskVerifyResult{id, piece, false, piece_bytes.error(), {}});
             return;
         }
-        const auto digest = Sha1Digest(*piece_bytes);
-        const bool ok = (digest == st->mapper.Meta().piece_hashes[piece]);
+        std::vector<Sha256Hash> block_hashes;
+        const bool ok = VerifyPieceBytes(st->mapper.Meta(), piece, *piece_bytes, &block_hashes);
         if (!ok) {
             st->cache.ClearPiece(piece);
         }
-        PushCompletion(DiskVerifyResult{id, piece, ok, std::nullopt});
+        PushCompletion(DiskVerifyResult{id, piece, ok, std::nullopt, std::move(block_hashes)});
+    });
+}
+
+void DiskManager::AsyncComputePieceBlockHashes(
+    TorrentId id,
+    std::uint32_t piece,
+    std::uint64_t request_tag
+) {
+    pool_.Enqueue([this, id, piece, request_tag]() {
+        std::shared_ptr<TorrentStorage> st;
+        {
+            std::scoped_lock lock(registry_mutex_);
+            if (auto it = torrents_.find(id); it != torrents_.end()) {
+                st = it->second;
+            }
+        }
+        if (!st) {
+            PushCompletion(DiskBlockHashesResult{
+                id, piece, request_tag, MakeError(ErrorCode::NotFound, "Torrent not registered")
+            });
+            return;
+        }
+        auto bytes = AssemblePiece(*st, piece, true);
+        if (!bytes) {
+            PushCompletion(DiskBlockHashesResult{id, piece, request_tag, std::unexpected(bytes.error())});
+            return;
+        }
+        const auto& meta = st->mapper.Meta();
+        std::size_t real_len = bytes->size();
+        if (const auto fidx = meta.FileIndexForPiece(piece); fidx.has_value()) {
+            const auto& f = meta.files[*fidx];
+            const std::uint32_t local_piece = piece - f.first_piece;
+            const std::uint64_t file_rem =
+                f.length - static_cast<std::uint64_t>(local_piece) * meta.piece_length;
+            real_len = static_cast<std::size_t>(std::min<std::uint64_t>(bytes->size(), file_rem));
+        }
+        PushCompletion(DiskBlockHashesResult{
+            id, piece, request_tag, ComputeBlockHashes(std::span<const std::byte>(bytes->data(), real_len))
+        });
     });
 }
 
@@ -411,7 +523,7 @@ void DiskManager::AsyncCheckExistingData(TorrentId id) {
         std::vector<bool> have(count, false);
         for (std::uint32_t p = 0; p < count; ++p) {
             auto bytes = AssemblePiece(*st, p, true);
-            if (bytes.has_value() && Sha1Digest(*bytes) == st->mapper.Meta().piece_hashes[p]) {
+            if (bytes.has_value() && VerifyPieceBytes(st->mapper.Meta(), p, *bytes, nullptr)) {
                 have[p] = true;
             }
         }
@@ -498,6 +610,9 @@ void DiskManager::AsyncMoveTorrent(TorrentId id, std::filesystem::path new_save_
 
         for (std::size_t i = 0; i < st->mapper.Meta().files.size(); ++i) {
             const auto& f = st->mapper.Meta().files[i];
+            if (f.is_pad) {
+                continue;
+            }
             const std::filesystem::path final_src = old_root / f.relative_path;
             std::filesystem::path inc_src = final_src;
             inc_src += ".!hb";

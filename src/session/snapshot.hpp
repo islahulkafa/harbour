@@ -56,7 +56,9 @@ struct FileSnapshot {
 
 struct TorrentSnapshot {
     TorrentId id{0};
+    TorrentVersion version{TorrentVersion::V1};
     std::string info_hash_hex;
+    std::string info_hash_v2_hex;
     std::string magnet_uri;
     std::string name;
     std::string save_path;

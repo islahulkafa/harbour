@@ -134,6 +134,43 @@ std::vector<std::byte> EncodeWireMessage(const WireMessage& msg) {
         WriteBe16(out.data() + 5, m->listen_port);
         return out;
     }
+    if (const auto* m = std::get_if<WireHashRequest>(&msg)) {
+        std::vector<std::byte> out(53);
+        WriteBe32(out.data(), 49U);
+        out[4] = std::byte{21};
+        std::memcpy(out.data() + 5, m->pieces_root.data(), 32U);
+        WriteBe32(out.data() + 37, m->base_layer);
+        WriteBe32(out.data() + 41, m->index);
+        WriteBe32(out.data() + 45, m->length);
+        WriteBe32(out.data() + 49, m->proof_layers);
+        return out;
+    }
+    if (const auto* m = std::get_if<WireHashes>(&msg)) {
+        const std::size_t hashes_bytes = m->hashes.size() * 32U;
+        std::vector<std::byte> out(53U + hashes_bytes);
+        WriteBe32(out.data(), static_cast<std::uint32_t>(49U + hashes_bytes));
+        out[4] = std::byte{22};
+        std::memcpy(out.data() + 5, m->pieces_root.data(), 32U);
+        WriteBe32(out.data() + 37, m->base_layer);
+        WriteBe32(out.data() + 41, m->index);
+        WriteBe32(out.data() + 45, m->length);
+        WriteBe32(out.data() + 49, m->proof_layers);
+        for (std::size_t i = 0; i < m->hashes.size(); ++i) {
+            std::memcpy(out.data() + 53U + i * 32U, m->hashes[i].data(), 32U);
+        }
+        return out;
+    }
+    if (const auto* m = std::get_if<WireHashReject>(&msg)) {
+        std::vector<std::byte> out(53);
+        WriteBe32(out.data(), 49U);
+        out[4] = std::byte{23};
+        std::memcpy(out.data() + 5, m->pieces_root.data(), 32U);
+        WriteBe32(out.data() + 37, m->base_layer);
+        WriteBe32(out.data() + 41, m->index);
+        WriteBe32(out.data() + 45, m->length);
+        WriteBe32(out.data() + 49, m->proof_layers);
+        return out;
+    }
     const auto& m = std::get<WireExtended>(msg);
     std::vector<std::byte> out(6 + m.payload.size());
     WriteBe32(out.data(), static_cast<std::uint32_t>(2U + m.payload.size()));
@@ -220,6 +257,53 @@ Result<std::optional<WireMessage>> TryDecodeWireMessage(
             std::to_integer<std::uint8_t>(payload[0]),
             std::vector<std::byte>(payload.begin() + 1, payload.end())
         }};
+    case 21: {
+        if (payload.size() != 48U) {
+            return MakeError(ErrorCode::ProtocolError, "Invalid HashRequest length");
+        }
+        WireHashRequest hr;
+        std::memcpy(hr.pieces_root.data(), payload.data(), 32U);
+        hr.base_layer = ReadBe32(payload.data() + 32);
+        hr.index = ReadBe32(payload.data() + 36);
+        hr.length = ReadBe32(payload.data() + 40);
+        hr.proof_layers = ReadBe32(payload.data() + 44);
+        if (hr.length == 0U || hr.length > 512U) {
+            return MakeError(ErrorCode::ProtocolError, "Invalid HashRequest block count");
+        }
+        return std::optional<WireMessage>{std::move(hr)};
+    }
+    case 22: {
+        if (payload.size() < 48U || ((payload.size() - 48U) % 32U) != 0U) {
+            return MakeError(ErrorCode::ProtocolError, "Invalid Hashes length");
+        }
+        WireHashes hs;
+        std::memcpy(hs.pieces_root.data(), payload.data(), 32U);
+        hs.base_layer = ReadBe32(payload.data() + 32);
+        hs.index = ReadBe32(payload.data() + 36);
+        hs.length = ReadBe32(payload.data() + 40);
+        hs.proof_layers = ReadBe32(payload.data() + 44);
+        const std::size_t n = (payload.size() - 48U) / 32U;
+        if (hs.length == 0U || hs.length > 512U || n < hs.length) {
+            return MakeError(ErrorCode::ProtocolError, "Invalid Hashes count");
+        }
+        hs.hashes.resize(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            std::memcpy(hs.hashes[i].data(), payload.data() + 48U + i * 32U, 32U);
+        }
+        return std::optional<WireMessage>{std::move(hs)};
+    }
+    case 23: {
+        if (payload.size() != 48U) {
+            return MakeError(ErrorCode::ProtocolError, "Invalid HashReject length");
+        }
+        WireHashReject hr;
+        std::memcpy(hr.pieces_root.data(), payload.data(), 32U);
+        hr.base_layer = ReadBe32(payload.data() + 32);
+        hr.index = ReadBe32(payload.data() + 36);
+        hr.length = ReadBe32(payload.data() + 40);
+        hr.proof_layers = ReadBe32(payload.data() + 44);
+        return std::optional<WireMessage>{std::move(hr)};
+    }
     default:
         return MakeError(ErrorCode::ProtocolError, "Unknown BitTorrent wire message ID");
     }

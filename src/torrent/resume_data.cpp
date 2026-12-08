@@ -97,6 +97,27 @@ std::vector<std::byte> EncodeResumeData(const ResumeData& resume) {
     );
     dict.emplace("final_save_path", BencodeValue{resume.final_save_path});
     dict.emplace("uses_inc_ext", BencodeValue{std::int64_t{resume.uses_incomplete_ext ? 1 : 0}});
+    if (resume.info_hash_v2.has_value()) {
+        dict.emplace(
+            "info_hash_v2",
+            BencodeValue{std::string(reinterpret_cast<const char*>(resume.info_hash_v2->data()), 32U)}
+        );
+    }
+    if (!resume.piece_layers.empty()) {
+        BencodeDict pl;
+        for (const auto& [root, hashes] : resume.piece_layers) {
+            std::string raw;
+            raw.reserve(hashes.size() * 32U);
+            for (const auto& h : hashes) {
+                raw.append(reinterpret_cast<const char*>(h.data()), 32U);
+            }
+            pl.emplace(
+                std::string(reinterpret_cast<const char*>(root.data()), 32U),
+                BencodeValue{std::move(raw)}
+            );
+        }
+        dict.emplace("piece_layers", BencodeValue{std::move(pl)});
+    }
 
     return EncodeBencode(BencodeValue{std::move(dict)});
 }
@@ -209,6 +230,27 @@ Result<ResumeData> DecodeResumeData(std::span<const std::byte> data) {
     }
     if (const auto it = dict->find("uses_inc_ext"); it != dict->end() && it->second.IsInt()) {
         out.uses_incomplete_ext = (*it->second.AsInt() != 0);
+    }
+    if (const auto it = dict->find("info_hash_v2");
+        it != dict->end() && it->second.IsBytes() && it->second.AsBytes()->size() == 32U) {
+        Sha256Hash v2{};
+        std::memcpy(v2.data(), it->second.AsBytes()->data(), 32U);
+        out.info_hash_v2 = v2;
+    }
+    if (const auto it = dict->find("piece_layers"); it != dict->end() && it->second.IsDict()) {
+        for (const auto& [k, v] : *it->second.AsDict()) {
+            if (k.size() != 32U || !v.IsBytes() || (v.AsBytes()->size() % 32U) != 0U) {
+                continue;
+            }
+            Sha256Hash root{};
+            std::memcpy(root.data(), k.data(), 32U);
+            const std::size_t n = v.AsBytes()->size() / 32U;
+            std::vector<Sha256Hash> layer(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                std::memcpy(layer[i].data(), v.AsBytes()->data() + i * 32U, 32U);
+            }
+            out.piece_layers.emplace(root, std::move(layer));
+        }
     }
 
     return out;

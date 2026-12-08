@@ -337,4 +337,65 @@ std::string FormatEta(std::uint64_t seconds) {
     return buf;
 }
 
+void DropdownState::Close() noexcept {
+    open = false;
+    popup_rect = {};
+    item_rects.clear();
+}
+
+std::optional<std::size_t> DropdownState::HitTestItem(float x, float y) const noexcept {
+    if (!open) {
+        return std::nullopt;
+    }
+    for (std::size_t i = 0; i < item_rects.size(); ++i) {
+        if (item_rects[i].Contains(x, y)) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+void LayoutDropdownPopup(
+    DropdownState& state,
+    UiRect trigger,
+    float window_w,
+    float window_h,
+    float item_h,
+    float min_w
+) noexcept {
+    state.trigger_rect = trigger;
+    state.item_rects.clear();
+    if (state.options.empty()) {
+        state.open = false;
+        state.popup_rect = {};
+        return;
+    }
+    const float w = std::max(trigger.w, min_w);
+    const float h = static_cast<float>(state.options.size()) * item_h;
+    float x = trigger.x;
+    if (x + w > window_w - 6.0F) {
+        x = std::max(6.0F, window_w - w - 6.0F);
+    }
+    float y = trigger.y + trigger.h + 2.0F;
+    if (y + h > window_h - 6.0F) {
+        const float above_y = trigger.y - h - 2.0F;
+        if (above_y >= 6.0F) {
+            y = above_y;
+        } else {
+            y = std::max(6.0F, window_h - h - 6.0F);
+        }
+    }
+    state.popup_rect = UiRect{x, y, w, h};
+    state.item_rects.reserve(state.options.size());
+    for (std::size_t i = 0; i < state.options.size(); ++i) {
+        state.item_rects.push_back(UiRect{
+            x,
+            y + static_cast<float>(i) * item_h,
+            w,
+            item_h
+        });
+    }
+    state.open = true;
+}
+
 } // namespace harbour

@@ -267,19 +267,29 @@ void Win32Window::SetWindowTitle(const std::wstring& title) noexcept {
     }
 }
 
+static const wchar_t* CursorResourceFor(CursorShape shape) noexcept {
+    switch (shape) {
+    case CursorShape::Hand:
+        return IDC_HAND;
+    case CursorShape::IBeam:
+        return IDC_IBEAM;
+    case CursorShape::SizeWE:
+        return IDC_SIZEWE;
+    case CursorShape::SizeNS:
+        return IDC_SIZENS;
+    case CursorShape::Arrow:
+    default:
+        return IDC_ARROW;
+    }
+}
+
 void Win32Window::SetCursorShape(CursorShape shape) noexcept {
     if (cursor_shape_ == shape) {
         return;
     }
     cursor_shape_ = shape;
     if (hwnd_ != nullptr) {
-        const wchar_t* res = IDC_ARROW;
-        if (shape == CursorShape::SizeWE) {
-            res = IDC_SIZEWE;
-        } else if (shape == CursorShape::SizeNS) {
-            res = IDC_SIZENS;
-        }
-        SetCursor(LoadCursorW(nullptr, res));
+        SetCursor(LoadCursorW(nullptr, CursorResourceFor(shape)));
     }
 }
 
@@ -632,13 +642,7 @@ LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
     }
     case WM_SETCURSOR: {
         if (LOWORD(lparam) == HTCLIENT) {
-            const wchar_t* res = IDC_ARROW;
-            if (cursor_shape_ == CursorShape::SizeWE) {
-                res = IDC_SIZEWE;
-            } else if (cursor_shape_ == CursorShape::SizeNS) {
-                res = IDC_SIZENS;
-            }
-            SetCursor(LoadCursorW(nullptr, res));
+            SetCursor(LoadCursorW(nullptr, CursorResourceFor(cursor_shape_)));
             return TRUE;
         }
         break;

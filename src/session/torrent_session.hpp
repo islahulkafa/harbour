@@ -114,6 +114,17 @@ public:
     [[nodiscard]] bool OwnsSocket(NativeSocketHandle handle) const noexcept;
     [[nodiscard]] TorrentId Id() const noexcept { return id_; }
     [[nodiscard]] const InfoHash& Hash() const noexcept { return info_hash_; }
+    [[nodiscard]] std::optional<InfoHash> SecondarySwarmHash() const noexcept;
+    [[nodiscard]] bool HasV2() const noexcept {
+        return info_hash_v2_.has_value() || (meta_.has_value() && meta_->HasV2());
+    }
+    void SetSwarmHashes(
+        std::optional<InfoHash> v1_hash,
+        std::optional<Sha256Hash> v2_hash
+    ) noexcept {
+        info_hash_v1_ = v1_hash;
+        info_hash_v2_ = v2_hash;
+    }
     [[nodiscard]] TorrentState State() const noexcept { return state_; }
     [[nodiscard]] bool IsPrivate() const noexcept {
         return meta_.has_value() && meta_->is_private;
@@ -143,6 +154,8 @@ private:
     void BroadcastHave(std::uint32_t piece);
     void EmitCompletionNotice();
     void FinalizeCompletedFilesForPiece(std::uint32_t piece);
+    void InitMissingPieceLayers();
+    void RequestMissingPieceLayers(PeerConnection& peer);
     void FlushAndUpdatePeer(PeerConnection& peer);
     void RemovePeer(std::uint64_t peer_id);
     void RequestTrackerAnnounce(TrackerEvent event, std::uint16_t listen_port);
@@ -150,6 +163,8 @@ private:
 
     TorrentId id_;
     InfoHash info_hash_;
+    std::optional<InfoHash> info_hash_v1_;
+    std::optional<Sha256Hash> info_hash_v2_;
     std::string display_name_;
     std::filesystem::path save_path_;
     std::vector<std::vector<std::string>> tracker_tiers_;
@@ -227,6 +242,37 @@ private:
     std::chrono::steady_clock::time_point next_pex_{std::chrono::steady_clock::now() + std::chrono::seconds(60)};
     std::chrono::steady_clock::time_point last_tick_{std::chrono::steady_clock::now()};
     std::uint32_t announce_interval_sec_{60};
+
+    struct PendingPieceLayerReq {
+        Sha256Hash pieces_root{};
+        std::uint32_t piece_count{0};
+        std::uint32_t next_index{0};
+        std::vector<Sha256Hash> collected;
+        bool in_flight{false};
+        std::uint64_t peer_id{0};
+        std::chrono::steady_clock::time_point sent_at{};
+    };
+    struct PendingBlockRecovery {
+        std::uint32_t piece{0};
+        Sha256Hash pieces_root{};
+        Sha256Hash expected_piece_root{};
+        bool pad_to_piece_length{false};
+        std::vector<Sha256Hash> local_block_hashes;
+        std::uint64_t peer_id{0};
+        std::chrono::steady_clock::time_point sent_at{};
+    };
+    struct OutboundBlockHashReq {
+        std::uint64_t peer_id{0};
+        Sha256Hash pieces_root{};
+        std::uint32_t index{0};
+        std::uint32_t length{0};
+        std::uint32_t proof_layers{0};
+    };
+
+    std::vector<PendingPieceLayerReq> pending_layer_reqs_;
+    std::unordered_map<std::uint32_t, PendingBlockRecovery> pending_block_recovery_;
+    std::unordered_map<std::uint64_t, OutboundBlockHashReq> outbound_block_hash_reqs_;
+    std::uint64_t next_hash_req_tag_{1};
 };
 
 } // namespace harbour

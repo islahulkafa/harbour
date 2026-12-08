@@ -83,6 +83,8 @@ void AddTorrentDialog::Draw(
     if (!IsOpen() || canvas == nullptr) {
         return;
     }
+    win_w_ = win_w;
+    win_h_ = win_h;
 
     canvas->clear(ToSkColor(palette.bg_surface));
     const SkRect content =
@@ -92,7 +94,7 @@ void AddTorrentDialog::Draw(
 
     if (mode_ == Mode::TorrentFile) {
         const std::string summary =
-            meta_.name + " (" + FormatBytes(meta_.total_length) + ")";
+            meta_.name + " (" + FormatBytes(meta_.PayloadTotalBytes()) + ")";
         DrawTextBox(
             canvas,
             summary,
@@ -120,19 +122,23 @@ void AddTorrentDialog::Draw(
 
     if (!categories_.empty()) {
         const std::string cat_label = selected_category_idx_ == 0U
-            ? "Category: None"
-            : ("Category: " + categories_[selected_category_idx_ - 1U].name);
-        category_btn_ = SkRect::MakeXYWH(content.left(), y, 220.0F, 30.0F);
-        DrawToolbarButton(
+            ? std::string("None")
+            : categories_[selected_category_idx_ - 1U].name;
+        DrawTextBox(
+            canvas, "Category", body_font, palette.text_secondary,
+            SkRect::MakeXYWH(content.left(), y, content.width() - 190.0F, 30.0F),
+            TextAlign::Left, false
+        );
+        category_btn_ = SkRect::MakeXYWH(content.right() - 180.0F, y, 180.0F, 30.0F);
+        DrawDropdownTrigger(
             canvas,
             category_btn_,
             cat_label,
             body_font,
             palette,
             category_btn_.contains(mouse_x_, mouse_y_),
-            false,
-            true,
-            false
+            dropdown_.open,
+            true
         );
         y += 38.0F;
     } else {
@@ -170,19 +176,23 @@ void AddTorrentDialog::Draw(
 
     if (!categories_.empty()) {
         const std::string cat_label = selected_category_idx_ == 0U
-            ? "Category: None"
-            : ("Category: " + categories_[selected_category_idx_ - 1U].name);
-        category_btn_ = SkRect::MakeXYWH(content.left(), y, 220.0F, 30.0F);
-        DrawToolbarButton(
+            ? std::string("None")
+            : categories_[selected_category_idx_ - 1U].name;
+        DrawTextBox(
+            canvas, "Category", body_font, palette.text_secondary,
+            SkRect::MakeXYWH(content.left(), y, content.width() - 190.0F, 30.0F),
+            TextAlign::Left, false
+        );
+        category_btn_ = SkRect::MakeXYWH(content.right() - 180.0F, y, 180.0F, 30.0F);
+        DrawDropdownTrigger(
             canvas,
             category_btn_,
             cat_label,
             body_font,
             palette,
             category_btn_.contains(mouse_x_, mouse_y_),
-            false,
-            true,
-            false
+            dropdown_.open,
+            true
         );
         y += 38.0F;
     } else {
@@ -235,7 +245,7 @@ void AddTorrentDialog::Draw(
 
         file_list_rect_ =
             SkRect::MakeLTRB(content.left(), y, content.right(), ok_btn_.top() - 28.0F);
-        const SkRRect list_frame = SkRRect::MakeRectXY(file_list_rect_, 6.0F, 6.0F);
+        const SkRRect list_frame = SkRRect::MakeRectXY(file_list_rect_, 2.0F, 2.0F);
         SkPaint list_bg;
         list_bg.setColor(ToSkColor(palette.bg_canvas));
         canvas->drawRRect(list_frame, list_bg);
@@ -246,17 +256,25 @@ void AddTorrentDialog::Draw(
         list_border.setColor(ToSkColor(palette.border_subtle));
         canvas->drawRRect(list_frame, list_border);
 
+        std::vector<std::size_t> visible_files;
+        visible_files.reserve(meta_.files.size());
+        for (std::size_t i = 0; i < meta_.files.size(); ++i) {
+            if (!meta_.files[i].is_pad) {
+                visible_files.push_back(i);
+            }
+        }
+
         constexpr float kRowH = 26.0F;
         file_scroll_.SetBounds(
-            static_cast<float>(meta_.files.size()) * kRowH, file_list_rect_.height()
+            static_cast<float>(visible_files.size()) * kRowH, file_list_rect_.height()
         );
         const auto vis = ComputeVisibleRows(
-            meta_.files.size(), kRowH, file_scroll_.offset_y, file_list_rect_.height()
+            visible_files.size(), kRowH, file_scroll_.offset_y, file_list_rect_.height()
         );
 
         canvas->save();
         canvas->clipRRect(list_frame, true);
-        if (meta_.files.empty()) {
+        if (visible_files.empty()) {
             DrawTextBox(
                 canvas,
                 "No files in torrent metadata",
@@ -267,8 +285,9 @@ void AddTorrentDialog::Draw(
                 true
             );
         }
-        for (std::size_t idx = vis.first; idx < vis.last_exclusive; ++idx) {
-            const float row_y = file_list_rect_.top() + static_cast<float>(idx) * kRowH - file_scroll_.offset_y;
+        for (std::size_t v = vis.first; v < vis.last_exclusive; ++v) {
+            const std::size_t idx = visible_files[v];
+            const float row_y = file_list_rect_.top() + static_cast<float>(v) * kRowH - file_scroll_.offset_y;
             const SkRect row =
                 SkRect::MakeXYWH(file_list_rect_.left() + 8.0F, row_y, file_list_rect_.width() - 16.0F, kRowH);
             const std::string label =
@@ -316,6 +335,32 @@ void AddTorrentDialog::Draw(
         true,
         true
     );
+    if (dropdown_.open) {
+        DrawDropdownPopup(canvas, dropdown_, mouse_x_, mouse_y_, body_font, palette);
+    }
+}
+
+CursorShape AddTorrentDialog::CursorForPoint(float x, float y) const noexcept {
+    if (!IsOpen()) {
+        return CursorShape::Arrow;
+    }
+    if (dropdown_.open) {
+        if (dropdown_.HitTestItem(x, y).has_value() || dropdown_.trigger_rect.Contains(x, y)) {
+            return CursorShape::Hand;
+        }
+        return CursorShape::Arrow;
+    }
+    if ((mode_ == Mode::MagnetUri && magnet_rect_.contains(x, y)) || save_rect_.contains(x, y)) {
+        return CursorShape::IBeam;
+    }
+    if (ok_btn_.contains(x, y) || cancel_btn_.contains(x, y) || browse_btn_.contains(x, y) ||
+        (!categories_.empty() && category_btn_.contains(x, y)) ||
+        (mode_ == Mode::TorrentFile &&
+         (select_all_btn_.contains(x, y) || select_none_btn_.contains(x, y) ||
+          file_list_rect_.contains(x, y)))) {
+        return CursorShape::Hand;
+    }
+    return CursorShape::Arrow;
 }
 
 bool AddTorrentDialog::OnMouseMove(float x, float y) {
@@ -338,6 +383,30 @@ bool AddTorrentDialog::OnMouseDown(
     mouse_x_ = x;
     mouse_y_ = y;
 
+    if (dropdown_.open) {
+        if (category_btn_.contains(x, y)) {
+            dropdown_.Close();
+            return true;
+        }
+        if (const auto hit = dropdown_.HitTestItem(x, y)) {
+            selected_category_idx_ = *hit;
+            if (selected_category_idx_ == 0U) {
+                save_dir_input_.SetText(default_save_dir_.string());
+            } else if (selected_category_idx_ - 1U < categories_.size()) {
+                const auto& cat = categories_[selected_category_idx_ - 1U];
+                if (!cat.save_path.empty()) {
+                    save_dir_input_.SetText(cat.save_path.string());
+                } else {
+                    save_dir_input_.SetText(default_save_dir_.string());
+                }
+            }
+            dropdown_.Close();
+            return true;
+        }
+        dropdown_.Close();
+        return true;
+    }
+
     if (mode_ == Mode::MagnetUri && magnet_rect_.contains(x, y)) {
         magnet_input_.Focus();
         save_dir_input_.Blur();
@@ -357,17 +426,23 @@ bool AddTorrentDialog::OnMouseDown(
         return true;
     }
     if (category_btn_.contains(x, y) && !categories_.empty()) {
-        selected_category_idx_ = (selected_category_idx_ + 1U) % (categories_.size() + 1U);
-        if (selected_category_idx_ == 0U) {
-            save_dir_input_.SetText(default_save_dir_.string());
-        } else {
-            const auto& cat = categories_[selected_category_idx_ - 1U];
-            if (!cat.save_path.empty()) {
-                save_dir_input_.SetText(cat.save_path.string());
-            } else {
-                save_dir_input_.SetText(default_save_dir_.string());
-            }
+        save_dir_input_.Blur();
+        magnet_input_.Blur();
+        dropdown_.id = 1;
+        dropdown_.selected_index = selected_category_idx_;
+        dropdown_.options.clear();
+        dropdown_.options.emplace_back("None");
+        for (const auto& cat : categories_) {
+            dropdown_.options.push_back(cat.name);
         }
+        LayoutDropdownPopup(
+            dropdown_,
+            UiRect{category_btn_.left(), category_btn_.top(), category_btn_.width(), category_btn_.height()},
+            win_w_,
+            win_h_,
+            24.0F,
+            category_btn_.width()
+        );
         return true;
     }
     if (mode_ == Mode::TorrentFile) {
@@ -383,10 +458,18 @@ bool AddTorrentDialog::OnMouseDown(
         if (file_list_rect_.contains(x, y)) {
             constexpr float kRowH = 26.0F;
             const float rel_y = y - file_list_rect_.top() + file_scroll_.offset_y;
-            const auto idx = static_cast<std::size_t>(std::max(0.0F, rel_y) / kRowH);
-            if (idx < selected_files_.size()) {
-                selected_files_[idx] = !selected_files_[idx];
-                error_text_.clear();
+            const auto vis_idx = static_cast<std::size_t>(std::max(0.0F, rel_y) / kRowH);
+            std::size_t cur = 0;
+            for (std::size_t i = 0; i < selected_files_.size(); ++i) {
+                if (i < meta_.files.size() && meta_.files[i].is_pad) {
+                    continue;
+                }
+                if (cur == vis_idx) {
+                    selected_files_[i] = !selected_files_[i];
+                    error_text_.clear();
+                    break;
+                }
+                ++cur;
             }
             return true;
         }
@@ -456,6 +539,10 @@ bool AddTorrentDialog::OnKeyDown(
         return false;
     }
     if (vk == VK_ESCAPE) {
+        if (dropdown_.open) {
+            dropdown_.Close();
+            return true;
+        }
         Close();
         return true;
     }

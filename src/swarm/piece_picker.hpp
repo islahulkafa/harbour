@@ -40,6 +40,7 @@ public:
     [[nodiscard]] bool MarkBlockReceived(std::uint32_t piece, std::uint32_t offset);
     void MarkPieceVerified(std::uint32_t piece);
     void MarkPieceFailed(std::uint32_t piece);
+    void MarkBlocksFailed(std::uint32_t piece, std::span<const std::uint32_t> offsets);
     void CancelPeerRequests(std::uint64_t peer_id);
     void CancelPieceRequests(std::uint32_t piece, std::uint64_t peer_id);
 

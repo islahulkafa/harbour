@@ -64,7 +64,7 @@ void DrawPieceHeatmap(
         bar_rect = SkRect::MakeLTRB(rect.left(), rect.top() + 20.0F, rect.right(), rect.bottom());
     }
 
-    const SkRRect frame = SkRRect::MakeRectXY(bar_rect, 6.0F, 6.0F);
+    const SkRRect frame = SkRRect::MakeRectXY(bar_rect, 2.0F, 2.0F);
     SkPaint bg;
     bg.setAntiAlias(true);
     bg.setColor(ToSkColor(palette.bg_canvas));
@@ -77,7 +77,7 @@ void DrawPieceHeatmap(
     border.setStyle(SkPaint::kStroke_Style);
     border.setStrokeWidth(1.0F);
     border.setColor(ToSkColor(palette.border_subtle));
-    canvas->drawRRect(SkRRect::MakeRectXY(border_rect, 5.5F, 5.5F), border);
+    canvas->drawRRect(SkRRect::MakeRectXY(border_rect, 2.0F, 2.0F), border);
 
     if (have_pieces.empty()) {
         return;

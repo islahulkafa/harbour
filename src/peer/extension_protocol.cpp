@@ -186,7 +186,12 @@ Result<MetadataMessage> ParseMetadataMessage(std::span<const std::byte> payload)
     return msg;
 }
 
-MetadataFetcher::MetadataFetcher(InfoHash expected_hash) : expected_hash_(expected_hash) {}
+MetadataFetcher::MetadataFetcher(
+    std::optional<InfoHash> expected_v1,
+    std::optional<Sha256Hash> expected_v2
+)
+    : expected_v1_(expected_v1),
+      expected_v2_(expected_v2) {}
 
 void MetadataFetcher::SetTotalSize(std::uint32_t total_size) {
     if (total_size == 0U || total_size > kMaxMetadataBytes || total_size_ == total_size) {
@@ -258,9 +263,13 @@ Result<std::optional<TorrentMeta>> MetadataFetcher::OnPieceData(
         assembled.insert(assembled.end(), s.data.begin(), s.data.end());
     }
 
-    if (Sha1Digest(assembled) != expected_hash_) {
+    if (expected_v1_.has_value() && Sha1Digest(assembled) != *expected_v1_) {
         ResetPieces();
-        return MakeError(ErrorCode::HashMismatch, "Fetched metadata info_hash mismatch");
+        return MakeError(ErrorCode::HashMismatch, "Fetched metadata v1 info_hash mismatch");
+    }
+    if (expected_v2_.has_value() && Sha256Digest(assembled) != *expected_v2_) {
+        ResetPieces();
+        return MakeError(ErrorCode::HashMismatch, "Fetched metadata v2 info_hash mismatch");
     }
 
     auto parsed = ParseInfoDictionary(assembled);

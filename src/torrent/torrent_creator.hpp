@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "crypto/error.hpp"
+#include "torrent/torrent_meta.hpp"
 
 namespace harbour {
 
@@ -17,6 +18,7 @@ struct TorrentCreateOptions {
     std::vector<std::vector<std::string>> tracker_tiers;
     std::vector<std::string> web_seeds;
     std::uint32_t piece_length{0};
+    TorrentVersion version{TorrentVersion::Hybrid};
     bool is_private{false};
     std::string comment;
     std::string created_by{"Harbour"};

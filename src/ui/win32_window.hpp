@@ -20,7 +20,7 @@
 namespace harbour {
 
 enum class MouseButton { Left, Right, Middle };
-enum class CursorShape { Arrow, SizeWE, SizeNS };
+enum class CursorShape { Arrow, Hand, IBeam, SizeWE, SizeNS };
 
 struct WindowPlacementState {
     int x{0};

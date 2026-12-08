@@ -29,18 +29,18 @@ struct PieceChoice {
 };
 
 constexpr std::array<PieceChoice, 12> kPieceChoices{{
-    {0U, "Piece size: Auto"},
-    {16384U, "Piece size: 16 KiB"},
-    {32768U, "Piece size: 32 KiB"},
-    {65536U, "Piece size: 64 KiB"},
-    {131072U, "Piece size: 128 KiB"},
-    {262144U, "Piece size: 256 KiB"},
-    {524288U, "Piece size: 512 KiB"},
-    {1048576U, "Piece size: 1 MiB"},
-    {2097152U, "Piece size: 2 MiB"},
-    {4194304U, "Piece size: 4 MiB"},
-    {8388608U, "Piece size: 8 MiB"},
-    {16777216U, "Piece size: 16 MiB"}
+    {0U, "Auto"},
+    {16384U, "16 KiB"},
+    {32768U, "32 KiB"},
+    {65536U, "64 KiB"},
+    {131072U, "128 KiB"},
+    {262144U, "256 KiB"},
+    {524288U, "512 KiB"},
+    {1048576U, "1 MiB"},
+    {2097152U, "2 MiB"},
+    {4194304U, "4 MiB"},
+    {8388608U, "8 MiB"},
+    {16777216U, "16 MiB"}
 }};
 
 [[nodiscard]] std::vector<std::vector<std::string>> ParseTrackersText(std::string_view raw) {
@@ -126,6 +126,8 @@ void CreateTorrentDialog::Draw(
     if (!open_ || canvas == nullptr) {
         return;
     }
+    win_w_ = win_w;
+    win_h_ = win_h;
 
     canvas->clear(ToSkColor(palette.bg_surface));
     const SkRect content =
@@ -168,15 +170,39 @@ void CreateTorrentDialog::Draw(
     );
     y += 44.0F;
 
-    piece_btn_ = SkRect::MakeXYWH(content.left(), y, 220.0F, 32.0F);
-    DrawToolbarButton(
+    const float col_half_w = (content.width() - 16.0F) * 0.5F;
+    DrawTextBox(
+        canvas, "Piece size", body_font, palette.text_secondary,
+        SkRect::MakeXYWH(content.left(), y, 80.0F, 32.0F), TextAlign::Left, false
+    );
+    piece_btn_ = SkRect::MakeXYWH(content.left() + col_half_w - 130.0F, y, 130.0F, 32.0F);
+    DrawTextBox(
+        canvas, "Format", body_font, palette.text_secondary,
+        SkRect::MakeXYWH(content.left() + col_half_w + 16.0F, y, 64.0F, 32.0F), TextAlign::Left, false
+    );
+    format_btn_ = SkRect::MakeXYWH(content.right() - 156.0F, y, 156.0F, 32.0F);
+    DrawDropdownTrigger(
         canvas,
         piece_btn_,
         kPieceChoices[piece_size_idx_].label,
         body_font,
         palette,
         !building_.load() && piece_btn_.contains(mouse_x_, mouse_y_),
-        false,
+        dropdown_.open && dropdown_.id == 1,
+        !building_.load()
+    );
+    const std::string_view fmt_label =
+        version_ == TorrentVersion::Hybrid
+            ? "Hybrid (v1 + v2)"
+            : (version_ == TorrentVersion::V2 ? "v2 only" : "v1 only");
+    DrawDropdownTrigger(
+        canvas,
+        format_btn_,
+        fmt_label,
+        body_font,
+        palette,
+        !building_.load() && format_btn_.contains(mouse_x_, mouse_y_),
+        dropdown_.open && dropdown_.id == 2,
         !building_.load()
     );
     y += 44.0F;
@@ -233,18 +259,16 @@ void CreateTorrentDialog::Draw(
     const bool is_building = building_.load();
     if (is_building) {
         const float p = std::clamp(progress_.load(), 0.0F, 1.0F);
-        const SkRect bar = SkRect::MakeXYWH(content.left(), y, content.width(), 8.0F);
+        const SkRect bar = SkRect::MakeXYWH(content.left(), y, content.width(), 10.0F);
         SkPaint track;
-        track.setAntiAlias(true);
         track.setColor(ToSkColor(palette.bg_elevated));
-        canvas->drawRRect(SkRRect::MakeRectXY(bar, 4.0F, 4.0F), track);
+        canvas->drawRRect(SkRRect::MakeRectXY(bar, 2.0F, 2.0F), track);
 
         if (p > 0.0F) {
             const SkRect fill_r = SkRect::MakeXYWH(bar.left(), bar.top(), bar.width() * p, bar.height());
             SkPaint fill;
-            fill.setAntiAlias(true);
             fill.setColor(ToSkColor(palette.accent_primary));
-            canvas->drawRRect(SkRRect::MakeRectXY(fill_r, 4.0F, 4.0F), fill);
+            canvas->drawRRect(SkRRect::MakeRectXY(fill_r, 2.0F, 2.0F), fill);
         }
         DrawTextBox(
             canvas,
@@ -294,6 +318,35 @@ void CreateTorrentDialog::Draw(
         !is_building,
         true
     );
+    if (dropdown_.open) {
+        DrawDropdownPopup(canvas, dropdown_, mouse_x_, mouse_y_, body_font, palette);
+    }
+}
+
+CursorShape CreateTorrentDialog::CursorForPoint(float x, float y) const noexcept {
+    if (!open_) {
+        return CursorShape::Arrow;
+    }
+    if (building_.load()) {
+        return cancel_btn_.contains(x, y) ? CursorShape::Hand : CursorShape::Arrow;
+    }
+    if (dropdown_.open) {
+        if (dropdown_.HitTestItem(x, y).has_value() || dropdown_.trigger_rect.Contains(x, y)) {
+            return CursorShape::Hand;
+        }
+        return CursorShape::Arrow;
+    }
+    if (source_rect_.contains(x, y) || trackers_rect_.contains(x, y) ||
+        webseeds_rect_.contains(x, y) || comment_rect_.contains(x, y)) {
+        return CursorShape::IBeam;
+    }
+    if (file_btn_.contains(x, y) || folder_btn_.contains(x, y) ||
+        piece_btn_.contains(x, y) || format_btn_.contains(x, y) ||
+        private_box_.contains(x, y) || seed_box_.contains(x, y) ||
+        ok_btn_.contains(x, y) || cancel_btn_.contains(x, y)) {
+        return CursorShape::Hand;
+    }
+    return CursorShape::Arrow;
 }
 
 bool CreateTorrentDialog::OnMouseMove(float x, float y) {
@@ -325,6 +378,32 @@ bool CreateTorrentDialog::OnMouseDown(
     if (building_.load()) {
         return true;
     }
+    if (dropdown_.open) {
+        const bool same_trigger =
+            (dropdown_.id == 1 && piece_btn_.contains(x, y)) ||
+            (dropdown_.id == 2 && format_btn_.contains(x, y));
+        if (same_trigger) {
+            dropdown_.Close();
+            return true;
+        }
+        if (const auto hit = dropdown_.HitTestItem(x, y)) {
+            if (dropdown_.id == 1 && *hit < kPieceChoices.size()) {
+                piece_size_idx_ = *hit;
+            } else if (dropdown_.id == 2) {
+                if (*hit == 0U) version_ = TorrentVersion::Hybrid;
+                else if (*hit == 1U) version_ = TorrentVersion::V2;
+                else version_ = TorrentVersion::V1;
+            }
+            dropdown_.Close();
+            return true;
+        }
+        const bool other_trigger = piece_btn_.contains(x, y) || format_btn_.contains(x, y);
+        dropdown_.Close();
+        if (!other_trigger) {
+            return true;
+        }
+    }
+
     if (source_rect_.contains(x, y)) {
         BlurAll();
         source_input_.Focus();
@@ -358,7 +437,37 @@ bool CreateTorrentDialog::OnMouseDown(
         return true;
     }
     if (piece_btn_.contains(x, y)) {
-        piece_size_idx_ = (piece_size_idx_ + 1U) % kPieceChoices.size();
+        BlurAll();
+        dropdown_.id = 1;
+        dropdown_.selected_index = piece_size_idx_;
+        dropdown_.options.clear();
+        for (const auto& c : kPieceChoices) {
+            dropdown_.options.emplace_back(c.label);
+        }
+        LayoutDropdownPopup(
+            dropdown_,
+            UiRect{piece_btn_.left(), piece_btn_.top(), piece_btn_.width(), piece_btn_.height()},
+            win_w_,
+            win_h_,
+            24.0F,
+            piece_btn_.width()
+        );
+        return true;
+    }
+    if (format_btn_.contains(x, y)) {
+        BlurAll();
+        dropdown_.id = 2;
+        dropdown_.selected_index =
+            version_ == TorrentVersion::Hybrid ? 0U : (version_ == TorrentVersion::V2 ? 1U : 2U);
+        dropdown_.options = {"Hybrid (v1 + v2)", "v2 only", "v1 only"};
+        LayoutDropdownPopup(
+            dropdown_,
+            UiRect{format_btn_.left(), format_btn_.top(), format_btn_.width(), format_btn_.height()},
+            win_w_,
+            win_h_,
+            24.0F,
+            format_btn_.width()
+        );
         return true;
     }
     if (private_box_.contains(x, y)) {
@@ -413,6 +522,7 @@ void CreateTorrentDialog::StartBuild(std::filesystem::path out_path) {
         }
     }
     opts.piece_length = kPieceChoices[piece_size_idx_].bytes;
+    opts.version = version_;
     opts.is_private = is_private_;
     opts.comment = comment_input_.text;
 
@@ -504,6 +614,10 @@ bool CreateTorrentDialog::OnKeyDown(
         return false;
     }
     if (vk == VK_ESCAPE) {
+        if (dropdown_.open) {
+            dropdown_.Close();
+            return true;
+        }
         Close();
         return true;
     }

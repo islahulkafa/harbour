@@ -119,6 +119,16 @@ bool RemoveTorrentDialog::OnMouseMove(float x, float y) {
     return true;
 }
 
+CursorShape RemoveTorrentDialog::CursorForPoint(float x, float y) const noexcept {
+    if (!open_) {
+        return CursorShape::Arrow;
+    }
+    if (checkbox_rect_.contains(x, y) || cancel_btn_.contains(x, y) || remove_btn_.contains(x, y)) {
+        return CursorShape::Hand;
+    }
+    return CursorShape::Arrow;
+}
+
 bool RemoveTorrentDialog::OnMouseDown(float x, float y) {
     if (!open_) {
         return false;

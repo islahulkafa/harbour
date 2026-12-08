@@ -4,8 +4,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace harbour {
 
@@ -65,6 +67,33 @@ struct SplitPaneState {
     void UpdateDrag(float pointer_y, float total_available_height) noexcept;
     void EndDrag() noexcept;
 };
+
+struct TooltipZone {
+    UiRect rect{};
+    std::string text;
+};
+
+struct DropdownState {
+    bool open{false};
+    int id{0};
+    std::size_t selected_index{0};
+    std::vector<std::string> options;
+    UiRect trigger_rect{};
+    UiRect popup_rect{};
+    std::vector<UiRect> item_rects;
+
+    void Close() noexcept;
+    [[nodiscard]] std::optional<std::size_t> HitTestItem(float x, float y) const noexcept;
+};
+
+void LayoutDropdownPopup(
+    DropdownState& state,
+    UiRect trigger,
+    float window_w,
+    float window_h,
+    float item_h = 24.0F,
+    float min_w = 0.0F
+) noexcept;
 
 [[nodiscard]] std::string FormatBytes(std::uint64_t bytes);
 [[nodiscard]] std::string FormatSpeed(std::uint64_t bytes_per_sec);

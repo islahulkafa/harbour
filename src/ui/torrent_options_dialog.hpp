@@ -17,6 +17,7 @@
 #include "ui/animation.hpp"
 #include "ui/theme.hpp"
 #include "ui/widget_state.hpp"
+#include "ui/win32_window.hpp"
 
 namespace harbour {
 
@@ -58,6 +59,7 @@ public:
     bool OnChar(std::uint32_t codepoint);
     bool StepAnimation(float dt_sec, bool animations_enabled) noexcept;
     [[nodiscard]] bool IsAnimating() const noexcept;
+    [[nodiscard]] CursorShape CursorForPoint(float x, float y) const noexcept;
 
     [[nodiscard]] std::optional<TorrentOptionsSubmission> TakeSubmission();
 

@@ -1,10 +1,12 @@
 #include "session/torrent_session.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <ctime>
 #include <ranges>
 
+#include "crypto/merkle_tree.hpp"
 #include "peer/socks5_transport.hpp"
 #include "peer/tcp_transport.hpp"
 #include "peer/utp_transport.hpp"
@@ -31,6 +33,7 @@ TorrentSession::TorrentSession(
 )
     : id_(id),
       info_hash_(info_hash),
+      info_hash_v1_(info_hash),
       display_name_(std::move(display_name)),
       save_path_(std::move(save_path)),
       tracker_tiers_(std::move(tracker_tiers)),
@@ -111,7 +114,10 @@ void TorrentSession::InitializeWithMeta(
     }
 
     meta_ = std::move(meta);
+    info_hash_v1_ = meta_->info_hash_v1;
+    info_hash_v2_ = meta_->info_hash_v2;
     metadata_fetcher_.reset();
+    InitMissingPieceLayers();
     picker_ = std::make_unique<PiecePicker>(*meta_, initial_have, file_priorities_, sequential_);
     (void)disk_->RegisterTorrent(
         id_, *meta_, save_path_, file_priorities_, uses_incomplete_ext_
@@ -153,9 +159,81 @@ void TorrentSession::InitializeWithMeta(
             if (p->RemoteHandshake().SupportsExtensions()) {
                 SendExtendedHandshake(*p, 0U);
             }
+            if (p->peer_supports_v2) {
+                RequestMissingPieceLayers(*p);
+            }
             UpdateInterest(*p);
             FillPipeline(*p);
         }
+    }
+}
+
+std::optional<InfoHash> TorrentSession::SecondarySwarmHash() const noexcept {
+    if (info_hash_v1_.has_value() && info_hash_v2_.has_value()) {
+        return TruncateV2InfoHash(*info_hash_v2_);
+    }
+    return std::nullopt;
+}
+
+void TorrentSession::InitMissingPieceLayers() {
+    pending_layer_reqs_.clear();
+    if (!meta_.has_value() || !meta_->HasV2() || meta_->piece_length == 0U) {
+        return;
+    }
+    for (const auto& f : meta_->files) {
+        if (f.is_pad || f.length <= meta_->piece_length || !f.pieces_root.has_value()) {
+            continue;
+        }
+        if (meta_->piece_layers.contains(*f.pieces_root)) {
+            continue;
+        }
+        const auto fpieces = static_cast<std::uint32_t>(
+            (f.length + meta_->piece_length - 1ULL) / meta_->piece_length
+        );
+        pending_layer_reqs_.push_back(PendingPieceLayerReq{
+            .pieces_root = *f.pieces_root,
+            .piece_count = fpieces,
+            .next_index = 0,
+            .collected = {},
+            .in_flight = false,
+            .peer_id = 0,
+            .sent_at = {}
+        });
+    }
+}
+
+void TorrentSession::RequestMissingPieceLayers(PeerConnection& peer) {
+    if (!meta_.has_value() || !meta_->HasV2() || !peer.peer_supports_v2 ||
+        peer.State() != PeerState::Active) {
+        return;
+    }
+    const std::uint32_t base_layer = PieceLayerHeight(meta_->piece_length);
+    const auto now = std::chrono::steady_clock::now();
+    for (auto& req : pending_layer_reqs_) {
+        if (req.in_flight || req.next_index >= req.piece_count) {
+            continue;
+        }
+        const std::uint32_t remaining = req.piece_count - req.next_index;
+        const std::uint32_t chunk = std::min<std::uint32_t>(512U, NextPow2U32(remaining));
+        std::uint32_t proof_layers = 0U;
+        if (req.piece_count > chunk) {
+            const std::uint32_t total_h = MerkleTreeHeight(req.piece_count);
+            const std::uint32_t chunk_h = static_cast<std::uint32_t>(std::countr_zero(chunk));
+            if (total_h > chunk_h) {
+                proof_layers = total_h - chunk_h;
+            }
+        }
+        peer.QueueMessage(WireHashRequest{
+            req.pieces_root,
+            base_layer,
+            req.next_index,
+            chunk,
+            proof_layers
+        });
+        req.in_flight = true;
+        req.peer_id = peer.Id();
+        req.sent_at = now;
+        break;
     }
 }
 
@@ -537,6 +615,7 @@ void TorrentSession::InitiateOutboundHandshake(PeerConnection& peer, std::uint16
         PeerHandshake hs{};
         hs.SetSupportsExtensions(true);
         hs.SetSupportsDht(!IsPrivate() && settings_->enable_dht);
+        hs.SetSupportsV2(HasV2());
         hs.info_hash = info_hash_;
         hs.peer_id = local_peer_id_;
         const auto raw_hs = EncodeHandshake(hs);
@@ -621,6 +700,7 @@ void TorrentSession::SendHandshake(PeerConnection& peer, std::uint16_t /*listen_
     PeerHandshake hs{};
     hs.SetSupportsExtensions(true);
     hs.SetSupportsDht(!IsPrivate() && settings_->enable_dht);
+    hs.SetSupportsV2(HasV2());
     hs.info_hash = info_hash_;
     hs.peer_id = local_peer_id_;
     const auto raw = EncodeHandshake(hs);
@@ -777,18 +857,26 @@ void TorrentSession::ProcessPeerRx(PeerConnection& peer) {
         if (!*ok) {
             return;
         }
-        if (remote_hs.info_hash != info_hash_ || remote_hs.peer_id == local_peer_id_) {
+        const auto sec_hash = SecondarySwarmHash();
+        const bool hash_ok = (remote_hs.info_hash == info_hash_) ||
+                             (sec_hash.has_value() && remote_hs.info_hash == *sec_hash);
+        if (!hash_ok || remote_hs.peer_id == local_peer_id_) {
             peer.Close();
             return;
         }
         peer.ConsumeRx(kHandshakeSize);
         peer.SetPeerHandshake(remote_hs);
+        peer.peer_supports_v2 = remote_hs.SupportsV2();
+        peer.negotiated_info_hash = remote_hs.info_hash;
         peer.SetState(PeerState::Active);
         if (remote_hs.SupportsExtensions()) {
             SendExtendedHandshake(peer, 0U);
         }
         if (meta_.has_value()) {
             SendBitfield(peer);
+            if (peer.peer_supports_v2) {
+                RequestMissingPieceLayers(peer);
+            }
         }
     }
 
@@ -942,7 +1030,7 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
 
             if (!meta_.has_value() && ehs->metadata_size > 0U && ehs->ut_metadata_id.has_value()) {
                 if (!metadata_fetcher_) {
-                    metadata_fetcher_ = std::make_unique<MetadataFetcher>(info_hash_);
+                    metadata_fetcher_ = std::make_unique<MetadataFetcher>(info_hash_v1_, info_hash_v2_);
                 }
                 metadata_fetcher_->SetTotalSize(ehs->metadata_size);
                 const auto reqs = metadata_fetcher_->PickRequests(peer.Id(), 4U);
@@ -1016,6 +1104,190 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
             auto pex = ParsePexMessage(m->payload);
             if (pex.has_value()) {
                 AddCandidatePeers(pex->added);
+            }
+        }
+        return;
+    }
+    if (const auto* m = std::get_if<WireHashRequest>(&msg)) {
+        if (!meta_.has_value() || !meta_->HasV2() || !picker_) {
+            peer.QueueMessage(WireHashReject{m->pieces_root, m->base_layer, m->index, m->length, m->proof_layers});
+            return;
+        }
+        const TorrentFileEntry* file = nullptr;
+        for (const auto& f : meta_->files) {
+            if (!f.is_pad && f.pieces_root.has_value() && *f.pieces_root == m->pieces_root) {
+                file = &f;
+                break;
+            }
+        }
+        if (file == nullptr) {
+            peer.QueueMessage(WireHashReject{m->pieces_root, m->base_layer, m->index, m->length, m->proof_layers});
+            return;
+        }
+        const std::uint32_t pl_height = PieceLayerHeight(meta_->piece_length);
+        const std::uint32_t fpieces = static_cast<std::uint32_t>(
+            (file->length + meta_->piece_length - 1ULL) / meta_->piece_length
+        );
+        if (m->base_layer == pl_height) {
+            const auto pl_it = meta_->piece_layers.find(m->pieces_root);
+            if (pl_it == meta_->piece_layers.end() || m->index >= fpieces) {
+                peer.QueueMessage(WireHashReject{m->pieces_root, m->base_layer, m->index, m->length, m->proof_layers});
+                return;
+            }
+            const auto& layer = pl_it->second;
+            const std::uint32_t avail = static_cast<std::uint32_t>(
+                std::min<std::size_t>(m->length, layer.size() - m->index)
+            );
+            std::vector<Sha256Hash> out_hashes(
+                layer.begin() + m->index,
+                layer.begin() + m->index + avail
+            );
+            const std::uint32_t span = NextPow2U32(avail);
+            while (out_hashes.size() < span) {
+                out_hashes.push_back(MerkleZeroHash(pl_height));
+            }
+            if (m->proof_layers > 0U) {
+                const auto uncles = BuildUncleProof(layer, pl_height, m->index, span, m->proof_layers);
+                out_hashes.insert(out_hashes.end(), uncles.begin(), uncles.end());
+            }
+            peer.QueueMessage(WireHashes{
+                m->pieces_root, m->base_layer, m->index, m->length, m->proof_layers, std::move(out_hashes)
+            });
+            return;
+        }
+        if (m->base_layer == 0U) {
+            const std::uint32_t blocks_per_piece = std::max(1U, meta_->piece_length / kMerkleBlockSize);
+            const std::uint32_t local_piece = m->index / blocks_per_piece;
+            const std::uint32_t global_piece = file->first_piece + local_piece;
+            if (local_piece >= fpieces || global_piece >= picker_->HavePieces().size() ||
+                !picker_->HavePieces()[global_piece]) {
+                peer.QueueMessage(WireHashReject{m->pieces_root, m->base_layer, m->index, m->length, m->proof_layers});
+                return;
+            }
+            const std::uint64_t tag = next_hash_req_tag_++;
+            outbound_block_hash_reqs_.emplace(tag, OutboundBlockHashReq{
+                peer.Id(), m->pieces_root, m->index, m->length, m->proof_layers
+            });
+            disk_->AsyncComputePieceBlockHashes(id_, global_piece, tag);
+            return;
+        }
+        peer.QueueMessage(WireHashReject{m->pieces_root, m->base_layer, m->index, m->length, m->proof_layers});
+        return;
+    }
+    if (const auto* m = std::get_if<WireHashes>(&msg)) {
+        if (!meta_.has_value() || !meta_->HasV2()) {
+            return;
+        }
+        const std::uint32_t pl_height = PieceLayerHeight(meta_->piece_length);
+        if (m->base_layer == pl_height) {
+            for (std::size_t idx = 0; idx < pending_layer_reqs_.size(); ++idx) {
+                auto& req = pending_layer_reqs_[idx];
+                if (req.pieces_root != m->pieces_root || !req.in_flight || req.next_index != m->index) {
+                    continue;
+                }
+                req.in_flight = false;
+                const std::uint32_t remaining = req.piece_count - req.next_index;
+                const std::uint32_t take = std::min(remaining, m->length);
+                const std::uint32_t data_cnt = std::min<std::uint32_t>(
+                    static_cast<std::uint32_t>(m->hashes.size()),
+                    std::min(m->length, NextPow2U32(take))
+                );
+                const auto data_span = std::span<const Sha256Hash>(m->hashes.data(), data_cnt);
+                const auto uncle_span = std::span<const Sha256Hash>(
+                    m->hashes.data() + data_cnt,
+                    m->hashes.size() - data_cnt
+                );
+                if (!uncle_span.empty() &&
+                    !VerifyMerkleProof(req.pieces_root, pl_height, m->index, data_span, uncle_span)) {
+                    break;
+                }
+                for (std::uint32_t k = 0; k < take && k < data_cnt; ++k) {
+                    req.collected.push_back(m->hashes[k]);
+                }
+                req.next_index += take;
+                if (req.next_index >= req.piece_count) {
+                    if (ComputeFileRootFromPieceLayer(req.collected, meta_->piece_length) == req.pieces_root) {
+                        meta_->piece_layers.emplace(req.pieces_root, std::move(req.collected));
+                        pending_layer_reqs_.erase(pending_layer_reqs_.begin() + static_cast<std::ptrdiff_t>(idx));
+                        disk_->AsyncUpdatePieceLayers(id_, meta_->piece_layers);
+                        RequestMissingPieceLayers(peer);
+                    } else {
+                        req.next_index = 0;
+                        req.collected.clear();
+                    }
+                } else {
+                    RequestMissingPieceLayers(peer);
+                }
+                break;
+            }
+            return;
+        }
+        if (m->base_layer == 0U && picker_) {
+            const std::uint32_t blocks_per_piece = std::max(1U, meta_->piece_length / kMerkleBlockSize);
+            for (auto it = pending_block_recovery_.begin(); it != pending_block_recovery_.end(); ++it) {
+                const auto& rec = it->second;
+                if (rec.pieces_root != m->pieces_root) {
+                    continue;
+                }
+                const auto fidx = meta_->FileIndexForPiece(rec.piece);
+                if (!fidx) {
+                    continue;
+                }
+                const std::uint32_t local_piece = rec.piece - meta_->files[*fidx].first_piece;
+                if (m->index != local_piece * blocks_per_piece) {
+                    continue;
+                }
+                const std::size_t expected_blocks = rec.local_block_hashes.size();
+                if (m->hashes.size() < expected_blocks) {
+                    continue;
+                }
+                const auto remote_blocks = std::span<const Sha256Hash>(m->hashes.data(), expected_blocks);
+                if (ComputePieceRootFromBlocks(remote_blocks, meta_->piece_length, rec.pad_to_piece_length) !=
+                    rec.expected_piece_root) {
+                    continue;
+                }
+                std::vector<std::uint32_t> failed_offsets;
+                for (std::size_t b = 0; b < expected_blocks; ++b) {
+                    if (remote_blocks[b] != rec.local_block_hashes[b]) {
+                        failed_offsets.push_back(static_cast<std::uint32_t>(b * kMerkleBlockSize));
+                    }
+                }
+                const std::uint32_t piece = rec.piece;
+                pending_block_recovery_.erase(it);
+                if (failed_offsets.empty()) {
+                    picker_->MarkPieceFailed(piece);
+                } else {
+                    picker_->MarkBlocksFailed(piece, failed_offsets);
+                }
+                std::vector<std::uint64_t> ids;
+                for (const auto& [pid, _] : peers_) ids.push_back(pid);
+                for (std::uint64_t pid : ids) {
+                    if (auto pit = peers_.find(pid); pit != peers_.end()) {
+                        FillPipeline(*pit->second);
+                        FlushAndUpdatePeer(*pit->second);
+                    }
+                }
+                break;
+            }
+        }
+        return;
+    }
+    if (const auto* m = std::get_if<WireHashReject>(&msg)) {
+        for (auto& req : pending_layer_reqs_) {
+            if (req.pieces_root == m->pieces_root && req.in_flight && req.peer_id == peer.Id()) {
+                req.in_flight = false;
+            }
+        }
+        if (picker_) {
+            std::vector<std::uint32_t> fallbacks;
+            for (const auto& [piece, rec] : pending_block_recovery_) {
+                if (rec.pieces_root == m->pieces_root && rec.peer_id == peer.Id()) {
+                    fallbacks.push_back(piece);
+                }
+            }
+            for (std::uint32_t piece : fallbacks) {
+                pending_block_recovery_.erase(piece);
+                picker_->MarkPieceFailed(piece);
             }
         }
     }
@@ -1100,7 +1372,22 @@ void TorrentSession::RemovePeer(std::uint64_t peer_id) {
     if (metadata_fetcher_) {
         metadata_fetcher_->CancelPeer(peer_id);
     }
+    for (auto& req : pending_layer_reqs_) {
+        if (req.in_flight && req.peer_id == peer_id) {
+            req.in_flight = false;
+        }
+    }
     if (picker_) {
+        std::vector<std::uint32_t> rec_fail;
+        for (const auto& [piece, rec] : pending_block_recovery_) {
+            if (rec.peer_id == peer_id) {
+                rec_fail.push_back(piece);
+            }
+        }
+        for (std::uint32_t piece : rec_fail) {
+            pending_block_recovery_.erase(piece);
+            picker_->MarkPieceFailed(piece);
+        }
         picker_->CancelPeerRequests(peer_id);
         picker_->OnPeerRemoved(pc.PeerPieces());
     }
@@ -1148,16 +1435,94 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
                 }
             }
         } else {
-            picker_->MarkPieceFailed(vr->piece);
-            std::vector<std::uint64_t> ids;
-            for (const auto& [pid, _] : peers_) ids.push_back(pid);
-            for (std::uint64_t pid : ids) {
-                if (auto it = peers_.find(pid); it != peers_.end()) {
-                    FillPipeline(*it->second);
-                    FlushAndUpdatePeer(*it->second);
+            bool recovery_sent = false;
+            if (meta_.has_value() && meta_->HasV2() && !vr->block_hashes.empty() &&
+                !pending_block_recovery_.contains(vr->piece)) {
+                if (const auto fidx = meta_->FileIndexForPiece(vr->piece);
+                    fidx.has_value() && meta_->files[*fidx].pieces_root.has_value()) {
+                    const auto& file = meta_->files[*fidx];
+                    const std::uint32_t local_piece = vr->piece - file.first_piece;
+                    std::optional<Sha256Hash> expected_piece_root;
+                    if (file.length <= meta_->piece_length) {
+                        expected_piece_root = *file.pieces_root;
+                    } else if (const auto pl_it = meta_->piece_layers.find(*file.pieces_root);
+                               pl_it != meta_->piece_layers.end() && local_piece < pl_it->second.size()) {
+                        expected_piece_root = pl_it->second[local_piece];
+                    }
+                    if (expected_piece_root.has_value()) {
+                        for (auto& [pid, p] : peers_) {
+                            if (p->State() == PeerState::Active && p->peer_supports_v2 &&
+                                p->PeerHasPiece(vr->piece)) {
+                                const std::uint32_t blocks_per_piece =
+                                    std::max(1U, meta_->piece_length / kMerkleBlockSize);
+                                const std::uint32_t req_len =
+                                    NextPow2U32(static_cast<std::uint32_t>(vr->block_hashes.size()));
+                                p->QueueMessage(WireHashRequest{
+                                    *file.pieces_root,
+                                    0U,
+                                    local_piece * blocks_per_piece,
+                                    req_len,
+                                    0U
+                                });
+                                FlushAndUpdatePeer(*p);
+                                pending_block_recovery_.emplace(vr->piece, PendingBlockRecovery{
+                                    .piece = vr->piece,
+                                    .pieces_root = *file.pieces_root,
+                                    .expected_piece_root = *expected_piece_root,
+                                    .pad_to_piece_length = (file.length > meta_->piece_length),
+                                    .local_block_hashes = vr->block_hashes,
+                                    .peer_id = pid,
+                                    .sent_at = std::chrono::steady_clock::now()
+                                });
+                                recovery_sent = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!recovery_sent) {
+                picker_->MarkPieceFailed(vr->piece);
+                std::vector<std::uint64_t> ids;
+                for (const auto& [pid, _] : peers_) ids.push_back(pid);
+                for (std::uint64_t pid : ids) {
+                    if (auto it = peers_.find(pid); it != peers_.end()) {
+                        FillPipeline(*it->second);
+                        FlushAndUpdatePeer(*it->second);
+                    }
                 }
             }
         }
+        return;
+    }
+
+    if (const auto* bhr = std::get_if<DiskBlockHashesResult>(&comp)) {
+        const auto req_it = outbound_block_hash_reqs_.find(bhr->request_tag);
+        if (req_it == outbound_block_hash_reqs_.end()) {
+            return;
+        }
+        const OutboundBlockHashReq req = req_it->second;
+        outbound_block_hash_reqs_.erase(req_it);
+        const auto pit = peers_.find(req.peer_id);
+        if (pit == peers_.end() || pit->second->State() != PeerState::Active) {
+            return;
+        }
+        if (!bhr->block_hashes.has_value() || bhr->block_hashes->empty()) {
+            pit->second->QueueMessage(WireHashReject{
+                req.pieces_root, 0U, req.index, req.length, req.proof_layers
+            });
+            FlushAndUpdatePeer(*pit->second);
+            return;
+        }
+        auto hashes = *bhr->block_hashes;
+        const std::uint32_t span = NextPow2U32(static_cast<std::uint32_t>(hashes.size()));
+        while (hashes.size() < span) {
+            hashes.push_back(MerkleZeroHash(0U));
+        }
+        pit->second->QueueMessage(WireHashes{
+            req.pieces_root, 0U, req.index, req.length, req.proof_layers, std::move(hashes)
+        });
+        FlushAndUpdatePeer(*pit->second);
         return;
     }
 
@@ -1289,6 +1654,10 @@ void TorrentSession::RequestTrackerAnnounce(TrackerEvent event, std::uint16_t li
     req.event = event;
     req.numwant = 50U;
     trackers_->RequestAnnounce(id_, req);
+    if (const auto sec = SecondarySwarmHash(); sec.has_value()) {
+        req.info_hash = *sec;
+        trackers_->RequestAnnounce(id_, req);
+    }
 }
 
 std::uint64_t TorrentSession::ComputeLeftBytes() const noexcept {
@@ -1451,6 +1820,23 @@ void TorrentSession::OnTick(
     for (std::uint64_t pid : mse_timed_out) {
         RemovePeer(pid);
     }
+    for (auto& req : pending_layer_reqs_) {
+        if (req.in_flight && now - req.sent_at >= std::chrono::seconds(5)) {
+            req.in_flight = false;
+        }
+    }
+    if (picker_ && !pending_block_recovery_.empty()) {
+        std::vector<std::uint32_t> rec_timed_out;
+        for (const auto& [piece, rec] : pending_block_recovery_) {
+            if (now - rec.sent_at >= std::chrono::seconds(5)) {
+                rec_timed_out.push_back(piece);
+            }
+        }
+        for (std::uint32_t piece : rec_timed_out) {
+            pending_block_recovery_.erase(piece);
+            picker_->MarkPieceFailed(piece);
+        }
+    }
 
     if (now >= next_announce_ && state_ != TorrentState::Checking) {
         TrackerEvent ev = TrackerEvent::None;
@@ -1606,6 +1992,10 @@ std::vector<Endpoint> TorrentSession::ConnectedPeerEndpoints() const {
 ResumeData TorrentSession::BuildResumeData() const {
     ResumeData res;
     res.info_hash = info_hash_;
+    res.info_hash_v2 = info_hash_v2_;
+    if (meta_.has_value()) {
+        res.piece_layers = meta_->piece_layers;
+    }
     res.name = display_name_;
     res.save_path = save_path_.string();
     if (picker_) {
@@ -1641,14 +2031,22 @@ ResumeData TorrentSession::BuildResumeData() const {
 TorrentSnapshot TorrentSession::BuildSnapshot() const {
     TorrentSnapshot snap;
     snap.id = id_;
+    if (meta_.has_value()) {
+        snap.version = meta_->version;
+    } else if (info_hash_v1_.has_value() && info_hash_v2_.has_value()) {
+        snap.version = TorrentVersion::Hybrid;
+    } else if (info_hash_v2_.has_value()) {
+        snap.version = TorrentVersion::V2;
+    }
     snap.info_hash_hex = ToHex(info_hash_);
+    snap.info_hash_v2_hex = info_hash_v2_.has_value() ? ToHex(*info_hash_v2_) : std::string{};
     std::vector<std::string> flat_trackers;
     for (const auto& tier : tracker_tiers_) {
         for (const auto& url : tier) {
             flat_trackers.push_back(url);
         }
     }
-    snap.magnet_uri = FormatMagnetUri(info_hash_, display_name_, flat_trackers);
+    snap.magnet_uri = FormatMagnetUri(info_hash_v1_, info_hash_v2_, display_name_, flat_trackers);
     snap.name = display_name_;
     snap.save_path = save_path_.string();
     snap.state = state_;
@@ -1677,7 +2075,7 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
     }
 
     if (meta_.has_value()) {
-        snap.total_bytes = meta_->total_length;
+        snap.total_bytes = meta_->PayloadTotalBytes();
         snap.piece_count = meta_->PieceCount();
         snap.piece_length = meta_->piece_length;
         snap.is_private = meta_->is_private;
@@ -1709,6 +2107,9 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
         }
         for (std::size_t i = 0; i < meta_->files.size(); ++i) {
             const auto& f = meta_->files[i];
+            if (f.is_pad) {
+                continue;
+            }
             const FilePriority prio =
                 i < file_priorities_.size() ? file_priorities_[i] : FilePriority::Normal;
             std::uint64_t comp = 0;

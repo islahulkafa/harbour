@@ -23,6 +23,7 @@
 #include "include/core/SkFont.h"
 #include "include/core/SkRect.h"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -49,20 +50,30 @@ public:
     void Shutdown() noexcept;
 
 private:
+    enum class SearchFilterBy { Name = 0, Category, Tracker, SavePath };
+
     enum class SidebarFilter {
         All = 0,
         Downloading,
         Seeding,
-        Queued,
         Completed,
+        Resumed,
         Paused,
         Active,
-        Error,
+        Inactive,
+        Stalled,
+        Checking,
+        Errored,
+        Uncategorized,
         Category,
-        Tag
+        Untagged,
+        Tag,
+        Trackerless,
+        TrackerError,
+        TrackerHost
     };
 
-    enum class InspectorTab { General = 0, Trackers, Peers, Files };
+    enum class InspectorTab { General = 0, Trackers, Peers, HttpSources, Content, Speed };
 
     struct ToolbarButtonDef {
         IconId icon{IconId::FilePlus};
@@ -71,6 +82,7 @@ private:
         SkRect rect{};
         bool primary{false};
         bool enabled{true};
+        ColorRgba icon_color{};
     };
 
     struct SecondaryHost {
@@ -88,10 +100,14 @@ private:
     bool StepAnimations(float dt_sec) noexcept;
     void RenderFrame();
 
+    void DrawMenuBar(SkCanvas* canvas, SkRect area);
     void DrawToolbar(SkCanvas* canvas, SkRect area);
     void DrawSidebar(SkCanvas* canvas, SkRect area, const std::vector<TorrentSnapshot>& all);
     void DrawTorrentTable(SkCanvas* canvas, SkRect area, std::vector<const TorrentSnapshot*> rows);
     void DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnapshot* selected);
+    void DrawInspectorTabStrip(SkCanvas* canvas, SkRect area);
+    void DrawStatusBar(SkCanvas* canvas, SkRect area, const SessionSnapshot& snap);
+    void OpenMenuDropdown(std::size_t menu_idx);
 
     void OnMouseMove(float phys_x, float phys_y);
     void OnMouseButton(
@@ -137,6 +153,8 @@ private:
     void SaveUiStateNow() const noexcept;
     void ApplyThemeMode(ThemeMode mode);
     void ApplyTheme(bool dark);
+    void UpdateMainCursor();
+    void AddTooltipZone(SkRect rect, std::string text);
     void PauseSelected();
     void ResumeSelected();
     void RemoveSelected(bool delete_files);
@@ -167,37 +185,64 @@ private:
     SkFont font_title_;
 
     YogaNode layout_root_;
+    SkRect menubar_rect_{};
     SkRect toolbar_rect_{};
     SkRect sidebar_rect_{};
     SkRect table_rect_{};
     SkRect split_rect_{};
     SkRect inspector_rect_{};
+    SkRect inspector_tab_strip_rect_{};
+    SkRect statusbar_rect_{};
 
     struct SidebarLabelItem {
         std::string name;
         SkRect rect{};
     };
 
+    SearchFilterBy filter_by_{SearchFilterBy::Name};
+    std::array<SkRect, 5> menu_item_rects_{};
+    std::optional<std::size_t> open_menu_idx_;
+    SkRect filter_by_btn_rect_{};
+    SkRect status_alt_btn_rect_{};
+    bool sidebar_visible_{true};
+    bool inspector_open_{true};
+    bool sec_status_open_{true};
+    bool sec_cats_open_{true};
+    bool sec_tags_open_{true};
+    bool sec_trackers_open_{true};
+    SkRect sec_status_hdr_{};
+    SkRect sec_cats_hdr_{};
+    SkRect sec_tags_hdr_{};
+    SkRect sec_trackers_hdr_{};
+
     std::vector<ToolbarButtonDef> toolbar_buttons_;
-    std::optional<std::size_t> hovered_toolbar_idx_;
-    std::chrono::steady_clock::time_point toolbar_hover_since_{};
+    std::vector<TooltipZone> tooltip_zones_;
+    std::optional<TooltipZone> hovered_tooltip_;
+    std::chrono::steady_clock::time_point tooltip_hover_since_{};
+    DropdownState active_dropdown_;
+    std::optional<TorrentId> dropdown_file_torrent_id_;
+    std::size_t dropdown_file_index_{0};
     TextInputState search_input_;
     SkRect search_rect_{};
     ScrollState sidebar_scroll_;
     std::vector<SkRect> sidebar_item_rects_;
     std::vector<SidebarLabelItem> sidebar_cat_rects_;
     std::vector<SidebarLabelItem> sidebar_tag_rects_;
+    std::vector<SidebarLabelItem> sidebar_tracker_rects_;
     SkRect sidebar_add_cat_btn_{};
     SkRect sidebar_add_tag_btn_{};
     SidebarFilter active_filter_{SidebarFilter::All};
     std::string active_category_;
     std::string active_tag_;
+    std::string active_tracker_;
 
     ScrollState table_scroll_;
-    std::vector<float> col_widths_{40.0F, 220.0F, 80.0F, 128.0F, 92.0F, 84.0F, 84.0F, 68.0F, 68.0F, 52.0F, 88.0F};
-    std::array<float, 11> custom_col_widths_{};
-    std::array<bool, 11> visible_cols_{
-        true, true, true, true, true, true, true, true, true, true, true
+    std::vector<float> col_widths_{
+        36.0F, 240.0F, 76.0F, 124.0F, 96.0F, 72.0F, 72.0F, 84.0F, 84.0F, 64.0F, 52.0F, 84.0F
+    };
+    std::array<float, 12> custom_col_widths_{};
+    std::array<bool, 12> visible_cols_{
+        true, true, true, true, true, true, true, true, true, true, true, true
     };
     std::optional<std::size_t> resizing_col_;
     float resize_start_x_{0.0F};
@@ -213,6 +258,7 @@ private:
 
     SplitPaneState split_;
     InspectorTab inspector_tab_{InspectorTab::General};
+    std::array<SkRect, 6> inspector_tab_rects_{};
     SkRect inspector_tab_bar_rect_{};
     SkRect inspector_seq_checkbox_rect_{};
     ScrollState inspector_scroll_;
@@ -228,10 +274,10 @@ private:
     bool animations_enabled_{true};
     std::chrono::steady_clock::time_point last_anim_time_{};
     AnimatedFloat tab_indicator_x_{0.0F, 0.0F, AnimTiming::kGlideLambda, 0.25F, false};
-    std::array<AnimatedFloat, 4> tab_hover_anim_{};
+    std::array<AnimatedFloat, 6> tab_hover_anim_{};
     AnimatedFloat sidebar_pill_y_{0.0F, 0.0F, AnimTiming::kGlideLambda, 0.25F, false};
-    std::array<AnimatedFloat, 8> sidebar_hover_anim_{};
-    std::array<AnimatedFloat, 8> toolbar_hover_anim_{};
+    std::array<AnimatedFloat, 11> sidebar_hover_anim_{};
+    std::array<AnimatedFloat, 9> toolbar_hover_anim_{};
     AnimatedFloat tooltip_fade_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
     AnimatedFloat context_menu_reveal_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
     AnimatedFloat seq_checkbox_anim_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};

@@ -2,9 +2,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <span>
 #include <vector>
 
+#include "crypto/sha256.hpp"
 #include "torrent/torrent_meta.hpp"
 
 namespace harbour {
@@ -13,6 +15,7 @@ struct FileSlice {
     std::size_t file_index{0};
     std::uint64_t file_offset{0};
     std::uint64_t length{0};
+    bool is_pad{false};
 };
 
 class PieceMapper {
@@ -20,6 +23,9 @@ public:
     explicit PieceMapper(TorrentMeta meta);
 
     [[nodiscard]] const TorrentMeta& Meta() const noexcept { return meta_; }
+    void SetPieceLayers(std::map<Sha256Hash, std::vector<Sha256Hash>> layers) {
+        meta_.piece_layers = std::move(layers);
+    }
     [[nodiscard]] std::vector<FileSlice> MapPieceRange(
         std::uint32_t piece,
         std::uint32_t offset,

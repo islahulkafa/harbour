@@ -14,9 +14,11 @@
 #include "include/core/SkCanvas.h"
 #include "include/core/SkFont.h"
 #include "include/core/SkRect.h"
+#include "torrent/torrent_meta.hpp"
 #include "ui/animation.hpp"
 #include "ui/theme.hpp"
 #include "ui/widget_state.hpp"
+#include "ui/win32_window.hpp"
 
 namespace harbour {
 
@@ -62,6 +64,7 @@ public:
     bool OnChar(std::uint32_t codepoint);
     bool StepAnimation(float dt_sec, bool animations_enabled) noexcept;
     [[nodiscard]] bool IsAnimating() const noexcept;
+    [[nodiscard]] CursorShape CursorForPoint(float x, float y) const noexcept;
 
     [[nodiscard]] std::optional<CreateTorrentSubmission> TakeSubmission();
     void SetProgressWakeCallback(std::function<void()> cb);
@@ -78,6 +81,7 @@ private:
     TextInputState webseeds_input_;
     TextInputState comment_input_;
     std::size_t piece_size_idx_{0};
+    TorrentVersion version_{TorrentVersion::Hybrid};
     bool is_private_{false};
     bool start_seeding_{true};
     AnimatedFloat private_anim_{};
@@ -95,6 +99,10 @@ private:
     SkRect file_btn_{};
     SkRect folder_btn_{};
     SkRect piece_btn_{};
+    SkRect format_btn_{};
+    float win_w_{520.0F};
+    float win_h_{440.0F};
+    DropdownState dropdown_;
     SkRect trackers_rect_{};
     SkRect webseeds_rect_{};
     SkRect comment_rect_{};

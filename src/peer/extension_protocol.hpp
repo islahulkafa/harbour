@@ -66,7 +66,10 @@ struct PexMessage {
 
 class MetadataFetcher {
 public:
-    explicit MetadataFetcher(InfoHash expected_hash);
+    explicit MetadataFetcher(
+        std::optional<InfoHash> expected_v1,
+        std::optional<Sha256Hash> expected_v2 = std::nullopt
+    );
 
     void SetTotalSize(std::uint32_t total_size);
     [[nodiscard]] bool HasSize() const noexcept { return total_size_ > 0U; }
@@ -95,7 +98,8 @@ private:
 
     void ResetPieces();
 
-    InfoHash expected_hash_;
+    std::optional<InfoHash> expected_v1_;
+    std::optional<Sha256Hash> expected_v2_;
     std::uint32_t total_size_{0};
     std::vector<PieceSlot> pieces_;
     std::size_t received_count_{0};

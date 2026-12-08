@@ -144,6 +144,20 @@ bool LabelDialog::OnMouseMove(float x, float y) {
     return true;
 }
 
+CursorShape LabelDialog::CursorForPoint(float x, float y) const noexcept {
+    if (!open_) {
+        return CursorShape::Arrow;
+    }
+    if (name_rect_.contains(x, y) || (is_category_ && path_rect_.contains(x, y))) {
+        return CursorShape::IBeam;
+    }
+    if (ok_btn_.contains(x, y) || cancel_btn_.contains(x, y) ||
+        (is_category_ && browse_btn_.contains(x, y))) {
+        return CursorShape::Hand;
+    }
+    return CursorShape::Arrow;
+}
+
 bool LabelDialog::OnMouseDown(
     float x,
     float y,

@@ -22,6 +22,8 @@ std::vector<std::byte> EncodeUiState(const UiState& state) {
         "split_bottom_height",
         BencodeValue{static_cast<std::int64_t>(std::llround(state.split_bottom_height))}
     );
+    dict.emplace("inspector_open", BencodeValue{std::int64_t{state.inspector_open ? 1 : 0}});
+    dict.emplace("sidebar_visible", BencodeValue{std::int64_t{state.sidebar_visible ? 1 : 0}});
     dict.emplace("sort_column", BencodeValue{static_cast<std::int64_t>(state.sort_column)});
     dict.emplace("sort_ascending", BencodeValue{std::int64_t{state.sort_ascending ? 1 : 0}});
 
@@ -77,22 +79,17 @@ Result<UiState> DecodeUiState(std::span<const std::byte> data) {
             std::clamp<std::int64_t>(*it->second.AsInt(), 120, 1200)
         );
     }
-    bool migrated_from_9 = false;
+    if (const auto it = dict->find("inspector_open"); it != dict->end() && it->second.IsInt()) {
+        s.inspector_open = (*it->second.AsInt() != 0);
+    }
+    if (const auto it = dict->find("sidebar_visible"); it != dict->end() && it->second.IsInt()) {
+        s.sidebar_visible = (*it->second.AsInt() != 0);
+    }
     if (const auto it = dict->find("custom_col_widths");
         it != dict->end() && it->second.IsList()) {
         const auto* list = it->second.AsList();
-        if (list->size() == 9U) {
-            migrated_from_9 = true;
-            for (std::size_t i = 0; i < 9U; ++i) {
-                if ((*list)[i].IsInt()) {
-                    s.custom_col_widths[i + 1U] = static_cast<float>(
-                        std::clamp<std::int64_t>(*(*list)[i].AsInt(), 0, 4000)
-                    );
-                }
-            }
-        } else {
-            const std::size_t n = std::min<std::size_t>(list->size(), s.custom_col_widths.size());
-            for (std::size_t i = 0; i < n; ++i) {
+        if (list->size() == s.custom_col_widths.size()) {
+            for (std::size_t i = 0; i < s.custom_col_widths.size(); ++i) {
                 if ((*list)[i].IsInt()) {
                     s.custom_col_widths[i] = static_cast<float>(
                         std::clamp<std::int64_t>(*(*list)[i].AsInt(), 0, 4000)
@@ -103,16 +100,8 @@ Result<UiState> DecodeUiState(std::span<const std::byte> data) {
     }
     if (const auto it = dict->find("visible_cols"); it != dict->end() && it->second.IsList()) {
         const auto* list = it->second.AsList();
-        if (list->size() == 9U) {
-            migrated_from_9 = true;
-            for (std::size_t i = 0; i < 9U; ++i) {
-                if ((*list)[i].IsInt()) {
-                    s.visible_cols[i + 1U] = (*(*list)[i].AsInt() != 0);
-                }
-            }
-        } else {
-            const std::size_t n = std::min<std::size_t>(list->size(), s.visible_cols.size());
-            for (std::size_t i = 0; i < n; ++i) {
+        if (list->size() == s.visible_cols.size()) {
+            for (std::size_t i = 0; i < s.visible_cols.size(); ++i) {
                 if ((*list)[i].IsInt()) {
                     s.visible_cols[i] = (*(*list)[i].AsInt() != 0);
                 }
@@ -120,8 +109,7 @@ Result<UiState> DecodeUiState(std::span<const std::byte> data) {
         }
     }
     if (const auto it = dict->find("sort_column"); it != dict->end() && it->second.IsInt()) {
-        const auto raw = static_cast<std::size_t>(std::clamp<std::int64_t>(*it->second.AsInt(), 0, 10));
-        s.sort_column = (migrated_from_9 && raw < 9U) ? (raw + 1U) : raw;
+        s.sort_column = static_cast<std::size_t>(std::clamp<std::int64_t>(*it->second.AsInt(), 0, 11));
     }
     if (const auto it = dict->find("sort_ascending"); it != dict->end() && it->second.IsInt()) {
         s.sort_ascending = (*it->second.AsInt() != 0);

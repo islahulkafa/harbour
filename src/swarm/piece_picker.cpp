@@ -246,6 +246,26 @@ void PiecePicker::MarkPieceFailed(std::uint32_t piece) {
     }
 }
 
+void PiecePicker::MarkBlocksFailed(std::uint32_t piece, std::span<const std::uint32_t> offsets) {
+    if (piece >= pieces_.size()) {
+        return;
+    }
+    auto& st = pieces_[piece];
+    st.verifying = false;
+    for (std::uint32_t off : offsets) {
+        for (auto& slot : st.blocks) {
+            if (slot.id.offset == off) {
+                if (slot.state == BlockState::Received && st.received_count > 0U) {
+                    --st.received_count;
+                }
+                slot.state = BlockState::Free;
+                slot.requested_by.clear();
+                break;
+            }
+        }
+    }
+}
+
 void PiecePicker::CancelPeerRequests(std::uint64_t peer_id) {
     for (auto& st : pieces_) {
         for (auto& slot : st.blocks) {

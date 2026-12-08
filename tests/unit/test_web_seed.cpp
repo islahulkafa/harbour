@@ -60,7 +60,9 @@ TEST(WebSeedUnitTest, ResolvesSingleFileUrlWithAndWithoutTrailingSlash) {
     single.name = "linux image.iso";
     single.total_length = 16384U;
     single.piece_length = 16384U;
-    single.files.push_back(TorrentFileEntry{std::filesystem::path("linux image.iso"), 16384U, 0U});
+    single.files.push_back(
+        TorrentFileEntry{std::filesystem::path("linux image.iso"), 16384U, 0U, false, std::nullopt, 0U}
+    );
 
     EXPECT_EQ(
         ResolveWebSeedUrl("http://cdn.local/isos/linux%20image.iso", single, 0U),
@@ -78,7 +80,9 @@ TEST(WebSeedUnitTest, PiecePickerReservesWholePieceAndCancelsCleanly) {
     meta.total_length = 65536U;
     meta.piece_length = 32768U;
     meta.piece_hashes.resize(2U);
-    meta.files.push_back(TorrentFileEntry{std::filesystem::path("test.bin"), 65536U, 0U});
+    meta.files.push_back(
+        TorrentFileEntry{std::filesystem::path("test.bin"), 65536U, 0U, false, std::nullopt, 0U}
+    );
 
     PiecePicker picker(meta, {false, false}, {FilePriority::Normal});
     constexpr std::uint64_t kWsId = 0x8000000000000000ULL;

@@ -34,7 +34,7 @@ void SpeedChart::Draw(
         return;
     }
 
-    const SkRRect frame = SkRRect::MakeRectXY(rect, 6.0F, 6.0F);
+    const SkRRect frame = SkRRect::MakeRectXY(rect, 2.0F, 2.0F);
     SkPaint bg;
     bg.setAntiAlias(true);
     bg.setColor(ToSkColor(palette.bg_canvas));
@@ -47,7 +47,7 @@ void SpeedChart::Draw(
     border.setStyle(SkPaint::kStroke_Style);
     border.setStrokeWidth(1.0F);
     border.setColor(ToSkColor(palette.border_subtle));
-    canvas->drawRRect(SkRRect::MakeRectXY(border_rect, 5.5F, 5.5F), border);
+    canvas->drawRRect(SkRRect::MakeRectXY(border_rect, 2.0F, 2.0F), border);
 
     const std::uint64_t latest_down = samples_.empty() ? 0ULL : samples_.back().down_bps;
     const std::uint64_t latest_up = samples_.empty() ? 0ULL : samples_.back().up_bps;

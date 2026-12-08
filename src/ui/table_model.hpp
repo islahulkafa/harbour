@@ -53,11 +53,11 @@ struct VisibleRows {
     return std::nullopt;
 }
 
-inline constexpr std::size_t kTableColumnCount = 11U;
+inline constexpr std::size_t kTableColumnCount = 12U;
 inline constexpr std::size_t kTableNameColumn = 1U;
 
 inline constexpr std::array<float, kTableColumnCount> kMinTableColumnWidths{
-    38.0F, 120.0F, 64.0F, 96.0F, 72.0F, 68.0F, 68.0F, 56.0F, 56.0F, 48.0F, 76.0F
+    34.0F, 120.0F, 64.0F, 92.0F, 72.0F, 54.0F, 54.0F, 68.0F, 68.0F, 54.0F, 46.0F, 72.0F
 };
 
 [[nodiscard]] inline std::optional<std::size_t> HitTestColumnDivider(
@@ -92,9 +92,9 @@ inline constexpr std::array<float, kTableColumnCount> kMinTableColumnWidths{
     std::span<const float, kTableColumnCount> custom_widths,
     std::span<const bool, kTableColumnCount> visible_cols
 ) noexcept {
-    // Columns: #, Name, Size, Progress, Status, Down, Up, ETA, Peers, Ratio, Category
+    // Columns: #, Name, Size, Progress, Status, Seeds, Peers, Down Speed, Up Speed, ETA, Ratio, Category
     std::array<float, kTableColumnCount> cols{
-        40.0F, 220.0F, 80.0F, 128.0F, 92.0F, 84.0F, 84.0F, 68.0F, 68.0F, 52.0F, 88.0F
+        36.0F, 240.0F, 76.0F, 124.0F, 96.0F, 72.0F, 72.0F, 84.0F, 84.0F, 64.0F, 52.0F, 84.0F
     };
     if (available_width <= 0.0F) {
         cols.fill(0.0F);
@@ -155,7 +155,7 @@ inline constexpr std::array<float, kTableColumnCount> kMinTableColumnWidths{
     }
 
     for (std::size_t drop_idx : {
-             std::size_t{10}, std::size_t{9}, std::size_t{8}, std::size_t{7}, std::size_t{0}
+             std::size_t{11}, std::size_t{10}, std::size_t{9}, std::size_t{6}, std::size_t{0}
          }) {
         if (available_width < kMinNameWidth + secondary_sum && cols[drop_idx] > 0.0F) {
             secondary_sum -= cols[drop_idx];
@@ -185,7 +185,7 @@ inline constexpr std::array<float, kTableColumnCount> kMinTableColumnWidths{
 ) noexcept {
     static constexpr std::array<float, kTableColumnCount> kNoCustom{};
     static constexpr std::array<bool, kTableColumnCount> kAllVisible{
-        true, true, true, true, true, true, true, true, true, true, true
+        true, true, true, true, true, true, true, true, true, true, true, true
     };
     return ComputeTableColumnWidths(available_width, kNoCustom, kAllVisible);
 }

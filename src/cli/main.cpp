@@ -4,12 +4,14 @@
 #include <exception>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <string_view>
 #include <thread>
 
 #include "session/session.hpp"
+#include "torrent/torrent_creator.hpp"
 
 namespace {
 
@@ -30,14 +32,58 @@ std::string FormatRate(double bps) {
 }
 
 void PrintUsage() {
-    std::cout << "Usage: harbour_cli download <torrent_file|magnet_uri> "
-                 "[--out <dir>] [--port <n>] [--seed-seconds <n>]\n";
+    std::cout << "Usage:\n"
+                 "  harbour_cli download <torrent_file|magnet_uri> [--out <dir>] [--port <n>] [--seed-seconds <n>]\n"
+                 "  harbour_cli create <source_path> --out <file.torrent> [--format hybrid|v2|v1] "
+                 "[--piece-length <bytes>] [--tracker <url>] [--private]\n";
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
   try {
+    if (argc >= 3 && std::string_view(argv[1]) == "create") {
+        harbour::TorrentCreateOptions opts;
+        std::filesystem::path out_file;
+        for (int i = 3; i < argc; ++i) {
+            const std::string_view arg(argv[i]);
+            if (arg == "--out" && i + 1 < argc) {
+                out_file = argv[++i];
+            } else if (arg == "--format" && i + 1 < argc) {
+                const std::string_view fmt(argv[++i]);
+                if (fmt == "v1") opts.version = harbour::TorrentVersion::V1;
+                else if (fmt == "v2") opts.version = harbour::TorrentVersion::V2;
+                else opts.version = harbour::TorrentVersion::Hybrid;
+            } else if (arg == "--piece-length" && i + 1 < argc) {
+                opts.piece_length = static_cast<std::uint32_t>(ParseIntOr(argv[++i], 0));
+            } else if (arg == "--tracker" && i + 1 < argc) {
+                opts.tracker_tiers.push_back(std::vector<std::string>{argv[++i]});
+            } else if (arg == "--private") {
+                opts.is_private = true;
+            } else {
+                PrintUsage();
+                return 1;
+            }
+        }
+        opts.source_path = argv[2];
+        if (out_file.empty()) {
+            out_file = opts.source_path.filename().string() + ".torrent";
+        }
+        auto bytes = harbour::CreateTorrentBytes(opts);
+        if (!bytes) {
+            std::cerr << "Failed to create torrent: " << bytes.error().ToString() << '\n';
+            return 1;
+        }
+        std::ofstream fout(out_file, std::ios::binary | std::ios::trunc);
+        if (!fout) {
+            std::cerr << "Failed to open output file: " << out_file.string() << '\n';
+            return 1;
+        }
+        fout.write(reinterpret_cast<const char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
+        std::cout << "Created " << out_file.string() << " (" << bytes->size() << " bytes)\n";
+        return 0;
+    }
+
     if (argc < 3 || std::string_view(argv[1]) != "download") {
         PrintUsage();
         return 1;

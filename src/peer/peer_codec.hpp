@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "crypto/error.hpp"
+#include "crypto/sha256.hpp"
 #include "torrent/torrent_meta.hpp"
 
 namespace harbour {
@@ -30,6 +31,10 @@ struct PeerHandshake {
         return (reserved[7] & std::byte{0x01}) != std::byte{0};
     }
 
+    [[nodiscard]] bool SupportsV2() const noexcept {
+        return (reserved[7] & std::byte{0x10}) != std::byte{0};
+    }
+
     void SetSupportsExtensions(bool enabled = true) noexcept {
         if (enabled) reserved[5] |= std::byte{0x10};
         else reserved[5] &= ~std::byte{0x10};
@@ -38,6 +43,11 @@ struct PeerHandshake {
     void SetSupportsDht(bool enabled = true) noexcept {
         if (enabled) reserved[7] |= std::byte{0x01};
         else reserved[7] &= ~std::byte{0x01};
+    }
+
+    void SetSupportsV2(bool enabled = true) noexcept {
+        if (enabled) reserved[7] |= std::byte{0x10};
+        else reserved[7] &= ~std::byte{0x10};
     }
 };
 
@@ -53,6 +63,28 @@ struct WirePiece { std::uint32_t index{0}; std::uint32_t begin{0}; std::vector<s
 struct WireCancel { std::uint32_t index{0}; std::uint32_t begin{0}; std::uint32_t length{0}; };
 struct WirePort { std::uint16_t listen_port{0}; };
 struct WireExtended { std::uint8_t ext_id{0}; std::vector<std::byte> payload; };
+struct WireHashRequest {
+    Sha256Hash pieces_root{};
+    std::uint32_t base_layer{0};
+    std::uint32_t index{0};
+    std::uint32_t length{0};
+    std::uint32_t proof_layers{0};
+};
+struct WireHashes {
+    Sha256Hash pieces_root{};
+    std::uint32_t base_layer{0};
+    std::uint32_t index{0};
+    std::uint32_t length{0};
+    std::uint32_t proof_layers{0};
+    std::vector<Sha256Hash> hashes;
+};
+struct WireHashReject {
+    Sha256Hash pieces_root{};
+    std::uint32_t base_layer{0};
+    std::uint32_t index{0};
+    std::uint32_t length{0};
+    std::uint32_t proof_layers{0};
+};
 
 using WireMessage = std::variant<
     WireKeepAlive,
@@ -66,7 +98,10 @@ using WireMessage = std::variant<
     WirePiece,
     WireCancel,
     WirePort,
-    WireExtended
+    WireExtended,
+    WireHashRequest,
+    WireHashes,
+    WireHashReject
 >;
 
 [[nodiscard]] std::array<std::byte, kHandshakeSize> EncodeHandshake(const PeerHandshake& hs) noexcept;

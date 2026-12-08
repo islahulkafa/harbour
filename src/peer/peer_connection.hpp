@@ -94,6 +94,8 @@ public:
     bool am_choking{true};
     bool am_interested{false};
     bool snubbed{false};
+    bool peer_supports_v2{false};
+    InfoHash negotiated_info_hash{};
 
     std::vector<BlockId> outbound_requests;
     std::deque<BlockId> incoming_requests;

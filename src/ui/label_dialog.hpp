@@ -11,6 +11,7 @@
 #include "include/core/SkRect.h"
 #include "ui/theme.hpp"
 #include "ui/widget_state.hpp"
+#include "ui/win32_window.hpp"
 
 namespace harbour {
 
@@ -51,6 +52,7 @@ public:
         const std::function<std::string()>& get_clipboard
     );
     bool OnChar(std::uint32_t codepoint);
+    [[nodiscard]] CursorShape CursorForPoint(float x, float y) const noexcept;
 
     [[nodiscard]] std::optional<LabelSubmission> TakeSubmission();
 

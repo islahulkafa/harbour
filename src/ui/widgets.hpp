@@ -71,17 +71,60 @@ void DrawIconButton(
     bool active,
     bool enabled,
     bool primary = false,
-    float hover_t = -1.0F
+    float hover_t = -1.0F,
+    std::optional<ColorRgba> icon_color = std::nullopt
+);
+
+void DrawGroupBox(
+    SkCanvas* canvas,
+    SkRect rect,
+    std::string_view title,
+    const SkFont& font,
+    const ThemePalette& palette
+);
+
+void DrawClassicTabButton(
+    SkCanvas* canvas,
+    SkRect rect,
+    std::string_view label,
+    IconId icon,
+    ColorRgba icon_color,
+    const SkFont& font,
+    const ThemePalette& palette,
+    bool active,
+    bool hovered,
+    bool bottom_attached = false
 );
 
 void DrawTooltip(
     SkCanvas* canvas,
     SkRect anchor_rect,
     float window_w,
+    float window_h,
     std::string_view text,
     const SkFont& font,
     const ThemePalette& palette,
     float opacity = 1.0F
+);
+
+void DrawDropdownTrigger(
+    SkCanvas* canvas,
+    SkRect rect,
+    std::string_view selected_label,
+    const SkFont& font,
+    const ThemePalette& palette,
+    bool hovered,
+    bool open,
+    bool enabled = true
+);
+
+void DrawDropdownPopup(
+    SkCanvas* canvas,
+    const DropdownState& state,
+    float mouse_x,
+    float mouse_y,
+    const SkFont& font,
+    const ThemePalette& palette
 );
 
 void DrawSearchInput(

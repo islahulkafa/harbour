@@ -23,6 +23,28 @@ namespace {
 constexpr std::array<std::string_view, 6> kSettingsTabs{
     "General", "Connection", "Speed", "Automation", "Queue", "Privacy"
 };
+constexpr float kRailW = 76.0F;
+constexpr float kRailRowH = 76.0F;
+constexpr float kRailPadTop = 0.0F;
+
+[[nodiscard]] std::optional<std::size_t> HitTestSettingsRail(
+    SkRect rail,
+    float x,
+    float y
+) noexcept {
+    if (!rail.contains(x, y)) {
+        return std::nullopt;
+    }
+    const float rel_y = y - (rail.top() + kRailPadTop);
+    if (rel_y < 0.0F) {
+        return std::nullopt;
+    }
+    const auto idx = static_cast<std::size_t>(rel_y / kRailRowH);
+    if (idx >= kSettingsTabs.size()) {
+        return std::nullopt;
+    }
+    return idx;
+}
 
 [[nodiscard]] std::string FormatMinuteHhMm(std::uint16_t min_of_day) {
     const std::uint16_t clamped = std::min<std::uint16_t>(min_of_day, 1439U);
@@ -49,13 +71,13 @@ constexpr std::array<std::string_view, 6> kSettingsTabs{
 [[nodiscard]] std::string_view ScheduleDaysLabel(ScheduleDays d) noexcept {
     switch (d) {
     case ScheduleDays::EveryDay:
-        return "Days: Every day";
+        return "Every day";
     case ScheduleDays::Weekdays:
-        return "Days: Weekdays";
+        return "Weekdays";
     case ScheduleDays::Weekends:
-        return "Days: Weekends";
+        return "Weekends";
     }
-    return "Days: Every day";
+    return "Every day";
 }
 
 [[nodiscard]] std::uint64_t ParseUintOr(std::string_view text, std::uint64_t fallback) noexcept {
@@ -70,37 +92,37 @@ constexpr std::array<std::string_view, 6> kSettingsTabs{
 [[nodiscard]] std::string_view EncryptionLabel(EncryptionPolicy policy) noexcept {
     switch (policy) {
     case EncryptionPolicy::Disable:
-        return "Encryption: Disabled";
+        return "Disabled";
     case EncryptionPolicy::Prefer:
-        return "Encryption: Prefer";
+        return "Prefer";
     case EncryptionPolicy::Require:
-        return "Encryption: Require";
+        return "Require";
     }
-    return "Encryption: Prefer";
+    return "Prefer";
 }
 
 [[nodiscard]] std::string_view TransportModeLabel(TransportMode mode) noexcept {
     switch (mode) {
     case TransportMode::PreferUtp:
-        return "Transport: Prefer uTP";
+        return "Prefer uTP";
     case TransportMode::TcpOnly:
-        return "Transport: TCP only";
+        return "TCP only";
     case TransportMode::UtpOnly:
-        return "Transport: uTP only";
+        return "uTP only";
     }
-    return "Transport: Prefer uTP";
+    return "Prefer uTP";
 }
 
 [[nodiscard]] std::string_view ThemeModeLabel(ThemeMode mode) noexcept {
     switch (mode) {
     case ThemeMode::System:
-        return "Theme: System";
+        return "System";
     case ThemeMode::Dark:
-        return "Theme: Dark";
+        return "Dark";
     case ThemeMode::Light:
-        return "Theme: Light";
+        return "Light";
     }
-    return "Theme: System";
+    return "System";
 }
 
 void DrawMaskedInput(
@@ -197,9 +219,7 @@ void SettingsDialog::Open(
     for (auto& a : tab_hover_anims_) {
         a.Snap(0.0F);
     }
-    tab_indicator_anim_.Snap(TabBarActiveIndicatorX(
-        SkRect::MakeXYWH(20.0F, 12.0F, 580.0F, 34.0F), kSettingsTabs.size(), 0U
-    ));
+    tab_indicator_anim_.Snap(0.0F);
     open_ = true;
 }
 
@@ -239,34 +259,99 @@ void SettingsDialog::Draw(
     if (!open_ || canvas == nullptr) {
         return;
     }
+    win_w_ = win_w;
+    win_h_ = win_h;
+    tooltip_zones_.clear();
 
     canvas->clear(ToSkColor(palette.bg_surface));
-    const SkRect content =
-        SkRect::MakeLTRB(20.0F, 12.0F, std::max(40.0F, win_w - 20.0F), std::max(40.0F, win_h - 16.0F));
+    const SkRect full =
+        SkRect::MakeLTRB(12.0F, 12.0F, std::max(240.0F, win_w - 12.0F), std::max(120.0F, win_h - 12.0F));
+    const float footer_top = full.bottom() - 40.0F;
 
-    tab_bar_rect_ = SkRect::MakeXYWH(content.left(), content.top(), content.width(), 34.0F);
+    tab_bar_rect_ = SkRect::MakeLTRB(full.left(), full.top(), full.left() + kRailW, footer_top);
+    SkPaint rail_bg;
+    rail_bg.setColor(ToSkColor(palette.bg_canvas));
+    canvas->drawRect(tab_bar_rect_, rail_bg);
+
+    static constexpr std::array<IconId, 6> kRailIcons{
+        IconId::Settings,
+        IconId::Globe,
+        IconId::SpeedLimit,
+        IconId::Folder,
+        IconId::ArrowUpDown,
+        IconId::Shield
+    };
+    const std::array<ColorRgba, 6> kRailColors{
+        palette.icon_blue,
+        palette.icon_teal,
+        palette.icon_green,
+        palette.icon_orange,
+        palette.icon_purple,
+        palette.icon_red
+    };
+
+    SkFont rail_font = body_font;
+    rail_font.setSize(11.5F);
+
     const std::size_t tab_idx = static_cast<std::size_t>(active_tab_);
-    tab_indicator_anim_.SetTarget(
-        TabBarActiveIndicatorX(tab_bar_rect_, kSettingsTabs.size(), tab_idx)
-    );
-    std::array<float, 6> hover_alphas{};
-    for (std::size_t i = 0; i < 6; ++i) {
-        tab_hover_anims_[i].SetTarget(
-            (hovered_tab_.has_value() && *hovered_tab_ == i && i != tab_idx) ? 1.0F : 0.0F
+    for (std::size_t i = 0; i < kSettingsTabs.size(); ++i) {
+        const SkRect row = SkRect::MakeXYWH(
+            tab_bar_rect_.left(),
+            tab_bar_rect_.top() + static_cast<float>(i) * kRailRowH,
+            tab_bar_rect_.width(),
+            kRailRowH
         );
-        hover_alphas[i] = tab_hover_anims_[i].current;
+        const bool active = (i == tab_idx);
+        const bool hov = (hovered_tab_.has_value() && *hovered_tab_ == i);
+        if (active || hov) {
+            SkPaint rbg;
+            rbg.setColor(ToSkColor(active ? palette.bg_selected : palette.bg_elevated));
+            canvas->drawRect(row, rbg);
+        }
+        const SkRect ico = SkRect::MakeXYWH(row.centerX() - 12.0F, row.top() + 12.0F, 24.0F, 24.0F);
+        DrawIcon(canvas, kRailIcons[i], ico, active ? palette.text_on_accent : kRailColors[i], 1.8F);
+        DrawTextBox(
+            canvas,
+            kSettingsTabs[i],
+            rail_font,
+            active ? palette.text_on_accent : palette.text_primary,
+            SkRect::MakeXYWH(row.left() + 2.0F, ico.bottom() + 6.0F, row.width() - 4.0F, 18.0F),
+            TextAlign::Center,
+            true
+        );
+        static constexpr std::array<std::string_view, 6> kRailTips{
+            "General — Download folders, theme, and tray",
+            "Connection — Port, speed limits, transport, and discovery",
+            "Speed — Alternative speed limits and schedule",
+            "Automation — Watch folders and completion hook",
+            "Queue — Active download/seed limits and ratio",
+            "Privacy — Encryption, SOCKS5 proxy, and IP blocklist"
+        };
+        tooltip_zones_.push_back(TooltipZone{
+            UiRect{row.left(), row.top(), row.width(), row.height()},
+            std::string(kRailTips[i])
+        });
     }
-    DrawTabBar(
-        canvas,
-        tab_bar_rect_,
-        kSettingsTabs,
-        tab_idx,
-        hovered_tab_,
-        body_font,
-        palette,
-        tab_indicator_anim_.current,
-        hover_alphas
+
+    SkPaint rail_border;
+    rail_border.setStyle(SkPaint::kStroke_Style);
+    rail_border.setStrokeWidth(1.0F);
+    rail_border.setColor(ToSkColor(palette.border_strong));
+    canvas->drawRect(tab_bar_rect_.makeInset(0.5F, 0.5F), rail_border);
+
+    const SkRect panel_box =
+        SkRect::MakeLTRB(tab_bar_rect_.right() + 10.0F, full.top(), full.right(), footer_top);
+    const SkRect content = SkRect::MakeLTRB(
+        panel_box.left() + 12.0F, panel_box.top() + 24.0F, panel_box.right() - 12.0F, panel_box.bottom() - 8.0F
     );
+
+    auto draw_split_sections = [&](std::string_view top_title, float top_h, std::string_view bot_title) {
+        const SkRect top_box = SkRect::MakeXYWH(panel_box.left(), panel_box.top(), panel_box.width(), top_h);
+        const SkRect bot_box = SkRect::MakeLTRB(panel_box.left(), top_box.bottom() + 10.0F, panel_box.right(), panel_box.bottom());
+        DrawGroupBox(canvas, top_box, top_title, body_font, palette);
+        DrawGroupBox(canvas, bot_box, bot_title, body_font, palette);
+        return bot_box.top() + 24.0F;
+    };
 
     save_rect_ = SkRect::MakeEmpty();
     browse_btn_ = SkRect::MakeEmpty();
@@ -319,10 +404,11 @@ void SettingsDialog::Draw(
     run_ext_cmd_box_ = SkRect::MakeEmpty();
     ext_cmd_rect_ = SkRect::MakeEmpty();
 
-    float y = tab_bar_rect_.bottom() + 18.0F;
+    float y = content.top();
     const float half_w = content.width() * 0.5F - 8.0F;
 
     if (active_tab_ == Tab::General) {
+        const float sec2_y = draw_split_sections("Saving Management", 190.0F, "Interface & Integration");
         DrawTextBox(
             canvas,
             "Download folder",
@@ -370,33 +456,41 @@ void SettingsDialog::Draw(
             canvas, inc_browse_btn_, "Browse", body_font, palette,
             inc_enabled && inc_browse_btn_.contains(mouse_x_, mouse_y_), false, inc_enabled
         );
-        y += 44.0F;
 
-        theme_btn_ = SkRect::MakeXYWH(content.left(), y, half_w, 32.0F);
-        DrawToolbarButton(
+        y = sec2_y;
+        DrawTextBox(
+            canvas, "Theme", body_font, palette.text_secondary,
+            SkRect::MakeXYWH(content.left(), y, content.width() - 190.0F, 32.0F),
+            TextAlign::Left, false
+        );
+        theme_btn_ = SkRect::MakeXYWH(content.right() - 180.0F, y, 180.0F, 32.0F);
+        DrawDropdownTrigger(
             canvas,
             theme_btn_,
             ThemeModeLabel(draft_.theme_mode),
             body_font,
             palette,
             theme_btn_.contains(mouse_x_, mouse_y_),
-            false,
+            dropdown_.open && dropdown_.id == 1,
             true
         );
-        notify_complete_box_ = SkRect::MakeXYWH(content.left() + half_w + 16.0F, y + 2.0F, half_w, 28.0F);
+        tooltip_zones_.push_back(TooltipZone{
+            UiRect{theme_btn_.left(), theme_btn_.top(), theme_btn_.width(), theme_btn_.height()},
+            "Choose application color theme"
+        });
+        y += 42.0F;
+        notify_complete_box_ = SkRect::MakeXYWH(content.left(), y, half_w, 28.0F);
         notify_complete_anim_.SetTarget(draft_.completion.notify_on_complete ? 1.0F : 0.0F);
         DrawCheckbox(
             canvas, notify_complete_box_, draft_.completion.notify_on_complete,
             "Notify on completion", body_font, palette, notify_complete_anim_.current
         );
-        y += 42.0F;
-
-        tray_box_ = SkRect::MakeXYWH(content.left(), y, content.width(), 28.0F);
+        tray_box_ = SkRect::MakeXYWH(content.left() + half_w + 16.0F, y, half_w, 28.0F);
         tray_anim_.SetTarget(draft_.close_to_tray ? 1.0F : 0.0F);
         DrawCheckbox(
             canvas, tray_box_, draft_.close_to_tray, "Close to system tray", body_font, palette, tray_anim_.current
         );
-        y += 38.0F;
+        y += 40.0F;
 
         assoc_btn_ = SkRect::MakeXYWH(content.left(), y, 250.0F, 32.0F);
         DrawToolbarButton(
@@ -420,6 +514,7 @@ void SettingsDialog::Draw(
             true
         );
     } else if (active_tab_ == Tab::Speed) {
+        const float sec2_y = draw_split_sections("Alternative Rate Limits", 104.0F, "Scheduler");
         DrawTextBox(
             canvas, "Alt-Speed Download (KiB/s)", body_font, palette.text_secondary,
             SkRect::MakeXYWH(content.left(), y, half_w, 16.0F)
@@ -433,7 +528,7 @@ void SettingsDialog::Draw(
         alt_ul_rect_ = SkRect::MakeXYWH(content.left() + half_w + 16.0F, y, half_w, 32.0F);
         DrawSearchInput(canvas, alt_dl_rect_, alt_dl_input_, body_font, palette, cursor_visible);
         DrawSearchInput(canvas, alt_ul_rect_, alt_ul_input_, body_font, palette, cursor_visible);
-        y += 48.0F;
+        y = sec2_y;
 
         sched_enabled_box_ = SkRect::MakeXYWH(content.left(), y, content.width(), 28.0F);
         sched_enabled_anim_.SetTarget(draft_.alt_speed.schedule_enabled ? 1.0F : 0.0F);
@@ -454,6 +549,10 @@ void SettingsDialog::Draw(
             canvas, "End (HH:MM)", body_font, sched_label_color,
             SkRect::MakeXYWH(content.left() + col_w + 8.0F, y, col_w, 16.0F)
         );
+        DrawTextBox(
+            canvas, "Schedule days", body_font, sched_label_color,
+            SkRect::MakeXYWH(content.left() + (col_w + 8.0F) * 2.0F, y, col_w, 16.0F)
+        );
         y += 20.0F;
         sched_start_rect_ = SkRect::MakeXYWH(content.left(), y, col_w, 32.0F);
         sched_end_rect_ = SkRect::MakeXYWH(content.left() + col_w + 8.0F, y, col_w, 32.0F);
@@ -464,11 +563,18 @@ void SettingsDialog::Draw(
         DrawSearchInput(
             canvas, sched_end_rect_, sched_end_input_, body_font, palette, cursor_visible, false, sched_on
         );
-        DrawToolbarButton(
-            canvas, sched_days_btn_, ScheduleDaysLabel(draft_.alt_speed.days),
-            body_font, palette, sched_on && sched_days_btn_.contains(mouse_x_, mouse_y_), false, sched_on
+        DrawDropdownTrigger(
+            canvas,
+            sched_days_btn_,
+            ScheduleDaysLabel(draft_.alt_speed.days),
+            body_font,
+            palette,
+            sched_on && sched_days_btn_.contains(mouse_x_, mouse_y_),
+            dropdown_.open && dropdown_.id == 2,
+            sched_on
         );
     } else if (active_tab_ == Tab::Automation) {
+        DrawGroupBox(canvas, panel_box, "Watch Folders & Completion", body_font, palette);
         DrawTextBox(
             canvas, "Watch folders (.torrent auto-ingest)", body_font, palette.text_secondary,
             SkRect::MakeXYWH(content.left(), y, content.width(), 16.0F)
@@ -500,7 +606,7 @@ void SettingsDialog::Draw(
         y += 38.0F;
 
         watch_list_rect_ = SkRect::MakeXYWH(content.left(), y, content.width(), 108.0F);
-        const SkRRect frame = SkRRect::MakeRectXY(watch_list_rect_, 6.0F, 6.0F);
+        const SkRRect frame = SkRRect::MakeRectXY(watch_list_rect_, 2.0F, 2.0F);
         SkPaint lbg;
         lbg.setColor(ToSkColor(palette.bg_canvas));
         canvas->drawRRect(frame, lbg);
@@ -528,14 +634,16 @@ void SettingsDialog::Draw(
             if (selected_watch_.has_value() && *selected_watch_ == i) {
                 SkPaint sbg;
                 sbg.setColor(ToSkColor(palette.bg_selected));
-                canvas->drawRRect(SkRRect::MakeRectXY(row, 4.0F, 4.0F), sbg);
+                canvas->drawRRect(SkRRect::MakeRectXY(row, 2.0F, 2.0F), sbg);
             }
             const auto& wf = draft_.watch_folders[i];
             const std::string line = wf.category.empty()
                 ? wf.watch_dir.string()
                 : (wf.watch_dir.string() + "  [" + wf.category + "]");
             DrawTextBox(
-                canvas, line, body_font, palette.text_primary,
+                canvas, line, body_font,
+                (selected_watch_.has_value() && *selected_watch_ == i) ? palette.text_on_accent
+                                                                       : palette.text_primary,
                 SkRect::MakeLTRB(row.left() + 8.0F, row.top(), row.right() - 8.0F, row.bottom()),
                 TextAlign::Left, true
             );
@@ -556,6 +664,7 @@ void SettingsDialog::Draw(
             draft_.completion.run_external_command
         );
     } else if (active_tab_ == Tab::Connection) {
+        const float sec2_y = draw_split_sections("Port & Bandwidth", 142.0F, "Peer Discovery");
         const float col_w = (content.width() - 16.0F) / 3.0F;
         DrawTextBox(
             canvas,
@@ -588,18 +697,23 @@ void SettingsDialog::Draw(
         DrawSearchInput(canvas, ul_rect_, ul_limit_input_, body_font, palette, cursor_visible);
         y += 46.0F;
 
-        transport_btn_ = SkRect::MakeXYWH(content.left(), y, half_w, 32.0F);
-        DrawToolbarButton(
+        DrawTextBox(
+            canvas, "Transport", body_font, palette.text_secondary,
+            SkRect::MakeXYWH(content.left(), y, content.width() - 190.0F, 32.0F),
+            TextAlign::Left, false
+        );
+        transport_btn_ = SkRect::MakeXYWH(content.right() - 180.0F, y, 180.0F, 32.0F);
+        DrawDropdownTrigger(
             canvas,
             transport_btn_,
             TransportModeLabel(draft_.transport_mode),
             body_font,
             palette,
             transport_btn_.contains(mouse_x_, mouse_y_),
-            false,
+            dropdown_.open && dropdown_.id == 3,
             true
         );
-        y += 48.0F;
+        y = sec2_y;
 
         dht_box_ = SkRect::MakeXYWH(content.left(), y, half_w, 28.0F);
         pex_box_ = SkRect::MakeXYWH(content.left() + half_w + 16.0F, y, half_w, 28.0F);
@@ -623,6 +737,7 @@ void SettingsDialog::Draw(
             canvas, upnp_box_, draft_.enable_port_mapping, "UPnP / NAT-PMP", body_font, palette, upnp_anim_.current
         );
     } else if (active_tab_ == Tab::Queue) {
+        const float sec2_y = draw_split_sections("Torrent Queueing", 136.0F, "Seeding Limits");
         queue_enabled_box_ = SkRect::MakeXYWH(content.left(), y, content.width(), 28.0F);
         queue_enabled_anim_.SetTarget(draft_.queue.enabled ? 1.0F : 0.0F);
         DrawCheckbox(
@@ -667,7 +782,7 @@ void SettingsDialog::Draw(
         DrawSearchInput(canvas, queue_dl_rect_, queue_dl_input_, body_font, palette, cursor_visible, false, q_on);
         DrawSearchInput(canvas, queue_ul_rect_, queue_ul_input_, body_font, palette, cursor_visible, false, q_on);
         DrawSearchInput(canvas, queue_total_rect_, queue_total_input_, body_font, palette, cursor_visible, false, q_on);
-        y += 50.0F;
+        y = sec2_y;
 
         DrawTextBox(
             canvas,
@@ -689,15 +804,21 @@ void SettingsDialog::Draw(
         DrawSearchInput(canvas, seed_ratio_rect_, seed_ratio_input_, body_font, palette, cursor_visible);
         DrawSearchInput(canvas, seed_time_rect_, seed_time_input_, body_font, palette, cursor_visible);
     } else {
-        enc_btn_ = SkRect::MakeXYWH(content.left(), y, half_w, 32.0F);
-        DrawToolbarButton(
+        const float sec2_y = draw_split_sections("Encryption & SOCKS5 Proxy", 248.0F, "IP Filtering");
+        DrawTextBox(
+            canvas, "Encryption", body_font, palette.text_secondary,
+            SkRect::MakeXYWH(content.left(), y, content.width() - 190.0F, 32.0F),
+            TextAlign::Left, false
+        );
+        enc_btn_ = SkRect::MakeXYWH(content.right() - 180.0F, y, 180.0F, 32.0F);
+        DrawDropdownTrigger(
             canvas,
             enc_btn_,
             EncryptionLabel(draft_.encryption),
             body_font,
             palette,
             enc_btn_.contains(mouse_x_, mouse_y_),
-            false,
+            dropdown_.open && dropdown_.id == 4,
             true
         );
         y += 44.0F;
@@ -765,7 +886,7 @@ void SettingsDialog::Draw(
         DrawMaskedInput(
             canvas, proxy_pass_rect_, proxy_pass_input_, body_font, palette, cursor_visible, proxy_on
         );
-        y += 42.0F;
+        y = sec2_y;
 
         ip_filter_enabled_box_ = SkRect::MakeXYWH(content.left(), y, half_w, 28.0F);
         ip_filter_trackers_box_ = SkRect::MakeXYWH(content.left() + half_w + 16.0F, y, half_w, 28.0F);
@@ -819,9 +940,8 @@ void SettingsDialog::Draw(
         );
     }
 
-    ok_btn_ = SkRect::MakeXYWH(content.right() - 96.0F, content.bottom() - 32.0F, 96.0F, 32.0F);
-    cancel_btn_ = SkRect::MakeXYWH(ok_btn_.left() - 104.0F, content.bottom() - 32.0F, 96.0F, 32.0F);
-    DrawDialogFooter(canvas, content, ok_btn_.top() - 12.0F, palette);
+    ok_btn_ = SkRect::MakeXYWH(full.right() - 96.0F, full.bottom() - 30.0F, 96.0F, 28.0F);
+    cancel_btn_ = SkRect::MakeXYWH(ok_btn_.left() - 104.0F, full.bottom() - 30.0F, 96.0F, 28.0F);
     DrawToolbarButton(
         canvas,
         cancel_btn_,
@@ -843,6 +963,24 @@ void SettingsDialog::Draw(
         true,
         true
     );
+
+    if (dropdown_.open) {
+        DrawDropdownPopup(canvas, dropdown_, mouse_x_, mouse_y_, body_font, palette);
+    } else if (hovered_tooltip_.has_value()) {
+        const auto elapsed = std::chrono::steady_clock::now() - tooltip_hover_since_;
+        if (elapsed >= std::chrono::milliseconds(400)) {
+            DrawTooltip(
+                canvas,
+                ToSkRect(hovered_tooltip_->rect),
+                win_w_,
+                win_h_,
+                hovered_tooltip_->text,
+                body_font,
+                palette,
+                1.0F
+            );
+        }
+    }
 }
 
 bool SettingsDialog::OnMouseMove(float x, float y) {
@@ -851,8 +989,79 @@ bool SettingsDialog::OnMouseMove(float x, float y) {
     }
     mouse_x_ = x;
     mouse_y_ = y;
-    hovered_tab_ = HitTestTabBar(tab_bar_rect_, kSettingsTabs.size(), x, y);
+    hovered_tab_ = HitTestSettingsRail(tab_bar_rect_, x, y);
+
+    std::optional<TooltipZone> next_tip;
+    if (!dropdown_.open) {
+        for (auto it = tooltip_zones_.rbegin(); it != tooltip_zones_.rend(); ++it) {
+            if (it->rect.Contains(x, y)) {
+                next_tip = *it;
+                break;
+            }
+        }
+    }
+    const bool same_tip = next_tip.has_value() && hovered_tooltip_.has_value() &&
+        next_tip->text == hovered_tooltip_->text &&
+        next_tip->rect.x == hovered_tooltip_->rect.x &&
+        next_tip->rect.y == hovered_tooltip_->rect.y;
+    if (!same_tip) {
+        hovered_tooltip_ = std::move(next_tip);
+        if (hovered_tooltip_.has_value()) {
+            tooltip_hover_since_ = std::chrono::steady_clock::now();
+        }
+    }
     return true;
+}
+
+CursorShape SettingsDialog::CursorForPoint(float x, float y) const noexcept {
+    if (!open_) {
+        return CursorShape::Arrow;
+    }
+    if (dropdown_.open) {
+        if (dropdown_.HitTestItem(x, y).has_value() || dropdown_.trigger_rect.Contains(x, y)) {
+            return CursorShape::Hand;
+        }
+        return CursorShape::Arrow;
+    }
+    const bool inc_on = draft_.storage_staging.use_incomplete_dir;
+    const bool sched_on = draft_.alt_speed.schedule_enabled;
+    const bool ext_on = draft_.completion.run_external_command;
+    const bool q_on = draft_.queue.enabled;
+    const bool p_on = draft_.proxy.enabled;
+    const bool ip_on = draft_.ip_filter.enabled;
+    if (save_rect_.contains(x, y) || (inc_on && inc_dir_rect_.contains(x, y)) ||
+        port_rect_.contains(x, y) || dl_rect_.contains(x, y) || ul_rect_.contains(x, y) ||
+        alt_dl_rect_.contains(x, y) || alt_ul_rect_.contains(x, y) ||
+        (sched_on && (sched_start_rect_.contains(x, y) || sched_end_rect_.contains(x, y))) ||
+        watch_dir_rect_.contains(x, y) || watch_cat_rect_.contains(x, y) ||
+        (ext_on && ext_cmd_rect_.contains(x, y)) ||
+        (q_on && (queue_dl_rect_.contains(x, y) || queue_ul_rect_.contains(x, y) || queue_total_rect_.contains(x, y))) ||
+        seed_ratio_rect_.contains(x, y) || seed_time_rect_.contains(x, y) ||
+        (p_on && (proxy_host_rect_.contains(x, y) || proxy_port_rect_.contains(x, y) ||
+                  proxy_user_rect_.contains(x, y) || proxy_pass_rect_.contains(x, y))) ||
+        (ip_on && ip_filter_path_rect_.contains(x, y))) {
+        return CursorShape::IBeam;
+    }
+    if (HitTestSettingsRail(tab_bar_rect_, x, y).has_value() ||
+        ok_btn_.contains(x, y) || cancel_btn_.contains(x, y) ||
+        browse_btn_.contains(x, y) || (inc_on && inc_browse_btn_.contains(x, y)) ||
+        use_inc_dir_box_.contains(x, y) || append_hb_box_.contains(x, y) ||
+        notify_complete_box_.contains(x, y) || theme_btn_.contains(x, y) ||
+        tray_box_.contains(x, y) || assoc_btn_.contains(x, y) ||
+        transport_btn_.contains(x, y) || dht_box_.contains(x, y) || pex_box_.contains(x, y) ||
+        lsd_box_.contains(x, y) || upnp_box_.contains(x, y) ||
+        sched_enabled_box_.contains(x, y) || (sched_on && sched_days_btn_.contains(x, y)) ||
+        watch_browse_btn_.contains(x, y) || watch_add_btn_.contains(x, y) ||
+        (selected_watch_.has_value() && watch_remove_btn_.contains(x, y)) ||
+        watch_list_rect_.contains(x, y) || run_ext_cmd_box_.contains(x, y) ||
+        queue_enabled_box_.contains(x, y) || enc_btn_.contains(x, y) ||
+        proxy_enabled_box_.contains(x, y) || proxy_leak_box_.contains(x, y) ||
+        ip_filter_enabled_box_.contains(x, y) ||
+        (ip_on && (ip_filter_trackers_box_.contains(x, y) || ip_filter_browse_btn_.contains(x, y))) ||
+        (!draft_.banned_ips.empty() && clear_banned_btn_.contains(x, y))) {
+        return CursorShape::Hand;
+    }
+    return CursorShape::Arrow;
 }
 
 bool SettingsDialog::OnMouseDown(
@@ -869,7 +1078,42 @@ bool SettingsDialog::OnMouseDown(
     mouse_x_ = x;
     mouse_y_ = y;
 
-    if (const auto hit_tab = HitTestTabBar(tab_bar_rect_, kSettingsTabs.size(), x, y)) {
+    if (dropdown_.open) {
+        const bool on_same_trigger =
+            (dropdown_.id == 1 && theme_btn_.contains(x, y)) ||
+            (dropdown_.id == 2 && sched_days_btn_.contains(x, y)) ||
+            (dropdown_.id == 3 && transport_btn_.contains(x, y)) ||
+            (dropdown_.id == 4 && enc_btn_.contains(x, y));
+        if (on_same_trigger) {
+            dropdown_.Close();
+            return true;
+        }
+        if (const auto hit = dropdown_.HitTestItem(x, y)) {
+            if (dropdown_.id == 1) {
+                draft_.theme_mode = static_cast<ThemeMode>(*hit);
+                if (draft_.theme_mode == ThemeMode::Dark) draft_.dark_theme = true;
+                else if (draft_.theme_mode == ThemeMode::Light) draft_.dark_theme = false;
+            } else if (dropdown_.id == 2) {
+                draft_.alt_speed.days = static_cast<ScheduleDays>(*hit);
+            } else if (dropdown_.id == 3) {
+                draft_.transport_mode = static_cast<TransportMode>(*hit);
+            } else if (dropdown_.id == 4) {
+                draft_.encryption = static_cast<EncryptionPolicy>(*hit);
+            }
+            dropdown_.Close();
+            return true;
+        }
+        const bool on_other_trigger = theme_btn_.contains(x, y) ||
+            (draft_.alt_speed.schedule_enabled && sched_days_btn_.contains(x, y)) ||
+            transport_btn_.contains(x, y) || enc_btn_.contains(x, y);
+        dropdown_.Close();
+        if (!on_other_trigger) {
+            return true;
+        }
+    }
+
+    if (const auto hit_tab = HitTestSettingsRail(tab_bar_rect_, x, y)) {
+        dropdown_.Close();
         active_tab_ = static_cast<Tab>(*hit_tab);
         BlurAllInputs();
         return true;
@@ -1048,9 +1292,19 @@ bool SettingsDialog::OnMouseDown(
         draft_.alt_speed.schedule_enabled = !draft_.alt_speed.schedule_enabled;
         return true;
     }
-    if (sched_days_btn_.contains(x, y)) {
-        const auto next = (static_cast<std::uint8_t>(draft_.alt_speed.days) + 1U) % 3U;
-        draft_.alt_speed.days = static_cast<ScheduleDays>(next);
+    if (sched_days_btn_.contains(x, y) && draft_.alt_speed.schedule_enabled) {
+        BlurAllInputs();
+        dropdown_.id = 2;
+        dropdown_.selected_index = static_cast<std::size_t>(draft_.alt_speed.days);
+        dropdown_.options = {"Every day", "Weekdays", "Weekends"};
+        LayoutDropdownPopup(
+            dropdown_,
+            UiRect{sched_days_btn_.left(), sched_days_btn_.top(), sched_days_btn_.width(), sched_days_btn_.height()},
+            win_w_,
+            win_h_,
+            24.0F,
+            sched_days_btn_.width()
+        );
         return true;
     }
     if (run_ext_cmd_box_.contains(x, y)) {
@@ -1064,23 +1318,48 @@ bool SettingsDialog::OnMouseDown(
         return true;
     }
     if (transport_btn_.contains(x, y)) {
-        const auto next = (static_cast<std::uint8_t>(draft_.transport_mode) + 1U) % 3U;
-        draft_.transport_mode = static_cast<TransportMode>(next);
+        BlurAllInputs();
+        dropdown_.id = 3;
+        dropdown_.selected_index = static_cast<std::size_t>(draft_.transport_mode);
+        dropdown_.options = {"Prefer uTP", "TCP only", "uTP only"};
+        LayoutDropdownPopup(
+            dropdown_,
+            UiRect{transport_btn_.left(), transport_btn_.top(), transport_btn_.width(), transport_btn_.height()},
+            win_w_,
+            win_h_,
+            24.0F,
+            transport_btn_.width()
+        );
         return true;
     }
     if (enc_btn_.contains(x, y)) {
-        const auto next = (static_cast<std::uint8_t>(draft_.encryption) + 1U) % 3U;
-        draft_.encryption = static_cast<EncryptionPolicy>(next);
+        BlurAllInputs();
+        dropdown_.id = 4;
+        dropdown_.selected_index = static_cast<std::size_t>(draft_.encryption);
+        dropdown_.options = {"Disabled", "Prefer", "Require"};
+        LayoutDropdownPopup(
+            dropdown_,
+            UiRect{enc_btn_.left(), enc_btn_.top(), enc_btn_.width(), enc_btn_.height()},
+            win_w_,
+            win_h_,
+            24.0F,
+            enc_btn_.width()
+        );
         return true;
     }
     if (theme_btn_.contains(x, y)) {
-        const auto next = (static_cast<std::uint8_t>(draft_.theme_mode) + 1U) % 3U;
-        draft_.theme_mode = static_cast<ThemeMode>(next);
-        if (draft_.theme_mode == ThemeMode::Dark) {
-            draft_.dark_theme = true;
-        } else if (draft_.theme_mode == ThemeMode::Light) {
-            draft_.dark_theme = false;
-        }
+        BlurAllInputs();
+        dropdown_.id = 1;
+        dropdown_.selected_index = static_cast<std::size_t>(draft_.theme_mode);
+        dropdown_.options = {"System", "Dark", "Light"};
+        LayoutDropdownPopup(
+            dropdown_,
+            UiRect{theme_btn_.left(), theme_btn_.top(), theme_btn_.width(), theme_btn_.height()},
+            win_w_,
+            win_h_,
+            24.0F,
+            theme_btn_.width()
+        );
         return true;
     }
     if (dht_box_.contains(x, y)) {
@@ -1204,6 +1483,10 @@ bool SettingsDialog::OnKeyDown(
         return false;
     }
     if (vk == VK_ESCAPE) {
+        if (dropdown_.open) {
+            dropdown_.Close();
+            return true;
+        }
         Close();
         return true;
     }

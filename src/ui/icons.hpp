@@ -32,6 +32,15 @@ enum class IconId {
     Tag,
     Plus,
     SpeedLimit,
+    Info,
+    Globe,
+    Users,
+    FileText,
+    BarChart,
+    ArrowUpDown,
+    Shield,
+    Clock,
+    ChevronRight,
 };
 
 void DrawIcon(

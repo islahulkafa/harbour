@@ -40,7 +40,8 @@ std::vector<FileSlice> PieceMapper::MapPieceRange(
         slices.push_back(FileSlice{
             .file_index = i,
             .file_offset = overlap_start - f_start,
-            .length = overlap_end - overlap_start
+            .length = overlap_end - overlap_start,
+            .is_pad = f.is_pad
         });
     }
     return slices;
@@ -56,17 +57,19 @@ bool PieceMapper::IsPieceWanted(
     }
     const std::uint64_t piece_start = static_cast<std::uint64_t>(piece) * meta_.piece_length;
     const std::uint64_t piece_end = piece_start + p_size;
-    std::uint64_t file_start = 0;
     for (std::size_t i = 0; i < meta_.files.size(); ++i) {
-        const std::uint64_t f_len = meta_.files[i].length;
-        const std::uint64_t file_end = file_start + f_len;
-        if (f_len > 0U && file_end > piece_start && file_start < piece_end) {
+        const auto& f = meta_.files[i];
+        if (f.is_pad || f.length == 0U) {
+            continue;
+        }
+        const std::uint64_t file_start = f.offset;
+        const std::uint64_t file_end = f.offset + f.length;
+        if (file_end > piece_start && file_start < piece_end) {
             const FilePriority prio = i < priorities.size() ? priorities[i] : FilePriority::Normal;
             if (prio != FilePriority::Skip) {
                 return true;
             }
         }
-        file_start = file_end;
     }
     return false;
 }
@@ -83,11 +86,14 @@ bool PieceMapper::IsBoundaryPiece(
     bool has_skipped = false;
     const std::uint64_t piece_start = static_cast<std::uint64_t>(piece) * meta_.piece_length;
     const std::uint64_t piece_end = piece_start + p_size;
-    std::uint64_t file_start = 0;
     for (std::size_t i = 0; i < meta_.files.size(); ++i) {
-        const std::uint64_t f_len = meta_.files[i].length;
-        const std::uint64_t file_end = file_start + f_len;
-        if (f_len > 0U && file_end > piece_start && file_start < piece_end) {
+        const auto& f = meta_.files[i];
+        if (f.is_pad || f.length == 0U) {
+            continue;
+        }
+        const std::uint64_t file_start = f.offset;
+        const std::uint64_t file_end = f.offset + f.length;
+        if (file_end > piece_start && file_start < piece_end) {
             const FilePriority prio = i < priorities.size() ? priorities[i] : FilePriority::Normal;
             if (prio == FilePriority::Skip) {
                 has_skipped = true;
@@ -98,7 +104,6 @@ bool PieceMapper::IsBoundaryPiece(
                 return true;
             }
         }
-        file_start = file_end;
     }
     return has_wanted && has_skipped;
 }

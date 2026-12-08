@@ -4,6 +4,9 @@
 #include "ui/animation.hpp"
 #include "ui/theme.hpp"
 #include "ui/widget_state.hpp"
+#include "ui/win32_window.hpp"
+
+#include <chrono>
 
 #include "include/core/SkCanvas.h"
 #include "include/core/SkFont.h"
@@ -56,6 +59,8 @@ public:
     bool OnChar(std::uint32_t codepoint);
     bool StepAnimation(float dt_sec, bool animations_enabled) noexcept;
     [[nodiscard]] bool IsAnimating() const noexcept;
+    [[nodiscard]] CursorShape CursorForPoint(float x, float y) const noexcept;
+    [[nodiscard]] bool HasPendingTooltip() const noexcept { return hovered_tooltip_.has_value(); }
 
     [[nodiscard]] std::optional<SessionSettings> TakeSavedSettings();
 
@@ -161,7 +166,13 @@ private:
     SkRect cancel_btn_{};
     float mouse_x_{0.0F};
     float mouse_y_{0.0F};
+    float win_w_{620.0F};
+    float win_h_{520.0F};
     std::optional<std::size_t> hovered_tab_;
+    DropdownState dropdown_;
+    std::vector<TooltipZone> tooltip_zones_;
+    std::optional<TooltipZone> hovered_tooltip_;
+    std::chrono::steady_clock::time_point tooltip_hover_since_{};
 
     AnimatedFloat tab_indicator_anim_{0.0F, AnimTiming::kGlideLambda};
     std::array<AnimatedFloat, 6> tab_hover_anims_{};

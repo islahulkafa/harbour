@@ -22,6 +22,13 @@ TEST(UiThemeTest, MeetsWcagContrastForDarkAndLightPalettes) {
         EXPECT_GE(harbour::ContrastRatio(palette.text_muted, palette.bg_surface), 4.5);
         EXPECT_GE(harbour::ContrastRatio(palette.text_muted, palette.bg_sidebar), 4.5);
         EXPECT_GE(harbour::ContrastRatio(palette.text_on_accent, palette.accent_primary), 4.5);
+        EXPECT_GE(harbour::ContrastRatio(palette.text_on_accent, palette.bg_selected), 4.5);
+        EXPECT_NE(palette.icon_blue.a, 0);
+        EXPECT_NE(palette.icon_green.a, 0);
+        EXPECT_NE(palette.icon_orange.a, 0);
+        EXPECT_NE(palette.icon_red.a, 0);
+        EXPECT_NE(palette.icon_purple.a, 0);
+        EXPECT_NE(palette.icon_teal.a, 0);
         EXPECT_GE(harbour::ContrastRatio(palette.status_downloading, palette.bg_surface), 3.0);
         EXPECT_GE(harbour::ContrastRatio(palette.status_seeding, palette.bg_surface), 3.0);
         EXPECT_GE(harbour::ContrastRatio(palette.status_warning, palette.bg_surface), 3.0);
@@ -160,9 +167,9 @@ TEST(UiTableModelTest, ComputesResponsiveColumnWidthsWithoutOverflow) {
 }
 
 TEST(UiTableModelTest, ResizesColumnsAndRespectsHiddenColumnMask) {
-    std::array<float, 11> custom{};
-    std::array<bool, 11> visible{
-        false, false, true, true, true, true, true, false, false, false, false
+    std::array<float, 12> custom{};
+    std::array<bool, 12> visible{
+        false, false, true, true, true, true, true, false, false, false, false, false
     };
     const auto base = harbour::ComputeTableColumnWidths(900.0F, custom, visible);
     EXPECT_GT(base[1], 120.0F);
@@ -171,6 +178,7 @@ TEST(UiTableModelTest, ResizesColumnsAndRespectsHiddenColumnMask) {
     EXPECT_FLOAT_EQ(base[8], 0.0F);
     EXPECT_FLOAT_EQ(base[9], 0.0F);
     EXPECT_FLOAT_EQ(base[10], 0.0F);
+    EXPECT_FLOAT_EQ(base[11], 0.0F);
 
     const auto div1 = harbour::HitTestColumnDivider(base[1], base);
     ASSERT_TRUE(div1.has_value());
@@ -200,13 +208,15 @@ TEST(UiStateTest, RoundTripsWindowAndTablePersistence) {
     orig.window_h = 900;
     orig.window_maximized = true;
     orig.split_bottom_height = 280.0F;
+    orig.inspector_open = false;
+    orig.sidebar_visible = false;
     orig.sort_column = 4U;
     orig.sort_ascending = false;
     orig.custom_col_widths = {
-        44.0F, 260.0F, 92.0F, 140.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 96.0F
+        44.0F, 260.0F, 92.0F, 140.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 96.0F
     };
     orig.visible_cols = {
-        true, true, true, true, true, true, true, false, true, false, true
+        true, true, true, true, true, true, true, false, true, false, true, true
     };
 
     ASSERT_TRUE(harbour::SaveUiStateAtomic(path, orig).has_value());
@@ -219,10 +229,12 @@ TEST(UiStateTest, RoundTripsWindowAndTablePersistence) {
     EXPECT_EQ(loaded->window_h, 900);
     EXPECT_TRUE(loaded->window_maximized);
     EXPECT_FLOAT_EQ(loaded->split_bottom_height, 280.0F);
+    EXPECT_FALSE(loaded->inspector_open);
+    EXPECT_FALSE(loaded->sidebar_visible);
     EXPECT_EQ(loaded->sort_column, 4U);
     EXPECT_FALSE(loaded->sort_ascending);
     EXPECT_FLOAT_EQ(loaded->custom_col_widths[1], 260.0F);
-    EXPECT_FLOAT_EQ(loaded->custom_col_widths[10], 96.0F);
+    EXPECT_FLOAT_EQ(loaded->custom_col_widths[11], 96.0F);
     EXPECT_FALSE(loaded->visible_cols[7]);
     EXPECT_FALSE(loaded->visible_cols[9]);
 
@@ -381,4 +393,28 @@ TEST(SettingsTest, RoundTripsBannedIps) {
     const auto decoded = harbour::DecodeSettings(bytes);
     ASSERT_TRUE(decoded.has_value());
     EXPECT_EQ(decoded->banned_ips, cfg.banned_ips);
+}
+
+TEST(UiDropdownTest, PositionsBelowOrFlipsAboveAndHitTestsItems) {
+    harbour::DropdownState dd;
+    dd.options = {"Name", "Category", "Tracker", "Save Path"};
+
+    harbour::LayoutDropdownPopup(dd, harbour::UiRect{200.0F, 40.0F, 92.0F, 28.0F}, 800.0F, 600.0F, 24.0F, 110.0F);
+    EXPECT_TRUE(dd.open);
+    EXPECT_FLOAT_EQ(dd.popup_rect.y, 70.0F);
+    EXPECT_FLOAT_EQ(dd.popup_rect.w, 110.0F);
+    ASSERT_EQ(dd.item_rects.size(), 4U);
+
+    const auto hit1 = dd.HitTestItem(210.0F, dd.item_rects[1].y + 10.0F);
+    ASSERT_TRUE(hit1.has_value());
+    EXPECT_EQ(*hit1, 1U);
+    EXPECT_FALSE(dd.HitTestItem(10.0F, 10.0F).has_value());
+
+    harbour::LayoutDropdownPopup(dd, harbour::UiRect{200.0F, 550.0F, 92.0F, 28.0F}, 800.0F, 600.0F, 24.0F, 110.0F);
+    EXPECT_TRUE(dd.open);
+    EXPECT_LT(dd.popup_rect.y, 550.0F);
+
+    dd.Close();
+    EXPECT_FALSE(dd.open);
+    EXPECT_TRUE(dd.item_rects.empty());
 }

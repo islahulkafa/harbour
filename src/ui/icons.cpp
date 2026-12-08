@@ -388,6 +388,115 @@ void DrawIcon(
         canvas->drawCircle(12.0F, 13.5F, 1.5F, stroke);
         break;
     }
+    case IconId::Info: {
+        canvas->drawCircle(12.0F, 12.0F, 9.0F, stroke);
+        SkPathBuilder pb;
+        pb.moveTo(12.0F, 16.0F);
+        pb.lineTo(12.0F, 11.5F);
+        canvas->drawPath(pb.detach(), stroke);
+        canvas->drawCircle(12.0F, 8.0F, 0.9F, MakeFillPaint(color));
+        break;
+    }
+    case IconId::Globe: {
+        canvas->drawCircle(12.0F, 12.0F, 9.0F, stroke);
+        SkPathBuilder pb;
+        pb.moveTo(3.5F, 12.0F);
+        pb.lineTo(20.5F, 12.0F);
+        pb.moveTo(5.0F, 7.5F);
+        pb.lineTo(19.0F, 7.5F);
+        pb.moveTo(5.0F, 16.5F);
+        pb.lineTo(19.0F, 16.5F);
+        pb.addOval(SkRect::MakeXYWH(8.0F, 3.0F, 8.0F, 18.0F));
+        canvas->drawPath(pb.detach(), stroke);
+        break;
+    }
+    case IconId::Users: {
+        canvas->drawCircle(9.0F, 8.0F, 3.2F, stroke);
+        canvas->drawCircle(16.0F, 9.0F, 2.5F, stroke);
+        SkPathBuilder pb;
+        pb.moveTo(3.5F, 19.5F);
+        pb.quadTo(3.5F, 14.5F, 9.0F, 14.5F);
+        pb.quadTo(14.5F, 14.5F, 14.5F, 19.5F);
+        pb.moveTo(15.5F, 14.8F);
+        pb.quadTo(20.5F, 14.8F, 20.5F, 19.5F);
+        canvas->drawPath(pb.detach(), stroke);
+        break;
+    }
+    case IconId::FileText: {
+        SkPathBuilder pb;
+        pb.moveTo(14.0F, 2.5F);
+        pb.lineTo(6.0F, 2.5F);
+        pb.lineTo(6.0F, 21.5F);
+        pb.lineTo(18.0F, 21.5F);
+        pb.lineTo(18.0F, 6.5F);
+        pb.close();
+        pb.moveTo(14.0F, 2.5F);
+        pb.lineTo(14.0F, 6.5F);
+        pb.lineTo(18.0F, 6.5F);
+        pb.moveTo(9.0F, 11.5F);
+        pb.lineTo(15.0F, 11.5F);
+        pb.moveTo(9.0F, 15.5F);
+        pb.lineTo(15.0F, 15.5F);
+        canvas->drawPath(pb.detach(), stroke);
+        break;
+    }
+    case IconId::BarChart: {
+        SkPathBuilder pb;
+        pb.moveTo(3.5F, 20.0F);
+        pb.lineTo(20.5F, 20.0F);
+        pb.moveTo(7.0F, 20.0F);
+        pb.lineTo(7.0F, 13.0F);
+        pb.moveTo(12.0F, 20.0F);
+        pb.lineTo(12.0F, 6.0F);
+        pb.moveTo(17.0F, 20.0F);
+        pb.lineTo(17.0F, 10.0F);
+        canvas->drawPath(pb.detach(), stroke);
+        break;
+    }
+    case IconId::ArrowUpDown: {
+        SkPathBuilder pb;
+        pb.moveTo(7.5F, 19.0F);
+        pb.lineTo(7.5F, 5.0F);
+        pb.moveTo(4.0F, 8.5F);
+        pb.lineTo(7.5F, 5.0F);
+        pb.lineTo(11.0F, 8.5F);
+        pb.moveTo(16.5F, 5.0F);
+        pb.lineTo(16.5F, 19.0F);
+        pb.moveTo(13.0F, 15.5F);
+        pb.lineTo(16.5F, 19.0F);
+        pb.lineTo(20.0F, 15.5F);
+        canvas->drawPath(pb.detach(), stroke);
+        break;
+    }
+    case IconId::Shield: {
+        SkPathBuilder pb;
+        pb.moveTo(12.0F, 3.0F);
+        pb.lineTo(19.5F, 6.0F);
+        pb.lineTo(19.5F, 11.5F);
+        pb.quadTo(19.5F, 17.5F, 12.0F, 21.0F);
+        pb.quadTo(4.5F, 17.5F, 4.5F, 11.5F);
+        pb.lineTo(4.5F, 6.0F);
+        pb.close();
+        canvas->drawPath(pb.detach(), stroke);
+        break;
+    }
+    case IconId::Clock: {
+        canvas->drawCircle(12.0F, 12.0F, 9.0F, stroke);
+        SkPathBuilder pb;
+        pb.moveTo(12.0F, 7.0F);
+        pb.lineTo(12.0F, 12.0F);
+        pb.lineTo(15.5F, 14.0F);
+        canvas->drawPath(pb.detach(), stroke);
+        break;
+    }
+    case IconId::ChevronRight: {
+        SkPathBuilder pb;
+        pb.moveTo(9.0F, 6.0F);
+        pb.lineTo(15.0F, 12.0F);
+        pb.lineTo(9.0F, 18.0F);
+        canvas->drawPath(pb.detach(), stroke);
+        break;
+    }
     }
 
     canvas->restore();

@@ -2,17 +2,22 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "crypto/error.hpp"
+#include "crypto/sha256.hpp"
 #include "torrent/torrent_meta.hpp"
 
 namespace harbour {
 
 struct ResumeData {
     InfoHash info_hash{};
+    std::optional<Sha256Hash> info_hash_v2;
+    std::map<Sha256Hash, std::vector<Sha256Hash>> piece_layers;
     std::string name;
     std::string save_path;
     std::vector<bool> have_pieces;
