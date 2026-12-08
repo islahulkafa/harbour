@@ -1,0 +1,101 @@
+#pragma once
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "crypto/error.hpp"
+#include "dht/krpc_codec.hpp"
+#include "dht/routing_table.hpp"
+#include "platform/endpoint.hpp"
+#include "platform/socket.hpp"
+#include "torrent/torrent_meta.hpp"
+
+namespace harbour {
+
+class DhtNode {
+public:
+    using PeerCallback = std::function<void(const InfoHash&, std::span<const Endpoint>)>;
+
+    [[nodiscard]] static Result<std::unique_ptr<DhtNode>> Create(
+        const Endpoint& bind_ep,
+        PeerCallback on_peers
+    );
+
+    [[nodiscard]] NativeSocketHandle NativeHandle() const noexcept {
+        return socket_.NativeHandle();
+    }
+    [[nodiscard]] Endpoint LocalEndpoint() const noexcept { return local_ep_; }
+    [[nodiscard]] std::size_t RoutingTableSize() const noexcept { return table_.Size(); }
+
+    void BootstrapDefaults();
+    void BootstrapFrom(std::span<const Endpoint> seeds);
+    void Ping(const Endpoint& ep);
+    void StartGetPeersLookup(
+        const InfoHash& info_hash,
+        std::uint16_t announce_port = 0,
+        bool announce_when_found = false,
+        PeerCallback override_cb = {}
+    );
+
+    void OnReadable();
+    void OnTick(std::chrono::steady_clock::time_point now);
+
+private:
+    struct PendingQuery {
+        std::string method;
+        NodeId target{};
+        Endpoint ep;
+        std::optional<NodeId> expected_node_id;
+        std::uint64_t lookup_id{0};
+        std::chrono::steady_clock::time_point sent_at;
+    };
+
+    struct LookupState {
+        std::uint64_t id{0};
+        InfoHash info_hash{};
+        std::uint16_t announce_port{0};
+        bool announce{false};
+        PeerCallback callback;
+        std::set<Endpoint> queried_eps;
+        std::vector<DhtNodeInfo> candidates;
+        std::chrono::steady_clock::time_point started_at;
+    };
+
+    DhtNode(NativeSocket socket, Endpoint local_ep, NodeId self_id, PeerCallback on_peers);
+
+    [[nodiscard]] std::string NextTxId();
+    [[nodiscard]] std::string ComputeToken(
+        const IpAddress& ip,
+        const std::array<std::byte, 16>& secret
+    ) const;
+    [[nodiscard]] bool VerifyToken(const IpAddress& ip, std::string_view token) const;
+    void HandleQuery(const KrpcMessage& msg, const Endpoint& from);
+    void HandleResponse(const KrpcMessage& msg, const Endpoint& from);
+    void AdvanceLookup(LookupState& lookup);
+
+    NativeSocket socket_;
+    Endpoint local_ep_;
+    RoutingTable table_;
+    PeerCallback on_peers_;
+
+    std::uint32_t tx_seq_{1};
+    std::uint64_t next_lookup_id_{1};
+    std::array<std::byte, 16> secret_cur_{};
+    std::array<std::byte, 16> secret_prev_{};
+    std::chrono::steady_clock::time_point last_secret_rotate_{std::chrono::steady_clock::now()};
+
+    std::unordered_map<std::string, PendingQuery> pending_queries_;
+    std::unordered_map<std::uint64_t, LookupState> active_lookups_;
+    std::map<InfoHash, std::vector<Endpoint>> peer_store_;
+};
+
+} // namespace harbour

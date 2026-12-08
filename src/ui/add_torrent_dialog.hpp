@@ -1,0 +1,97 @@
+#pragma once
+
+#include "storage/disk_manager.hpp"
+#include "torrent/torrent_meta.hpp"
+#include "ui/animation.hpp"
+#include "ui/theme.hpp"
+#include "ui/widget_state.hpp"
+
+#include "include/core/SkCanvas.h"
+#include "include/core/SkFont.h"
+#include "include/core/SkRect.h"
+
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace harbour {
+
+struct AddTorrentSubmission {
+    bool is_magnet{false};
+    std::filesystem::path torrent_path;
+    std::string magnet_uri;
+    std::filesystem::path save_dir;
+    std::vector<FilePriority> priorities;
+};
+
+class AddTorrentDialog {
+public:
+    enum class Mode { Hidden, TorrentFile, MagnetUri };
+
+    void OpenTorrent(
+        std::filesystem::path torrent_path,
+        TorrentMeta meta,
+        std::filesystem::path default_save_dir
+    );
+    void OpenMagnet(std::filesystem::path default_save_dir, std::string initial_text = {});
+    void Close() noexcept;
+
+    [[nodiscard]] bool IsOpen() const noexcept { return mode_ != Mode::Hidden; }
+
+    void Draw(
+        SkCanvas* canvas,
+        float win_w,
+        float win_h,
+        const SkFont& body_font,
+        const ThemePalette& palette,
+        bool cursor_visible
+    );
+
+    bool OnMouseMove(float x, float y);
+    bool OnMouseDown(
+        float x,
+        float y,
+        const std::function<std::optional<std::filesystem::path>()>& pick_folder
+    );
+    bool OnMouseWheel(float delta_y);
+    bool OnKeyDown(
+        std::uint32_t vk,
+        bool ctrl,
+        bool shift,
+        const std::function<std::string()>& get_clipboard
+    );
+    bool OnChar(std::uint32_t codepoint);
+    bool StepAnimation(float dt_sec, bool animations_enabled) noexcept;
+    [[nodiscard]] bool IsAnimating() const noexcept;
+
+    [[nodiscard]] std::optional<AddTorrentSubmission> TakeSubmission();
+
+private:
+    void TrySubmit();
+
+    Mode mode_{Mode::Hidden};
+    std::filesystem::path torrent_path_;
+    TorrentMeta meta_;
+    std::vector<bool> selected_files_;
+    std::vector<AnimatedFloat> file_anims_;
+    TextInputState save_dir_input_;
+    TextInputState magnet_input_;
+    ScrollState file_scroll_;
+    std::string error_text_;
+    std::optional<AddTorrentSubmission> submission_;
+
+    SkRect browse_btn_{};
+    SkRect select_all_btn_{};
+    SkRect select_none_btn_{};
+    SkRect ok_btn_{};
+    SkRect cancel_btn_{};
+    SkRect save_rect_{};
+    SkRect magnet_rect_{};
+    SkRect file_list_rect_{};
+    float mouse_x_{0.0F};
+    float mouse_y_{0.0F};
+};
+
+} // namespace harbour

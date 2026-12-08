@@ -1,0 +1,32 @@
+---
+Checks: >
+  -*,
+  bugprone-*,
+  cppcoreguidelines-*,
+  modernize-*,
+  performance-*,
+  readability-*,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -readability-magic-numbers,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
+  -cppcoreguidelines-pro-type-vararg,
+  -modernize-use-trailing-return-type,
+  -readability-identifier-length,
+  -bugprone-easily-swappable-parameters
+
+WarningsAsErrors: '*'
+
+HeaderFilterRegex: '^(src|tests)/.*'
+
+FormatStyle: file
+
+CheckOptions:
+  modernize-use-nullptr.NullMacros: 'NULL'
+  cppcoreguidelines-special-member-functions.AllowMissingMoveOperations: 'false'
+  readability-function-cognitive-complexity.Threshold: '25'
+  performance-move-const-arg.CheckTriviallyCopyable: 'false'
+
+ExtraArgs:
+  - "-std=c++23"
+...

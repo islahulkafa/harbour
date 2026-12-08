@@ -1,0 +1,9 @@
+[submodule "third_party/googletest"]
+	path = third_party/googletest
+	url = https://github.com/google/googletest.git
+[submodule "third_party/yoga"]
+	path = third_party/yoga
+	url = https://github.com/facebook/yoga.git
+[submodule "third_party/skia"]
+	path = third_party/skia
+	url = https://github.com/google/skia.git

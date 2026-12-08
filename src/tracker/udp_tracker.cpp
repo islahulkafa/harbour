@@ -1,0 +1,268 @@
+#include "tracker/udp_tracker.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <format>
+
+#include "crypto/random.hpp"
+#include "platform/endpoint.hpp"
+#include "platform/poller.hpp"
+#include "platform/socket.hpp"
+#include "tracker/url.hpp"
+
+namespace harbour {
+
+namespace {
+
+constexpr std::uint64_t kUdpProtocolId = 0x41727101980ULL;
+
+constexpr void WriteBe32(std::byte* p, std::uint32_t v) noexcept {
+    p[0] = static_cast<std::byte>((v >> 24U) & 0xFFU);
+    p[1] = static_cast<std::byte>((v >> 16U) & 0xFFU);
+    p[2] = static_cast<std::byte>((v >> 8U) & 0xFFU);
+    p[3] = static_cast<std::byte>(v & 0xFFU);
+}
+
+constexpr void WriteBe64(std::byte* p, std::uint64_t v) noexcept {
+    WriteBe32(p, static_cast<std::uint32_t>(v >> 32U));
+    WriteBe32(p + 4, static_cast<std::uint32_t>(v & 0xFFFFFFFFU));
+}
+
+constexpr void WriteBe16(std::byte* p, std::uint16_t v) noexcept {
+    p[0] = static_cast<std::byte>((v >> 8U) & 0xFFU);
+    p[1] = static_cast<std::byte>(v & 0xFFU);
+}
+
+[[nodiscard]] constexpr std::uint32_t ReadBe32(const std::byte* p) noexcept {
+    return (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[0])) << 24U) |
+           (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[1])) << 16U) |
+           (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[2])) << 8U) |
+           static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[3]));
+}
+
+[[nodiscard]] constexpr std::uint64_t ReadBe64(const std::byte* p) noexcept {
+    return (static_cast<std::uint64_t>(ReadBe32(p)) << 32ULL) | ReadBe32(p + 4);
+}
+
+[[nodiscard]] constexpr std::uint16_t ReadBe16(const std::byte* p) noexcept {
+    return static_cast<std::uint16_t>(
+        (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[0])) << 8U) |
+        static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[1]))
+    );
+}
+
+[[nodiscard]] std::uint32_t RandomTxId() noexcept {
+    std::array<std::byte, 4> buf{};
+    (void)FillRandomBytes(buf);
+    return ReadBe32(buf.data());
+}
+
+[[nodiscard]] std::uint32_t UdpEventCode(TrackerEvent ev) noexcept {
+    switch (ev) {
+    case TrackerEvent::None:
+        return 0U;
+    case TrackerEvent::Completed:
+        return 1U;
+    case TrackerEvent::Started:
+        return 2U;
+    case TrackerEvent::Stopped:
+        return 3U;
+    }
+    return 0U;
+}
+
+} // namespace
+
+std::array<std::byte, 16> UdpTrackerCodec::BuildConnectRequest(std::uint32_t transaction_id) noexcept {
+    std::array<std::byte, 16> pkt{};
+    WriteBe64(pkt.data(), kUdpProtocolId);
+    WriteBe32(pkt.data() + 8, 0U);
+    WriteBe32(pkt.data() + 12, transaction_id);
+    return pkt;
+}
+
+Result<std::uint64_t> UdpTrackerCodec::ParseConnectResponse(
+    std::span<const std::byte> data,
+    std::uint32_t expected_transaction_id
+) {
+    if (data.size() < 16U) {
+        return MakeError(ErrorCode::ParseError, "UDP tracker connect response too short");
+    }
+    const std::uint32_t action = ReadBe32(data.data());
+    const std::uint32_t tx_id = ReadBe32(data.data() + 4);
+    if (tx_id != expected_transaction_id) {
+        return MakeError(ErrorCode::ProtocolError, "UDP tracker transaction_id mismatch");
+    }
+    if (action == 3U) {
+        const std::string msg(
+            reinterpret_cast<const char*>(data.data() + 8),
+            data.size() - 8U
+        );
+        return MakeError(ErrorCode::ProtocolError, std::format("UDP tracker error: {}", msg));
+    }
+    if (action != 0U) {
+        return MakeError(ErrorCode::ProtocolError, "Invalid UDP tracker connect action");
+    }
+    return ReadBe64(data.data() + 8);
+}
+
+std::array<std::byte, 98> UdpTrackerCodec::BuildAnnounceRequest(
+    std::uint64_t connection_id,
+    std::uint32_t transaction_id,
+    const TrackerAnnounceRequest& req
+) noexcept {
+    std::array<std::byte, 98> pkt{};
+    WriteBe64(pkt.data(), connection_id);
+    WriteBe32(pkt.data() + 8, 1U); // announce
+    WriteBe32(pkt.data() + 12, transaction_id);
+    std::memcpy(pkt.data() + 16, req.info_hash.data(), 20U);
+    std::memcpy(pkt.data() + 36, req.peer_id.data(), 20U);
+    WriteBe64(pkt.data() + 56, req.downloaded);
+    WriteBe64(pkt.data() + 64, req.left);
+    WriteBe64(pkt.data() + 72, req.uploaded);
+    WriteBe32(pkt.data() + 80, UdpEventCode(req.event));
+    WriteBe32(pkt.data() + 84, 0U); // IP address 0 = default
+    WriteBe32(pkt.data() + 88, 0x48425255U); // key
+    WriteBe32(pkt.data() + 92, req.numwant);
+    WriteBe16(pkt.data() + 96, req.port);
+    return pkt;
+}
+
+Result<TrackerResponse> UdpTrackerCodec::ParseAnnounceResponse(
+    std::span<const std::byte> data,
+    std::uint32_t expected_transaction_id
+) {
+    if (data.size() < 8U) {
+        return MakeError(ErrorCode::ParseError, "UDP tracker response too short");
+    }
+    const std::uint32_t action = ReadBe32(data.data());
+    const std::uint32_t tx_id = ReadBe32(data.data() + 4);
+    if (tx_id != expected_transaction_id) {
+        return MakeError(ErrorCode::ProtocolError, "UDP tracker announce transaction_id mismatch");
+    }
+    if (action == 3U) {
+        const std::string msg(
+            reinterpret_cast<const char*>(data.data() + 8),
+            data.size() - 8U
+        );
+        return MakeError(ErrorCode::ProtocolError, std::format("UDP tracker error: {}", msg));
+    }
+    if (action != 1U || data.size() < 20U) {
+        return MakeError(ErrorCode::ParseError, "Invalid UDP tracker announce response");
+    }
+
+    TrackerResponse resp;
+    resp.interval_sec = std::max<std::uint32_t>(1U, ReadBe32(data.data() + 8));
+    resp.leechers = ReadBe32(data.data() + 12);
+    resp.seeders = ReadBe32(data.data() + 16);
+
+    for (std::size_t off = 20U; off + 6U <= data.size(); off += 6U) {
+        IpAddress::V4Bytes ip{
+            std::to_integer<std::uint8_t>(data[off]),
+            std::to_integer<std::uint8_t>(data[off + 1U]),
+            std::to_integer<std::uint8_t>(data[off + 2U]),
+            std::to_integer<std::uint8_t>(data[off + 3U])
+        };
+        const std::uint16_t port = ReadBe16(data.data() + off + 4U);
+        if (port != 0U) {
+            resp.peers.push_back(Endpoint{IpAddress(ip), port});
+        }
+    }
+    return resp;
+}
+
+Result<TrackerResponse> AnnounceUdpTracker(
+    std::string_view url,
+    const TrackerAnnounceRequest& req,
+    std::chrono::milliseconds timeout
+) {
+    auto parsed = ParseUrl(url);
+    if (!parsed || parsed->scheme != "udp") {
+        return MakeError(ErrorCode::InvalidArgument, "Invalid UDP tracker URL");
+    }
+
+    auto endpoints = ResolveHost(parsed->host, parsed->port);
+    if (!endpoints || endpoints->empty()) {
+        return MakeError(ErrorCode::NetworkError, "Failed to resolve UDP tracker host");
+    }
+
+    const Endpoint* target = nullptr;
+    for (const auto& ep : *endpoints) {
+        if (ep.ip.IsV4()) {
+            target = &ep;
+            break;
+        }
+    }
+    if (target == nullptr) {
+        target = &(*endpoints)[0];
+    }
+
+    auto sock = NativeSocket::CreateUdp(target->ip.IsV6());
+    if (!sock) {
+        return std::unexpected(sock.error());
+    }
+    if (auto r = sock->SetNonBlocking(true); !r) {
+        return std::unexpected(r.error());
+    }
+    auto poller = Poller::Create();
+    if (!poller || !poller->Add(sock->NativeHandle(), PollEvents::Read)) {
+        return MakeError(ErrorCode::NetworkError, "Failed to initialize UDP tracker poller");
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    auto wait_recv = [&](std::span<std::byte> buf) -> Result<std::size_t> {
+        const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()
+        );
+        if (rem.count() <= 0) {
+            return MakeError(ErrorCode::Timeout, "UDP tracker timed out");
+        }
+        auto ev = poller->Poll(rem);
+        if (!ev || ev->empty()) {
+            return MakeError(ErrorCode::Timeout, "UDP tracker poll timed out");
+        }
+        auto rec = sock->RecvFrom(buf);
+        if (!rec) {
+            return std::unexpected(rec.error());
+        }
+        if (!rec->has_value()) {
+            return MakeError(ErrorCode::Timeout, "UDP tracker no datagram");
+        }
+        return (*rec)->first;
+    };
+
+    const std::uint32_t conn_tx = RandomTxId();
+    const auto conn_req = UdpTrackerCodec::BuildConnectRequest(conn_tx);
+    if (auto s = sock->SendTo(conn_req, *target); !s) {
+        return std::unexpected(s.error());
+    }
+
+    std::array<std::byte, 4096> recv_buf{};
+    auto n1 = wait_recv(recv_buf);
+    if (!n1) {
+        return std::unexpected(n1.error());
+    }
+    auto conn_id = UdpTrackerCodec::ParseConnectResponse(
+        std::span<const std::byte>(recv_buf.data(), *n1),
+        conn_tx
+    );
+    if (!conn_id) {
+        return std::unexpected(conn_id.error());
+    }
+
+    const std::uint32_t ann_tx = RandomTxId();
+    const auto ann_req = UdpTrackerCodec::BuildAnnounceRequest(*conn_id, ann_tx, req);
+    if (auto s = sock->SendTo(ann_req, *target); !s) {
+        return std::unexpected(s.error());
+    }
+    auto n2 = wait_recv(recv_buf);
+    if (!n2) {
+        return std::unexpected(n2.error());
+    }
+    return UdpTrackerCodec::ParseAnnounceResponse(
+        std::span<const std::byte>(recv_buf.data(), *n2),
+        ann_tx
+    );
+}
+
+} // namespace harbour

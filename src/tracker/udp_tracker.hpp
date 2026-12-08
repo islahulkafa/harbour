@@ -1,0 +1,39 @@
+#pragma once
+
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string_view>
+
+#include "crypto/error.hpp"
+#include "tracker/http_tracker.hpp"
+
+namespace harbour {
+
+class UdpTrackerCodec {
+public:
+    [[nodiscard]] static std::array<std::byte, 16> BuildConnectRequest(std::uint32_t transaction_id) noexcept;
+    [[nodiscard]] static Result<std::uint64_t> ParseConnectResponse(
+        std::span<const std::byte> data,
+        std::uint32_t expected_transaction_id
+    );
+    [[nodiscard]] static std::array<std::byte, 98> BuildAnnounceRequest(
+        std::uint64_t connection_id,
+        std::uint32_t transaction_id,
+        const TrackerAnnounceRequest& req
+    ) noexcept;
+    [[nodiscard]] static Result<TrackerResponse> ParseAnnounceResponse(
+        std::span<const std::byte> data,
+        std::uint32_t expected_transaction_id
+    );
+};
+
+[[nodiscard]] Result<TrackerResponse> AnnounceUdpTracker(
+    std::string_view url,
+    const TrackerAnnounceRequest& req,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds(5000)
+);
+
+} // namespace harbour

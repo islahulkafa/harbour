@@ -1,0 +1,172 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <unordered_map>
+#include <variant>
+#include <vector>
+
+#include "crypto/error.hpp"
+#include "platform/file.hpp"
+#include "platform/thread_pool.hpp"
+#include "storage/block_cache.hpp"
+#include "storage/piece_mapper.hpp"
+#include "torrent/torrent_meta.hpp"
+
+namespace harbour {
+
+using TorrentId = std::uint32_t;
+
+struct DiskWriteResult {
+    TorrentId torrent_id{0};
+    std::uint32_t piece{0};
+    std::uint32_t offset{0};
+    std::optional<Error> error;
+};
+
+struct DiskReadResult {
+    TorrentId torrent_id{0};
+    std::uint32_t piece{0};
+    std::uint32_t offset{0};
+    std::uint64_t request_tag{0};
+    Result<std::vector<std::byte>> data;
+};
+
+struct DiskVerifyResult {
+    TorrentId torrent_id{0};
+    std::uint32_t piece{0};
+    bool passed{false};
+    std::optional<Error> error;
+};
+
+struct DiskCheckResult {
+    TorrentId torrent_id{0};
+    Result<std::vector<bool>> have_pieces;
+};
+
+struct DiskFlushResult {
+    TorrentId torrent_id{0};
+    std::optional<Error> error;
+};
+
+struct DiskMoveResult {
+    TorrentId torrent_id{0};
+    std::filesystem::path new_save_path;
+    std::optional<Error> error;
+};
+
+using DiskCompletion = std::variant<
+    DiskWriteResult,
+    DiskReadResult,
+    DiskVerifyResult,
+    DiskCheckResult,
+    DiskFlushResult,
+    DiskMoveResult
+>;
+
+class DiskManager {
+public:
+    using WakeCallback = std::function<void()>;
+
+    DiskManager(
+        std::size_t io_threads,
+        std::size_t cache_bytes_per_torrent,
+        WakeCallback wake_callback
+    );
+    ~DiskManager() noexcept;
+
+    DiskManager(const DiskManager&) = delete;
+    DiskManager& operator=(const DiskManager&) = delete;
+    DiskManager(DiskManager&&) = delete;
+    DiskManager& operator=(DiskManager&&) = delete;
+
+    [[nodiscard]] Result<void> RegisterTorrent(
+        TorrentId id,
+        TorrentMeta meta,
+        std::filesystem::path save_path,
+        std::vector<FilePriority> priorities
+    );
+    void UpdatePriorities(TorrentId id, std::vector<FilePriority> priorities);
+    void UnregisterTorrent(TorrentId id);
+    void ClearPieceCache(TorrentId id, std::uint32_t piece);
+
+    void AsyncWriteBlock(
+        TorrentId id,
+        std::uint32_t piece,
+        std::uint32_t offset,
+        std::vector<std::byte> data
+    );
+    void AsyncReadBlock(
+        TorrentId id,
+        std::uint32_t piece,
+        std::uint32_t offset,
+        std::uint32_t length,
+        std::uint64_t request_tag = 0
+    );
+    void AsyncVerifyPiece(TorrentId id, std::uint32_t piece);
+    void AsyncCheckExistingData(TorrentId id);
+    void AsyncFlushTorrent(TorrentId id);
+    void AsyncMoveTorrent(TorrentId id, std::filesystem::path new_save_path);
+
+    [[nodiscard]] std::vector<DiskCompletion> PopCompletions();
+
+private:
+    struct TorrentStorage {
+        PieceMapper mapper;
+        std::filesystem::path save_path;
+        std::vector<FilePriority> priorities;
+        BlockCache cache;
+        std::vector<std::optional<NativeFile>> files;
+        std::optional<NativeFile> parts_file;
+
+        TorrentStorage(
+            TorrentMeta meta,
+            std::filesystem::path path,
+            std::vector<FilePriority> prios,
+            std::size_t cache_limit
+        )
+            : mapper(std::move(meta)),
+              save_path(std::move(path)),
+              priorities(std::move(prios)),
+              cache(cache_limit),
+              files(mapper.Meta().files.size()) {}
+    };
+
+    [[nodiscard]] Result<void> WriteRangeToStorage(
+        TorrentStorage& st,
+        std::uint32_t piece,
+        std::uint32_t offset,
+        std::span<const std::byte> data
+    );
+    [[nodiscard]] Result<std::vector<std::byte>> ReadRangeFromStorage(
+        TorrentStorage& st,
+        std::uint32_t piece,
+        std::uint32_t offset,
+        std::uint32_t length,
+        bool read_only_existing
+    );
+    [[nodiscard]] Result<std::vector<std::byte>> AssemblePiece(
+        TorrentStorage& st,
+        std::uint32_t piece,
+        bool read_only_existing
+    );
+
+    void PushCompletion(DiskCompletion completion);
+
+    std::size_t cache_bytes_per_torrent_;
+    WakeCallback wake_callback_;
+    std::mutex registry_mutex_;
+    std::unordered_map<TorrentId, std::shared_ptr<TorrentStorage>> torrents_;
+    std::mutex completion_mutex_;
+    std::vector<DiskCompletion> completions_;
+    // Single serialized I/O thread guarantees write->verify->flush ordering while staying off reactor
+    ThreadPool pool_;
+};
+
+} // namespace harbour

@@ -1,0 +1,116 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "crypto/error.hpp"
+#include "platform/endpoint.hpp"
+#include "torrent/torrent_meta.hpp"
+
+namespace harbour {
+
+inline constexpr std::uint8_t kLocalUtMetadataId = 1U;
+inline constexpr std::uint8_t kLocalUtPexId = 2U;
+inline constexpr std::uint32_t kMetadataPieceSize = 16384U;
+
+struct ExtendedHandshake {
+    std::optional<std::uint8_t> ut_metadata_id;
+    std::optional<std::uint8_t> ut_pex_id;
+    std::uint32_t metadata_size{0};
+    std::uint16_t listen_port{0};
+    std::string client_version;
+};
+
+enum class MetadataMsgType : std::int64_t {
+    Request = 0,
+    Data = 1,
+    Reject = 2
+};
+
+struct MetadataMessage {
+    MetadataMsgType type{MetadataMsgType::Request};
+    std::uint32_t piece{0};
+    std::uint32_t total_size{0};
+    std::vector<std::byte> data;
+};
+
+struct PexMessage {
+    std::vector<Endpoint> added;
+    std::vector<Endpoint> dropped;
+};
+
+[[nodiscard]] std::vector<std::byte> EncodeExtendedHandshake(
+    std::uint16_t listen_port,
+    std::uint32_t metadata_size,
+    bool is_private,
+    bool enable_pex
+);
+
+[[nodiscard]] Result<ExtendedHandshake> ParseExtendedHandshake(
+    std::span<const std::byte> payload
+);
+
+[[nodiscard]] std::vector<std::byte> EncodeMetadataRequest(std::uint32_t piece);
+[[nodiscard]] std::vector<std::byte> EncodeMetadataData(
+    std::uint32_t piece,
+    std::uint32_t total_size,
+    std::span<const std::byte> slice
+);
+[[nodiscard]] std::vector<std::byte> EncodeMetadataReject(std::uint32_t piece);
+[[nodiscard]] Result<MetadataMessage> ParseMetadataMessage(std::span<const std::byte> payload);
+
+class MetadataFetcher {
+public:
+    explicit MetadataFetcher(InfoHash expected_hash);
+
+    void SetTotalSize(std::uint32_t total_size);
+    [[nodiscard]] bool HasSize() const noexcept { return total_size_ > 0U; }
+    [[nodiscard]] std::uint32_t PieceCount() const noexcept {
+        return static_cast<std::uint32_t>(pieces_.size());
+    }
+
+    [[nodiscard]] std::vector<std::uint32_t> PickRequests(
+        std::uint64_t peer_id,
+        std::size_t max_requests
+    );
+    void CancelPeer(std::uint64_t peer_id);
+
+    [[nodiscard]] Result<std::optional<TorrentMeta>> OnPieceData(
+        std::uint32_t piece,
+        std::span<const std::byte> slice
+    );
+
+private:
+    enum class SlotState { Free, Requested, Received };
+    struct PieceSlot {
+        SlotState state{SlotState::Free};
+        std::uint64_t peer_id{0};
+        std::vector<std::byte> data;
+    };
+
+    void ResetPieces();
+
+    InfoHash expected_hash_;
+    std::uint32_t total_size_{0};
+    std::vector<PieceSlot> pieces_;
+    std::size_t received_count_{0};
+};
+
+class PexState {
+public:
+    [[nodiscard]] std::optional<std::vector<std::byte>> BuildDeltaMessage(
+        std::span<const Endpoint> current_peers
+    );
+
+private:
+    std::set<Endpoint> last_sent_peers_;
+};
+
+[[nodiscard]] Result<PexMessage> ParsePexMessage(std::span<const std::byte> payload);
+
+} // namespace harbour
