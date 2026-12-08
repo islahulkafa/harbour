@@ -5,41 +5,31 @@
 #include <cstring>
 #include <format>
 
+#include "bencode/bencode.hpp"
 #include "crypto/random.hpp"
 #include "crypto/sha1.hpp"
 
 namespace harbour {
 
-DhtNode::DhtNode(
-    NativeSocket socket,
-    Endpoint local_ep,
-    NodeId self_id,
-    PeerCallback on_peers,
-    SendCallback send_fn
-)
-    : socket_(std::move(socket)),
-      local_ep_(local_ep),
-      table_(self_id),
-      on_peers_(std::move(on_peers)),
-      send_fn_(std::move(send_fn)) {
+DhtNode::DhtNode(NativeSocket socket, Endpoint local_ep, NodeId self_id, PeerCallback on_peers,
+                 SendCallback send_fn)
+    : socket_(std::move(socket)), local_ep_(local_ep), table_(self_id),
+      on_peers_(std::move(on_peers)), send_fn_(std::move(send_fn)) {
     (void)FillRandomBytes(secret_cur_);
     secret_prev_ = secret_cur_;
 }
 
-std::unique_ptr<DhtNode> DhtNode::CreateShared(
-    const Endpoint& local_ep,
-    SendCallback send_fn,
-    PeerCallback on_peers
-) {
-    NodeId self_id{};
-    (void)FillRandomBytes(self_id);
-    return std::unique_ptr<DhtNode>(new DhtNode(
-        NativeSocket{},
-        local_ep,
-        self_id,
-        std::move(on_peers),
-        std::move(send_fn)
-    ));
+std::unique_ptr<DhtNode> DhtNode::CreateShared(const Endpoint& local_ep, SendCallback send_fn,
+                                               PeerCallback on_peers,
+                                               std::optional<NodeId> self_id) {
+    NodeId resolved_id{};
+    if (self_id.has_value()) {
+        resolved_id = *self_id;
+    } else {
+        (void)FillRandomBytes(resolved_id);
+    }
+    return std::unique_ptr<DhtNode>(new DhtNode(NativeSocket{}, local_ep, resolved_id,
+                                                std::move(on_peers), std::move(send_fn)));
 }
 
 bool DhtNode::SendPacket(std::span<const std::byte> data, const Endpoint& ep) {
@@ -49,7 +39,8 @@ bool DhtNode::SendPacket(std::span<const std::byte> data, const Endpoint& ep) {
     return socket_.SendTo(data, ep).has_value();
 }
 
-Result<std::unique_ptr<DhtNode>> DhtNode::Create(const Endpoint& bind_ep, PeerCallback on_peers) {
+Result<std::unique_ptr<DhtNode>> DhtNode::Create(const Endpoint& bind_ep, PeerCallback on_peers,
+                                                 std::optional<NodeId> self_id) {
     auto sock = NativeSocket::CreateUdp(bind_ep.ip.IsV6());
     if (!sock) {
         return std::unexpected(sock.error());
@@ -66,11 +57,128 @@ Result<std::unique_ptr<DhtNode>> DhtNode::Create(const Endpoint& bind_ep, PeerCa
         return std::unexpected(local.error());
     }
 
-    NodeId self_id{};
-    (void)FillRandomBytes(self_id);
+    NodeId resolved_id{};
+    if (self_id.has_value()) {
+        resolved_id = *self_id;
+    } else {
+        (void)FillRandomBytes(resolved_id);
+    }
     return std::unique_ptr<DhtNode>(
-        new DhtNode(std::move(*sock), *local, self_id, std::move(on_peers))
-    );
+        new DhtNode(std::move(*sock), *local, resolved_id, std::move(on_peers)));
+}
+
+void DhtNode::LoadSeedNodes(std::span<const DhtNodeInfo> nodes) {
+    const auto now = std::chrono::steady_clock::now();
+    for (const auto& n : nodes) {
+        if (n.ep.port != 0U) {
+            (void)table_.InsertOrUpdate(n.id, n.ep, now);
+        }
+    }
+}
+
+std::vector<DhtNodeInfo> DhtNode::ExportContacts(std::size_t max_nodes) const {
+    const auto now = std::chrono::steady_clock::now();
+    const auto contacts = table_.ExportGoodNodes(now, max_nodes);
+    std::vector<DhtNodeInfo> out;
+    out.reserve(contacts.size());
+    for (const auto& c : contacts) {
+        out.push_back(DhtNodeInfo{c.id, c.ep});
+    }
+    return out;
+}
+
+std::vector<std::byte> DhtNode::EncodeState(std::span<const DhtNodeInfo> extra_nodes) const {
+    const auto contacts = ExportContacts(256U);
+
+    std::string nodes_v4;
+    std::string nodes_v6;
+    auto append_node = [&](const DhtNodeInfo& c) {
+        if (c.ep.ip.IsV4()) {
+            nodes_v4.append(reinterpret_cast<const char*>(c.id.data()), 20U);
+            const auto& v4 = c.ep.ip.AsV4();
+            nodes_v4.append(reinterpret_cast<const char*>(v4.data()), 4U);
+            nodes_v4.push_back(static_cast<char>((c.ep.port >> 8U) & 0xFFU));
+            nodes_v4.push_back(static_cast<char>(c.ep.port & 0xFFU));
+        } else {
+            nodes_v6.append(reinterpret_cast<const char*>(c.id.data()), 20U);
+            const auto& v6 = c.ep.ip.AsV6();
+            nodes_v6.append(reinterpret_cast<const char*>(v6.data()), 16U);
+            nodes_v6.push_back(static_cast<char>((c.ep.port >> 8U) & 0xFFU));
+            nodes_v6.push_back(static_cast<char>(c.ep.port & 0xFFU));
+        }
+    };
+    for (const auto& c : contacts) {
+        append_node(c);
+    }
+    for (const auto& c : extra_nodes) {
+        append_node(c);
+    }
+
+    BencodeDict dict;
+    dict.emplace("id", BencodeValue(std::string(
+                           reinterpret_cast<const char*>(table_.SelfId().data()), 20U)));
+    if (!nodes_v4.empty()) {
+        dict.emplace("nodes", BencodeValue(std::move(nodes_v4)));
+    }
+    if (!nodes_v6.empty()) {
+        dict.emplace("nodes6", BencodeValue(std::move(nodes_v6)));
+    }
+    return EncodeBencode(BencodeValue(std::move(dict)));
+}
+
+Result<DhtPersistedState> DhtNode::DecodeState(std::span<const std::byte> data) {
+    auto parsed = DecodeBencode(data);
+    if (!parsed) {
+        return std::unexpected(parsed.error());
+    }
+    const auto* dict = parsed->AsDict();
+    if (dict == nullptr) {
+        return MakeError(ErrorCode::ParseError, "DHT state root must be a dict");
+    }
+    const auto id_it = dict->find("id");
+    if (id_it == dict->end() || !id_it->second.IsBytes() ||
+        id_it->second.AsBytes()->size() != 20U) {
+        return MakeError(ErrorCode::ParseError, "DHT state missing 20-byte self id");
+    }
+
+    DhtPersistedState state{};
+    std::memcpy(state.self_id.data(), id_it->second.AsBytes()->data(), 20U);
+
+    if (const auto n4_it = dict->find("nodes"); n4_it != dict->end() && n4_it->second.IsBytes()) {
+        const auto& bytes = *n4_it->second.AsBytes();
+        for (std::size_t off = 0U; off + 26U <= bytes.size(); off += 26U) {
+            DhtNodeInfo info{};
+            std::memcpy(info.id.data(), bytes.data() + off, 20U);
+            IpAddress::V4Bytes v4{};
+            std::memcpy(v4.data(), bytes.data() + off + 20U, 4U);
+            const auto port =
+                static_cast<std::uint16_t>((static_cast<std::uint8_t>(bytes[off + 24U]) << 8U) |
+                                           static_cast<std::uint8_t>(bytes[off + 25U]));
+            info.ep = Endpoint{IpAddress(v4), port};
+            if (port != 0U) {
+                state.nodes.push_back(info);
+            }
+        }
+    }
+
+    if (const auto n6_it = dict->find("nodes6"); n6_it != dict->end() && n6_it->second.IsBytes()) {
+        const auto& bytes = *n6_it->second.AsBytes();
+        for (std::size_t off = 0U; off + 38U <= bytes.size(); off += 38U) {
+            DhtNodeInfo info{};
+            std::memcpy(info.id.data(), bytes.data() + off, 20U);
+            IpAddress::V6Bytes v6{};
+            std::memcpy(v6.data(), bytes.data() + off + 20U, 16U);
+            const auto port =
+                static_cast<std::uint16_t>((static_cast<std::uint8_t>(bytes[off + 36U]) << 8U) |
+                                           static_cast<std::uint8_t>(bytes[off + 37U]));
+            info.ep = Endpoint{IpAddress(v6), port};
+            if (port != 0U) {
+                state.nodes.push_back(info);
+            }
+        }
+    }
+
+    return state;
 }
 
 std::string DhtNode::NextTxId() {
@@ -78,10 +186,8 @@ std::string DhtNode::NextTxId() {
     return std::format("{:x}", v);
 }
 
-std::string DhtNode::ComputeToken(
-    const IpAddress& ip,
-    const std::array<std::byte, 16>& secret
-) const {
+std::string DhtNode::ComputeToken(const IpAddress& ip,
+                                  const std::array<std::byte, 16>& secret) const {
     const std::string ip_str = ip.ToString();
     Sha1 sha;
     sha.Update(secret);
@@ -96,10 +202,8 @@ bool DhtNode::VerifyToken(const IpAddress& ip, std::string_view token) const {
 
 void DhtNode::BootstrapDefaults() {
     const std::array<std::pair<std::string_view, std::uint16_t>, 3> seeds{
-        std::pair{"router.bittorrent.com", 6881},
-        std::pair{"dht.transmissionbt.com", 6881},
-        std::pair{"router.utorrent.com", 6881}
-    };
+        std::pair{"router.bittorrent.com", 6881}, std::pair{"dht.transmissionbt.com", 6881},
+        std::pair{"router.utorrent.com", 6881}};
     std::vector<Endpoint> eps;
     for (const auto& [host, port] : seeds) {
         if (auto res = ResolveHost(host, port); res.has_value()) {
@@ -115,16 +219,37 @@ void DhtNode::BootstrapDefaults() {
 }
 
 void DhtNode::BootstrapFrom(std::span<const Endpoint> seeds) {
-    for (const auto& ep : seeds) {
+    StartFindNodeLookup(table_.SelfId(), seeds);
+}
+
+void DhtNode::StartFindNodeLookup(const NodeId& target, std::span<const Endpoint> extra_seeds) {
+    const std::uint64_t lid = next_lookup_id_++;
+    LookupState state;
+    state.id = lid;
+    state.info_hash = target;
+    state.is_bootstrap = true;
+    state.started_at = std::chrono::steady_clock::now();
+
+    for (const auto& ep : extra_seeds) {
+        if (ep.port == 0U) {
+            continue;
+        }
+        state.queried_eps.insert(ep);
         const std::string tx = NextTxId();
-        const auto pkt = KrpcCodec::BuildFindNodeQuery(tx, table_.SelfId(), table_.SelfId());
+        const auto pkt = KrpcCodec::BuildFindNodeQuery(tx, table_.SelfId(), target);
         if (SendPacket(pkt, ep)) {
             pending_queries_.insert_or_assign(
-                tx,
-                PendingQuery{"find_node", table_.SelfId(), ep, std::nullopt, 0ULL, std::chrono::steady_clock::now()}
-            );
+                tx, PendingQuery{"find_node", target, ep, std::nullopt, lid, state.started_at});
+            ++state.in_flight;
         }
     }
+
+    const auto closest = table_.FindClosest(target, 8U);
+    for (const auto& c : closest) {
+        state.candidates.push_back(DhtNodeInfo{c.id, c.ep});
+    }
+    auto [it, _] = active_lookups_.insert_or_assign(lid, std::move(state));
+    AdvanceLookup(it->second);
 }
 
 void DhtNode::Ping(const Endpoint& ep) {
@@ -132,18 +257,12 @@ void DhtNode::Ping(const Endpoint& ep) {
     const auto pkt = KrpcCodec::BuildPingQuery(tx, table_.SelfId());
     if (SendPacket(pkt, ep)) {
         pending_queries_.insert_or_assign(
-            tx,
-            PendingQuery{"ping", {}, ep, std::nullopt, 0ULL, std::chrono::steady_clock::now()}
-        );
+            tx, PendingQuery{"ping", {}, ep, std::nullopt, 0ULL, std::chrono::steady_clock::now()});
     }
 }
 
-void DhtNode::StartGetPeersLookup(
-    const InfoHash& info_hash,
-    std::uint16_t announce_port,
-    bool announce_when_found,
-    PeerCallback override_cb
-) {
+void DhtNode::StartGetPeersLookup(const InfoHash& info_hash, std::uint16_t announce_port,
+                                  bool announce_when_found, PeerCallback override_cb) {
     const std::uint64_t lid = next_lookup_id_++;
     LookupState state;
     state.id = lid;
@@ -162,13 +281,17 @@ void DhtNode::StartGetPeersLookup(
 }
 
 void DhtNode::AdvanceLookup(LookupState& lookup) {
+    const std::size_t max_queried = lookup.is_bootstrap ? 32U : 64U;
+    if (lookup.queried_eps.size() >= max_queried) {
+        return;
+    }
+
     std::ranges::sort(lookup.candidates, [&](const DhtNodeInfo& a, const DhtNodeInfo& b) {
         return DistanceLess(lookup.info_hash, a.id, b.id);
     });
 
-    std::size_t sent = 0;
     for (const auto& cand : lookup.candidates) {
-        if (sent >= 3U) {
+        if (lookup.in_flight >= 3U || lookup.queried_eps.size() >= max_queried) {
             break;
         }
         if (lookup.queried_eps.contains(cand.ep)) {
@@ -176,20 +299,14 @@ void DhtNode::AdvanceLookup(LookupState& lookup) {
         }
         lookup.queried_eps.insert(cand.ep);
         const std::string tx = NextTxId();
-        const auto pkt = KrpcCodec::BuildGetPeersQuery(tx, table_.SelfId(), lookup.info_hash);
+        const auto pkt = lookup.is_bootstrap
+                             ? KrpcCodec::BuildFindNodeQuery(tx, table_.SelfId(), lookup.info_hash)
+                             : KrpcCodec::BuildGetPeersQuery(tx, table_.SelfId(), lookup.info_hash);
         if (SendPacket(pkt, cand.ep)) {
             pending_queries_.insert_or_assign(
-                tx,
-                PendingQuery{
-                    "get_peers",
-                    lookup.info_hash,
-                    cand.ep,
-                    cand.id,
-                    lookup.id,
-                    std::chrono::steady_clock::now()
-                }
-            );
-            ++sent;
+                tx, PendingQuery{lookup.is_bootstrap ? "find_node" : "get_peers", lookup.info_hash,
+                                 cand.ep, cand.id, lookup.id, std::chrono::steady_clock::now()});
+            ++lookup.in_flight;
         }
     }
 }
@@ -233,9 +350,7 @@ void DhtNode::HandleQuery(const KrpcMessage& msg, const Endpoint& from) {
             nodes.push_back(DhtNodeInfo{c.id, c.ep});
         }
         (void)SendPacket(
-            KrpcCodec::BuildFindNodeResponse(msg.transaction_id, table_.SelfId(), nodes),
-            from
-        );
+            KrpcCodec::BuildFindNodeResponse(msg.transaction_id, table_.SelfId(), nodes), from);
         return;
     }
     if (msg.method == "get_peers") {
@@ -250,18 +365,16 @@ void DhtNode::HandleQuery(const KrpcMessage& msg, const Endpoint& from) {
         for (const auto& c : closest) {
             nodes.push_back(DhtNodeInfo{c.id, c.ep});
         }
-        (void)SendPacket(
-            KrpcCodec::BuildGetPeersResponse(msg.transaction_id, table_.SelfId(), tok, peers, nodes),
-            from
-        );
+        (void)SendPacket(KrpcCodec::BuildGetPeersResponse(msg.transaction_id, table_.SelfId(), tok,
+                                                          peers, nodes),
+                         from);
         return;
     }
     if (msg.method == "announce_peer") {
         if (!VerifyToken(from.ip, msg.token)) {
             (void)SendPacket(
                 KrpcCodec::BuildErrorResponse(msg.transaction_id, 203, "Invalid write token"),
-                from
-            );
+                from);
             return;
         }
         const std::uint16_t port = msg.implied_port ? from.port : msg.announce_port;
@@ -289,7 +402,8 @@ void DhtNode::HandleResponse(const KrpcMessage& msg, const Endpoint& from) {
     pending_queries_.erase(qit);
 
     const auto ins = table_.InsertOrUpdate(msg.sender_id, from, now);
-    if (ins.outcome == RoutingTable::InsertOutcome::NeedPingEvict && ins.evict_candidate.has_value()) {
+    if (ins.outcome == RoutingTable::InsertOutcome::NeedPingEvict &&
+        ins.evict_candidate.has_value()) {
         Ping(ins.evict_candidate->ep);
     }
 
@@ -300,19 +414,17 @@ void DhtNode::HandleResponse(const KrpcMessage& msg, const Endpoint& from) {
     if (pq.lookup_id != 0ULL) {
         if (auto lit = active_lookups_.find(pq.lookup_id); lit != active_lookups_.end()) {
             LookupState& lookup = lit->second;
+            if (lookup.in_flight > 0U) {
+                --lookup.in_flight;
+            }
             if (!msg.peers.empty() && lookup.callback) {
                 lookup.callback(lookup.info_hash, msg.peers);
             }
-            if (lookup.announce && lookup.announce_port > 0U && !msg.token.empty()) {
+            if (!lookup.is_bootstrap && lookup.announce && lookup.announce_port > 0U &&
+                !msg.token.empty()) {
                 const std::string tx = NextTxId();
                 const auto apkt = KrpcCodec::BuildAnnouncePeerQuery(
-                    tx,
-                    table_.SelfId(),
-                    lookup.info_hash,
-                    lookup.announce_port,
-                    msg.token,
-                    false
-                );
+                    tx, table_.SelfId(), lookup.info_hash, lookup.announce_port, msg.token, false);
                 (void)SendPacket(apkt, from);
             }
             for (const auto& n : msg.nodes) {
@@ -332,10 +444,14 @@ void DhtNode::OnTick(std::chrono::steady_clock::time_point now) {
         last_secret_rotate_ = now;
     }
 
+    std::vector<std::uint64_t> timed_out_lookups;
     for (auto it = pending_queries_.begin(); it != pending_queries_.end();) {
-        if (now - it->second.sent_at >= std::chrono::seconds(8)) {
+        if (now - it->second.sent_at >= std::chrono::seconds(4)) {
             if (it->second.expected_node_id.has_value()) {
                 table_.MarkFailed(*it->second.expected_node_id);
+            }
+            if (it->second.lookup_id != 0ULL) {
+                timed_out_lookups.push_back(it->second.lookup_id);
             }
             it = pending_queries_.erase(it);
         } else {
@@ -343,11 +459,35 @@ void DhtNode::OnTick(std::chrono::steady_clock::time_point now) {
         }
     }
 
+    for (std::uint64_t lid : timed_out_lookups) {
+        if (auto lit = active_lookups_.find(lid); lit != active_lookups_.end()) {
+            if (lit->second.in_flight > 0U) {
+                --lit->second.in_flight;
+            }
+            AdvanceLookup(lit->second);
+        }
+    }
+
     for (auto it = active_lookups_.begin(); it != active_lookups_.end();) {
-        if (now - it->second.started_at >= std::chrono::seconds(20)) {
+        if (now - it->second.started_at >= std::chrono::seconds(30) ||
+            (it->second.in_flight == 0U && active_lookups_.size() > 64U)) {
             it = active_lookups_.erase(it);
         } else {
             ++it;
+        }
+    }
+
+    const auto refresh_interval =
+        (table_.Size() < 64U) ? std::chrono::seconds(10) : std::chrono::seconds(60);
+    if (now - last_bucket_refresh_ >= refresh_interval && table_.Size() > 0U) {
+        last_bucket_refresh_ = now;
+        const auto stale = table_.StaleBucketIndices(now);
+        if (!stale.empty()) {
+            StartFindNodeLookup(table_.RandomIdInBucket(stale.front()));
+        } else if (table_.Size() < 64U) {
+            NodeId rand_target{};
+            (void)FillRandomBytes(rand_target);
+            StartFindNodeLookup(rand_target);
         }
     }
 }

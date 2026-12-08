@@ -90,12 +90,11 @@ Result<std::vector<ReadyEvent>> Poller::Poll(std::chrono::milliseconds timeout) 
         fds.push_back(fd);
     }
 
-    const int rc = WSAPoll(fds.data(), static_cast<ULONG>(fds.size()), static_cast<INT>(timeout.count()));
+    const int rc =
+        WSAPoll(fds.data(), static_cast<ULONG>(fds.size()), static_cast<INT>(timeout.count()));
     if (rc == SOCKET_ERROR) {
-        return MakeError(
-            ErrorCode::NetworkError,
-            std::format("WSAPoll failed (WSA {})", WSAGetLastError())
-        );
+        return MakeError(ErrorCode::NetworkError,
+                         std::format("WSAPoll failed (WSA {})", WSAGetLastError()));
     }
 
     if ((fds[0].revents & POLLRDNORM) != 0) {

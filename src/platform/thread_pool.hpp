@@ -28,16 +28,14 @@ public:
     ThreadPool& operator=(ThreadPool&&) = delete;
 
     template <typename F, typename... Args>
-    requires std::invocable<F, Args...>
-    auto Enqueue(F&& f, Args&&... args)
-        -> std::future<std::invoke_result_t<F, Args...>> {
+        requires std::invocable<F, Args...>
+    auto Enqueue(F&& f, Args&&... args) -> std::future<std::invoke_result_t<F, Args...>> {
         using ReturnType = std::invoke_result_t<F, Args...>;
 
         auto task = std::make_shared<std::packaged_task<ReturnType()>>(
             [func = std::forward<F>(f), ... bound_args = std::forward<Args>(args)]() mutable {
                 return std::invoke(func, std::forward<Args>(bound_args)...);
-            }
-        );
+            });
 
         std::future<ReturnType> res = task->get_future();
         {

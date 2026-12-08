@@ -111,7 +111,7 @@ void CreateTorrentDialog::BlurAll() noexcept {
     comment_input_.Blur();
 }
 
-void CreateTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const SkFont& body_font,
+void CreateTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFonts& fonts,
                                const ThemePalette& palette, bool cursor_visible) {
     if (!open_ || canvas == nullptr) {
         return;
@@ -120,86 +120,99 @@ void CreateTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const
     win_h_ = win_h;
 
     canvas->clear(ToSkColor(palette.bg_surface));
-    const SkRect content = SkRect::MakeLTRB(20.0F, 16.0F, std::max(40.0F, win_w - 20.0F),
-                                            std::max(40.0F, win_h - 16.0F));
+    const SkRect body = ToSkRect(ComputeDialogBodyRect(win_w, win_h));
+    const auto [cancel_r, ok_r] = ComputeDialogFooterButtons(win_w, win_h, 100.0F, 88.0F);
+    cancel_btn_ = ToSkRect(cancel_r);
+    ok_btn_ = ToSkRect(ok_r);
 
-    float y = content.top();
-    DrawTextBox(canvas, "Source file or folder", body_font, palette.text_secondary,
-                SkRect::MakeXYWH(content.left(), y, content.width(), 16.0F));
-    y += 20.0F;
-    source_rect_ = SkRect::MakeXYWH(content.left(), y, content.width() - 164.0F, 32.0F);
-    file_btn_ = SkRect::MakeXYWH(source_rect_.right() + 8.0F, y, 74.0F, 32.0F);
-    folder_btn_ = SkRect::MakeXYWH(file_btn_.right() + 8.0F, y, 74.0F, 32.0F);
-    DrawSearchInput(canvas, source_rect_, source_input_, body_font, palette, cursor_visible, false,
+    // 1. Source GroupBox
+    const SkRect src_box = SkRect::MakeXYWH(body.left(), body.top(), body.width(), 60.0F);
+    DrawGroupBox(canvas, src_box, "Source", fonts.body, palette);
+    const float ix = body.left() + DialogMetrics::kGroupPad;
+    const float iw = std::max(40.0F, body.width() - 2.0F * DialogMetrics::kGroupPad);
+    float y = src_box.top() + DialogMetrics::kGroupTopOffset;
+    source_rect_ = SkRect::MakeXYWH(ix, y, iw - 148.0F, DialogMetrics::kInputH);
+    file_btn_ = SkRect::MakeXYWH(source_rect_.right() + 6.0F, y, 68.0F, DialogMetrics::kInputH);
+    folder_btn_ = SkRect::MakeXYWH(file_btn_.right() + 6.0F, y, 68.0F, DialogMetrics::kInputH);
+    DrawSearchInput(canvas, source_rect_, source_input_, fonts.body, palette, cursor_visible, false,
                     !building_.load());
-    DrawToolbarButton(canvas, file_btn_, "File", body_font, palette,
+    DrawToolbarButton(canvas, file_btn_, "File", fonts.body, palette,
                       !building_.load() && file_btn_.contains(mouse_x_, mouse_y_), false,
                       !building_.load());
-    DrawToolbarButton(canvas, folder_btn_, "Folder", body_font, palette,
+    DrawToolbarButton(canvas, folder_btn_, "Folder", fonts.body, palette,
                       !building_.load() && folder_btn_.contains(mouse_x_, mouse_y_), false,
                       !building_.load());
-    y += 44.0F;
 
-    const float col_half_w = (content.width() - 16.0F) * 0.5F;
-    DrawTextBox(canvas, "Piece size", body_font, palette.text_secondary,
-                SkRect::MakeXYWH(content.left(), y, 80.0F, 32.0F), TextAlign::Left, false);
-    piece_btn_ = SkRect::MakeXYWH(content.left() + col_half_w - 130.0F, y, 130.0F, 32.0F);
-    DrawTextBox(canvas, "Format", body_font, palette.text_secondary,
-                SkRect::MakeXYWH(content.left() + col_half_w + 16.0F, y, 64.0F, 32.0F),
+    // 2. Settings & Trackers GroupBox
+    const SkRect cfg_box = SkRect::MakeXYWH(
+        body.left(), src_box.bottom() + DialogMetrics::kSectionGap, body.width(), 202.0F);
+    DrawGroupBox(canvas, cfg_box, "Settings & Trackers", fonts.body, palette);
+    y = cfg_box.top() + DialogMetrics::kGroupTopOffset;
+
+    const float col_half_w = (iw - 12.0F) * 0.5F;
+    DrawTextBox(canvas, "Piece size", fonts.small, palette.text_secondary,
+                SkRect::MakeXYWH(ix, y, 72.0F, DialogMetrics::kInputH), TextAlign::Left, false);
+    piece_btn_ = SkRect::MakeXYWH(ix + col_half_w - 124.0F, y, 124.0F, DialogMetrics::kInputH);
+    DrawTextBox(canvas, "Format", fonts.small, palette.text_secondary,
+                SkRect::MakeXYWH(ix + col_half_w + 12.0F, y, 54.0F, DialogMetrics::kInputH),
                 TextAlign::Left, false);
-    format_btn_ = SkRect::MakeXYWH(content.right() - 156.0F, y, 156.0F, 32.0F);
-    DrawDropdownTrigger(canvas, piece_btn_, kPieceChoices[piece_size_idx_].label, body_font,
+    format_btn_ = SkRect::MakeXYWH(ix + iw - 150.0F, y, 150.0F, DialogMetrics::kInputH);
+    DrawDropdownTrigger(canvas, piece_btn_, kPieceChoices[piece_size_idx_].label, fonts.body,
                         palette, !building_.load() && piece_btn_.contains(mouse_x_, mouse_y_),
                         dropdown_.open && dropdown_.id == 1, !building_.load());
     const std::string_view fmt_label =
         version_ == TorrentVersion::Hybrid
             ? "Hybrid (v1 + v2)"
             : (version_ == TorrentVersion::V2 ? "v2 only" : "v1 only");
-    DrawDropdownTrigger(canvas, format_btn_, fmt_label, body_font, palette,
+    DrawDropdownTrigger(canvas, format_btn_, fmt_label, fonts.body, palette,
                         !building_.load() && format_btn_.contains(mouse_x_, mouse_y_),
                         dropdown_.open && dropdown_.id == 2, !building_.load());
-    y += 44.0F;
+    y += DialogMetrics::kInputH + 8.0F;
 
-    DrawTextBox(canvas, "Trackers", body_font, palette.text_secondary,
-                SkRect::MakeXYWH(content.left(), y, content.width(), 16.0F));
-    y += 20.0F;
-    trackers_rect_ = SkRect::MakeXYWH(content.left(), y, content.width(), 32.0F);
-    DrawSearchInput(canvas, trackers_rect_, trackers_input_, body_font, palette, cursor_visible);
-    y += 40.0F;
+    DrawTextBox(canvas, "Trackers", fonts.small, palette.text_secondary,
+                SkRect::MakeXYWH(ix, y, iw, 16.0F));
+    y += 18.0F;
+    trackers_rect_ = SkRect::MakeXYWH(ix, y, iw, DialogMetrics::kInputH);
+    DrawSearchInput(canvas, trackers_rect_, trackers_input_, fonts.body, palette, cursor_visible);
+    y += DialogMetrics::kInputH + 6.0F;
 
-    DrawTextBox(canvas, "WebSeeds (BEP 19 HTTP/HTTPS)", body_font, palette.text_secondary,
-                SkRect::MakeXYWH(content.left(), y, content.width(), 16.0F));
-    y += 20.0F;
-    webseeds_rect_ = SkRect::MakeXYWH(content.left(), y, content.width(), 32.0F);
-    DrawSearchInput(canvas, webseeds_rect_, webseeds_input_, body_font, palette, cursor_visible);
-    y += 40.0F;
+    DrawTextBox(canvas, "WebSeeds (BEP 19 HTTP/HTTPS)", fonts.small, palette.text_secondary,
+                SkRect::MakeXYWH(ix, y, iw, 16.0F));
+    y += 18.0F;
+    webseeds_rect_ = SkRect::MakeXYWH(ix, y, iw, DialogMetrics::kInputH);
+    DrawSearchInput(canvas, webseeds_rect_, webseeds_input_, fonts.body, palette, cursor_visible);
+    y += DialogMetrics::kInputH + 6.0F;
 
-    DrawTextBox(canvas, "Comment", body_font, palette.text_secondary,
-                SkRect::MakeXYWH(content.left(), y, content.width(), 16.0F));
-    y += 20.0F;
-    comment_rect_ = SkRect::MakeXYWH(content.left(), y, content.width(), 32.0F);
-    DrawSearchInput(canvas, comment_rect_, comment_input_, body_font, palette, cursor_visible);
-    y += 42.0F;
+    DrawTextBox(canvas, "Comment", fonts.small, palette.text_secondary,
+                SkRect::MakeXYWH(ix, y, iw, 16.0F));
+    y += 18.0F;
+    comment_rect_ = SkRect::MakeXYWH(ix, y, iw, DialogMetrics::kInputH);
+    DrawSearchInput(canvas, comment_rect_, comment_input_, fonts.body, palette, cursor_visible);
 
-    const float half_w = content.width() * 0.5F - 8.0F;
-    private_box_ = SkRect::MakeXYWH(content.left(), y, half_w, 28.0F);
-    seed_box_ = SkRect::MakeXYWH(content.left() + half_w + 16.0F, y, half_w, 28.0F);
+    // 3. Options GroupBox
+    const SkRect opt_box = SkRect::MakeLTRB(
+        body.left(), cfg_box.bottom() + DialogMetrics::kSectionGap, body.right(), body.bottom());
+    DrawGroupBox(canvas, opt_box, "Options", fonts.body, palette);
+    y = opt_box.top() + DialogMetrics::kGroupTopOffset;
+    const float half_w = iw * 0.5F - 6.0F;
+    private_box_ = SkRect::MakeXYWH(ix, y, half_w, 24.0F);
+    seed_box_ = SkRect::MakeXYWH(ix + half_w + 12.0F, y, half_w, 24.0F);
     private_anim_.SetTarget(is_private_ ? 1.0F : 0.0F);
     seed_anim_.SetTarget(start_seeding_ ? 1.0F : 0.0F);
-    DrawCheckbox(canvas, private_box_, is_private_, "Private torrent", body_font, palette,
+    DrawCheckbox(canvas, private_box_, is_private_, "Private torrent", fonts.body, palette,
                  private_anim_.current);
-    DrawCheckbox(canvas, seed_box_, start_seeding_, "Start seeding immediately", body_font, palette,
-                 seed_anim_.current);
-    y += 40.0F;
+    DrawCheckbox(canvas, seed_box_, start_seeding_, "Start seeding immediately", fonts.body,
+                 palette, seed_anim_.current);
+    y += 30.0F;
 
+    std::string footer_err;
     const bool is_building = building_.load();
     if (is_building) {
         const float p = std::clamp(progress_.load(), 0.0F, 1.0F);
-        const SkRect bar = SkRect::MakeXYWH(content.left(), y, content.width(), 10.0F);
+        const SkRect bar = SkRect::MakeXYWH(ix, y, iw, 8.0F);
         SkPaint track;
         track.setColor(ToSkColor(palette.bg_elevated));
         canvas->drawRRect(SkRRect::MakeRectXY(bar, 2.0F, 2.0F), track);
-
         if (p > 0.0F) {
             const SkRect fill_r =
                 SkRect::MakeXYWH(bar.left(), bar.top(), bar.width() * p, bar.height());
@@ -207,31 +220,22 @@ void CreateTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const
             fill.setColor(ToSkColor(palette.accent_primary));
             canvas->drawRRect(SkRRect::MakeRectXY(fill_r, 2.0F, 2.0F), fill);
         }
-        DrawTextBox(canvas, std::format("Hashing pieces... {:.0f}%", p * 100.0F), body_font,
-                    palette.text_secondary,
-                    SkRect::MakeXYWH(content.left(), y + 14.0F, content.width(), 18.0F));
+        DrawTextBox(canvas, std::format("Hashing pieces... {:.0f}%", p * 100.0F), fonts.small,
+                    palette.text_secondary, SkRect::MakeXYWH(ix, y + 12.0F, iw, 16.0F));
     } else {
-        std::string err;
-        {
-            std::scoped_lock lock(result_mutex_);
-            err = error_text_;
-        }
-        if (!err.empty()) {
-            DrawTextBox(canvas, err, body_font, palette.status_error,
-                        SkRect::MakeXYWH(content.left(), y, content.width(), 20.0F));
-        }
+        std::scoped_lock lock(result_mutex_);
+        footer_err = error_text_;
     }
 
-    ok_btn_ = SkRect::MakeXYWH(content.right() - 108.0F, content.bottom() - 32.0F, 108.0F, 32.0F);
-    cancel_btn_ = SkRect::MakeXYWH(ok_btn_.left() - 104.0F, content.bottom() - 32.0F, 96.0F, 32.0F);
-    DrawDialogFooter(canvas, content, ok_btn_.top() - 12.0F, palette);
-    DrawToolbarButton(canvas, cancel_btn_, "Cancel", body_font, palette,
+    DrawClassicDialogFooter(canvas, win_w, win_h, palette, footer_err, &fonts.small,
+                            cancel_btn_.left() - 8.0F);
+    DrawToolbarButton(canvas, cancel_btn_, "Cancel", fonts.body, palette,
                       cancel_btn_.contains(mouse_x_, mouse_y_), false, true);
-    DrawToolbarButton(canvas, ok_btn_, is_building ? "Hashing..." : "Create", body_font, palette,
+    DrawToolbarButton(canvas, ok_btn_, is_building ? "Hashing..." : "Create", fonts.body, palette,
                       !is_building && ok_btn_.contains(mouse_x_, mouse_y_), false, !is_building,
                       true);
     if (dropdown_.open) {
-        DrawDropdownPopup(canvas, dropdown_, mouse_x_, mouse_y_, body_font, palette);
+        DrawDropdownPopup(canvas, dropdown_, mouse_x_, mouse_y_, fonts.body, palette);
     }
 }
 
@@ -522,19 +526,7 @@ bool CreateTorrentDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
     if (vk == VK_TAB) {
         std::array<TextInputState*, 4> fields{&source_input_, &trackers_input_, &webseeds_input_,
                                               &comment_input_};
-        std::size_t cur = 0;
-        bool found = false;
-        for (std::size_t i = 0; i < fields.size(); ++i) {
-            if (fields[i]->focused) {
-                cur = i;
-                found = true;
-            }
-            fields[i]->Blur();
-        }
-        const std::size_t next = !found ? 0
-                                        : (shift ? (cur + fields.size() - 1U) % fields.size()
-                                                 : (cur + 1U) % fields.size());
-        fields[next]->Focus(true);
+        CycleTextInputFocus(fields, shift);
         return true;
     }
     TextInputState* active = FocusedInput();

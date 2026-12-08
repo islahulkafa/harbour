@@ -62,6 +62,19 @@ Result<void> Session::Start() {
     listener_ = std::move(*listener_res);
     (void)poller_->Add(listener_->NativeHandle(), PollEvents::Read);
 
+    if (auto l6 = NativeSocket::CreateTcp(true); l6.has_value()) {
+        (void)l6->SetIpv6Only(true);
+        (void)l6->SetNonBlocking(true);
+        (void)l6->SetReuseAddr(true);
+        if (l6->Bind(Endpoint{IpAddress::AnyV6(), bound_listen_port_.load()}).has_value() ||
+            l6->Bind(Endpoint{IpAddress::AnyV6(), 0}).has_value()) {
+            if (l6->Listen(64).has_value()) {
+                listener_v6_ = std::move(*l6);
+                (void)poller_->Add(listener_v6_->NativeHandle(), PollEvents::Read);
+            }
+        }
+    }
+
     auto wake_fn = [this]() {
         if (poller_.has_value()) {
             poller_->WakeUp();
@@ -77,6 +90,8 @@ Result<void> Session::Start() {
     ApplyNetworkSettings();
     ApplyEffectiveRateLimits();
 
+    log_.Append(LogLevel::Info, LogCategory::Session,
+                std::format("Session started on port {}", bound_listen_port_.load()));
     LoadPersistedState();
     PublishSnapshot();
     reactor_thread_ = std::jthread([this](std::stop_token token) { ReactorLoop(token); });
@@ -107,6 +122,8 @@ void Session::ApplyNetworkSettings() {
     if (has_rules) {
         combined.Finalize();
         ip_filter_ = std::make_shared<const IpFilter>(std::move(combined));
+        log_.Append(LogLevel::Info, LogCategory::Network,
+                    std::format("IP filter active ({} rules)", ip_filter_->RuleCount()));
     } else {
         ip_filter_.reset();
     }
@@ -132,10 +149,15 @@ void Session::ApplyNetworkSettings() {
         }
         pending_inbound_utp_.clear();
         dht_.reset();
+        dht_v6_.reset();
         utp_.reset();
         if (udp_socket_.has_value() && poller_.has_value()) {
             (void)poller_->Remove(udp_socket_->NativeHandle());
             udp_socket_.reset();
+        }
+        if (udp_socket_v6_.has_value() && poller_.has_value()) {
+            (void)poller_->Remove(udp_socket_v6_->NativeHandle());
+            udp_socket_v6_.reset();
         }
     } else {
         if (!udp_socket_.has_value()) {
@@ -152,15 +174,30 @@ void Session::ApplyNetworkSettings() {
                 }
             }
         }
+        if (!udp_socket_v6_.has_value()) {
+            if (auto udp6 = NativeSocket::CreateUdp(true); udp6.has_value()) {
+                (void)udp6->SetIpv6Only(true);
+                (void)udp6->SetNonBlocking(true);
+                (void)udp6->SetReuseAddr(true);
+                if (udp6->Bind(Endpoint{IpAddress::AnyV6(), bound_listen_port_.load()})
+                        .has_value() ||
+                    udp6->Bind(Endpoint{IpAddress::AnyV6(), 0}).has_value()) {
+                    udp_socket_v6_ = std::move(*udp6);
+                    if (poller_.has_value()) {
+                        (void)poller_->Add(udp_socket_v6_->NativeHandle(), PollEvents::Read);
+                    }
+                }
+            }
+        }
 
         auto send_udp = [this](std::span<const std::byte> data, const Endpoint& ep) -> bool {
-            if (!udp_socket_.has_value()) {
-                return false;
+            if (ep.ip.IsV6()) {
+                return udp_socket_v6_.has_value() && udp_socket_v6_->SendTo(data, ep).has_value();
             }
-            return udp_socket_->SendTo(data, ep).has_value();
+            return udp_socket_.has_value() && udp_socket_->SendTo(data, ep).has_value();
         };
 
-        if (need_utp && !utp_ && udp_socket_.has_value()) {
+        if (need_utp && !utp_ && (udp_socket_.has_value() || udp_socket_v6_.has_value())) {
             utp_ = std::make_unique<UtpManager>(send_udp);
         } else if (!need_utp && utp_) {
             for (auto& p : pending_inbound_utp_) {
@@ -170,17 +207,50 @@ void Session::ApplyNetworkSettings() {
             utp_.reset();
         }
 
-        if (need_dht && !dht_ && udp_socket_.has_value()) {
-            dht_ = DhtNode::CreateShared(
-                Endpoint{IpAddress::AnyV4(), bound_listen_port_.load()}, send_udp,
-                [this](const InfoHash& hash, std::span<const Endpoint> peers) {
-                    if (auto* ts = FindTorrentByHash(hash); ts != nullptr && !ts->IsPrivate()) {
-                        ts->AddCandidatePeers(peers);
+        if (need_dht && !dht_ && !dht_v6_ &&
+            (udp_socket_.has_value() || udp_socket_v6_.has_value())) {
+            auto persisted = LoadDhtState();
+            const std::optional<NodeId> saved_id =
+                persisted.has_value() ? std::optional<NodeId>(persisted->self_id) : std::nullopt;
+            auto on_dht_peers = [this](const InfoHash& hash, std::span<const Endpoint> peers) {
+                if (auto* ts = FindTorrentByHash(hash, true); ts != nullptr && !ts->IsPrivate()) {
+                    ts->AddCandidatePeers(peers);
+                }
+            };
+            if (udp_socket_.has_value()) {
+                dht_ =
+                    DhtNode::CreateShared(Endpoint{IpAddress::AnyV4(), bound_listen_port_.load()},
+                                          send_udp, on_dht_peers, saved_id);
+            }
+            if (udp_socket_v6_.has_value()) {
+                const std::optional<NodeId> v6_id =
+                    dht_ ? std::optional<NodeId>(dht_->SelfId()) : saved_id;
+                dht_v6_ =
+                    DhtNode::CreateShared(Endpoint{IpAddress::AnyV6(), bound_listen_port_.load()},
+                                          send_udp, on_dht_peers, v6_id);
+            }
+            if (persisted.has_value() && !persisted->nodes.empty()) {
+                std::vector<DhtNodeInfo> v4_nodes;
+                std::vector<DhtNodeInfo> v6_nodes;
+                for (const auto& n : persisted->nodes) {
+                    if (n.ep.ip.IsV4()) {
+                        v4_nodes.push_back(n);
+                    } else {
+                        v6_nodes.push_back(n);
                     }
-                });
-            dht_->BootstrapDefaults();
-        } else if (!need_dht && dht_) {
+                }
+                if (dht_ && !v4_nodes.empty()) {
+                    dht_->LoadSeedNodes(v4_nodes);
+                }
+                if (dht_v6_ && !v6_nodes.empty()) {
+                    dht_v6_->LoadSeedNodes(v6_nodes);
+                }
+            }
+            StartDhtBootstrapAsync();
+        } else if (!need_dht && (dht_ || dht_v6_)) {
+            SaveDhtState();
             dht_.reset();
+            dht_v6_.reset();
         }
     }
 
@@ -233,6 +303,10 @@ void Session::Stop() noexcept {
         }
         reactor_thread_.join();
     }
+    if (dht_bootstrap_thread_.joinable()) {
+        dht_bootstrap_thread_.request_stop();
+        dht_bootstrap_thread_.join();
+    }
     try {
         SaveAllState();
     } catch (...) {
@@ -241,13 +315,23 @@ void Session::Stop() noexcept {
         ts->ShutdownAllPeers();
     }
     torrents_.clear();
+    if (metadata_preview_) {
+        metadata_preview_->ShutdownAllPeers();
+        metadata_preview_.reset();
+    }
     pending_inbound_.clear();
     pending_inbound_utp_.clear();
     if (listener_.has_value() && poller_.has_value()) {
         (void)poller_->Remove(listener_->NativeHandle());
     }
+    if (listener_v6_.has_value() && poller_.has_value()) {
+        (void)poller_->Remove(listener_v6_->NativeHandle());
+    }
     if (udp_socket_.has_value() && poller_.has_value()) {
         (void)poller_->Remove(udp_socket_->NativeHandle());
+    }
+    if (udp_socket_v6_.has_value() && poller_.has_value()) {
+        (void)poller_->Remove(udp_socket_v6_->NativeHandle());
     }
     if (lsd_ && poller_.has_value()) {
         (void)poller_->Remove(lsd_->NativeHandle());
@@ -257,9 +341,12 @@ void Session::Stop() noexcept {
     }
     lsd_.reset();
     dht_.reset();
+    dht_v6_.reset();
     utp_.reset();
     udp_socket_.reset();
+    udp_socket_v6_.reset();
     listener_.reset();
+    listener_v6_.reset();
     web_seeds_.reset();
     trackers_.reset();
     cmd_runner_.reset();
@@ -321,6 +408,32 @@ Result<TorrentId> Session::AddTorrentFile(const std::filesystem::path& torrent_p
     return AddTorrentBytes(buf, std::move(save_path), std::move(priorities), std::move(category));
 }
 
+Result<TorrentId> Session::AddTorrentMeta(TorrentMeta meta, std::filesystem::path save_path,
+                                          std::vector<FilePriority> priorities,
+                                          std::string category) {
+    if (save_path.empty()) {
+        const auto cur = CurrentSettings();
+        if (!category.empty()) {
+            for (const auto& cat : cur.categories) {
+                if (cat.name == category && !cat.save_path.empty()) {
+                    save_path = cat.save_path;
+                    break;
+                }
+            }
+        }
+        if (save_path.empty()) {
+            save_path = cur.download_dir;
+        }
+    }
+    const TorrentId id = next_torrent_id_.fetch_add(1U, std::memory_order_relaxed);
+    EnqueueCommand(CmdAddTorrent{.id = id,
+                                 .meta = std::move(meta),
+                                 .save_path = std::move(save_path),
+                                 .priorities = std::move(priorities),
+                                 .category = std::move(category)});
+    return id;
+}
+
 Result<TorrentId> Session::AddMagnet(std::string_view magnet_uri, std::filesystem::path save_path,
                                      std::string category) {
     auto magnet = ParseMagnetUri(magnet_uri);
@@ -348,6 +461,12 @@ Result<TorrentId> Session::AddMagnet(std::string_view magnet_uri, std::filesyste
                                 .category = std::move(category)});
     return id;
 }
+
+void Session::StartMagnetMetadataPreview(std::string magnet_uri) {
+    EnqueueCommand(CmdStartMetadataPreview{std::move(magnet_uri)});
+}
+
+void Session::CancelMagnetMetadataPreview() { EnqueueCommand(CmdCancelMetadataPreview{}); }
 
 void Session::PauseTorrent(TorrentId id) { EnqueueCommand(CmdPause{id}); }
 void Session::ResumeTorrent(TorrentId id) { EnqueueCommand(CmdResume{id}); }
@@ -420,6 +539,10 @@ void Session::SetTorrentWebSeeds(TorrentId id, std::vector<std::string> urls) {
     EnqueueCommand(CmdSetWebSeeds{id, std::move(urls)});
 }
 void Session::AddTorrentPeer(TorrentId id, Endpoint ep) { EnqueueCommand(CmdAddPeer{id, ep}); }
+
+void Session::RequestHolepunch(TorrentId id, Endpoint relay, Endpoint target) {
+    EnqueueCommand(CmdRequestHolepunch{id, relay, target});
+}
 void Session::BanPeerIp(std::string ip_str) { EnqueueCommand(CmdBanIp{std::move(ip_str)}); }
 void Session::ClearBannedPeers() { EnqueueCommand(CmdClearBannedIps{}); }
 
@@ -428,6 +551,8 @@ void Session::SetAltSpeedEnabled(bool enabled) { EnqueueCommand(CmdSetAltSpeed{e
 void Session::SetTorrentSeedingOverrides(TorrentId id, double ratio, std::int32_t time_minutes) {
     EnqueueCommand(CmdSetSeedingOverrides{id, ratio, time_minutes});
 }
+
+void Session::ForceScrape(TorrentId id) { EnqueueCommand(CmdForceScrape{id}); }
 
 std::vector<CompletionNotice> Session::PopCompletionNotices() {
     std::scoped_lock lock(notices_mutex_);
@@ -452,15 +577,21 @@ void Session::WireTorrentCallbacks(TorrentSession& ts) {
     ts.SetIpFilter(ip_filter_, &ip_filter_blocked_count_);
     ts.SetCompletionCallback(
         [this](CompletionNotice notice) { OnTorrentCompleted(std::move(notice)); });
+    ts.SetLogCallback([this](LogLevel level, LogCategory category, std::string message) {
+        log_.Append(level, category, std::move(message));
+    });
 }
 
 void Session::OnTorrentCompleted(CompletionNotice notice) {
+    log_.Append(LogLevel::Info, LogCategory::Torrent, std::format("Completed: {}", notice.name));
     CompletionHookSettings hook;
     {
         std::scoped_lock lock(settings_mutex_);
         hook = settings_.completion;
     }
     if (hook.run_external_command && !hook.command_template.empty() && cmd_runner_) {
+        log_.Append(LogLevel::Info, LogCategory::Automation,
+                    std::format("Running completion hook for {}", notice.name));
         cmd_runner_->RunAsync(hook.command_template, notice);
     }
     {
@@ -471,6 +602,8 @@ void Session::OnTorrentCompleted(CompletionNotice notice) {
 void Session::UpdateSettings(SessionSettings settings) {
     EnqueueCommand(CmdUpdateSettings{std::move(settings)});
 }
+
+void Session::ClearLog() { EnqueueCommand(CmdClearLog{}); }
 
 std::shared_ptr<const SessionSnapshot> Session::GetSnapshot() const {
     std::scoped_lock lock(snapshot_mutex_);
@@ -492,13 +625,22 @@ void Session::EnqueueCommand(Command cmd) {
     }
 }
 
-TorrentSession* Session::FindTorrentByHash(const InfoHash& hash) {
+TorrentSession* Session::FindTorrentByHash(const InfoHash& hash, bool include_preview) {
     for (auto& [_, ts] : torrents_) {
         if (ts->Hash() == hash) {
             return ts.get();
         }
         if (const auto sec = ts->SecondarySwarmHash(); sec.has_value() && *sec == hash) {
             return ts.get();
+        }
+    }
+    if (include_preview && metadata_preview_) {
+        if (metadata_preview_->Hash() == hash) {
+            return metadata_preview_.get();
+        }
+        if (const auto sec = metadata_preview_->SecondarySwarmHash();
+            sec.has_value() && *sec == hash) {
+            return metadata_preview_.get();
         }
     }
     return nullptr;
@@ -568,9 +710,9 @@ void Session::RebalanceQueue() {
     }
 }
 
-void Session::AcceptInbound() {
-    while (listener_.has_value()) {
-        auto acc = listener_->Accept();
+void Session::AcceptInbound(std::optional<NativeSocket>& listener) {
+    while (listener.has_value()) {
+        auto acc = listener->Accept();
         if (!acc || !acc->has_value()) {
             break;
         }
@@ -593,13 +735,13 @@ void Session::AcceptInbound() {
     }
 }
 
-void Session::ProcessUdpSocket() {
-    if (!udp_socket_.has_value()) {
+void Session::ProcessUdpSocket(std::optional<NativeSocket>& sock, DhtNode* dht_node) {
+    if (!sock.has_value()) {
         return;
     }
     std::array<std::byte, 4096> buf{};
     while (true) {
-        auto rec = udp_socket_->RecvFrom(buf);
+        auto rec = sock->RecvFrom(buf);
         if (!rec || !rec->has_value()) {
             break;
         }
@@ -609,8 +751,8 @@ void Session::ProcessUdpSocket() {
             continue;
         }
         const std::span<const std::byte> pkt(buf.data(), len);
-        if (!pkt.empty() && pkt[0] == std::byte{'d'} && dht_) {
-            dht_->HandleDatagram(pkt, from);
+        if (!pkt.empty() && pkt[0] == std::byte{'d'} && dht_node != nullptr) {
+            dht_node->HandleDatagram(pkt, from);
         } else if (IsLikelyUtpPacket(pkt) && utp_) {
             utp_->HandleDatagram(pkt, from);
         }
@@ -646,7 +788,7 @@ void Session::ProcessAcceptedUtp() {
             (void)peer.FlushSend();
             ++it;
         } else if (step == InboundStep::Attached) {
-            auto* target = FindTorrentByHash(peer.RemoteHandshake().info_hash);
+            auto* target = FindTorrentByHash(peer.RemoteHandshake().info_hash, true);
             if (target == nullptr) {
                 peer.Close();
                 it = pending_inbound_utp_.erase(it);
@@ -725,7 +867,7 @@ Session::InboundStep Session::StepInboundHandshake(PeerConnection& peer) {
         return InboundStep::Failed;
     }
     if (*ok) {
-        auto* target = FindTorrentByHash(hs.info_hash);
+        auto* target = FindTorrentByHash(hs.info_hash, true);
         if (target == nullptr) {
             return InboundStep::Failed;
         }
@@ -776,7 +918,7 @@ void Session::ProcessPendingInbound(NativeSocketHandle handle, PollEvents events
             return;
         }
         if (step == InboundStep::Attached) {
-            auto* target = FindTorrentByHash(peer.RemoteHandshake().info_hash);
+            auto* target = FindTorrentByHash(peer.RemoteHandshake().info_hash, true);
             auto owned = std::move(it->second);
             pending_inbound_.erase(it);
             (void)poller_->Remove(handle);
@@ -792,7 +934,8 @@ void Session::ProcessPendingInbound(NativeSocketHandle handle, PollEvents events
 void Session::PublishSnapshot() {
     auto next = std::make_shared<SessionSnapshot>();
     next->listen_port = bound_listen_port_.load();
-    next->dht_nodes = dht_ ? dht_->RoutingTableSize() : 0U;
+    next->dht_nodes =
+        (dht_ ? dht_->RoutingTableSize() : 0U) + (dht_v6_ ? dht_v6_->RoutingTableSize() : 0U);
     next->proxy_active = settings_.proxy.enabled && !settings_.proxy.host.empty();
     next->ip_filter_rules = ip_filter_ ? ip_filter_->RuleCount() : 0U;
     next->ip_filter_blocked_count = ip_filter_blocked_count_.load(std::memory_order_relaxed);
@@ -800,6 +943,26 @@ void Session::PublishSnapshot() {
     next->alt_speed_active = scheduler_.IsAltSpeedActive();
     next->effective_download_limit_bps = global_dl_limiter_.LimitBytesPerSec();
     next->effective_upload_limit_bps = global_ul_limiter_.LimitBytesPerSec();
+    if (disk_) {
+        next->disk_stats = disk_->GetStats();
+    }
+    const std::uint64_t log_gen = log_.Generation();
+    if (log_gen != cached_log_generation_) {
+        cached_log_entries_ = std::make_shared<const std::vector<LogEntry>>(log_.Entries());
+        cached_log_generation_ = log_gen;
+    }
+    next->log_generation = cached_log_generation_;
+    next->log_entries = cached_log_entries_;
+    if (metadata_preview_ && metadata_preview_->PreviewMeta().has_value()) {
+        const std::string h = ToHex(metadata_preview_->Hash());
+        if (cached_preview_hash_ != h || !cached_preview_meta_) {
+            cached_preview_hash_ = h;
+            cached_preview_meta_ =
+                std::make_shared<const TorrentMeta>(*metadata_preview_->PreviewMeta());
+        }
+        next->preview_info_hash_hex = cached_preview_hash_;
+        next->preview_meta = cached_preview_meta_;
+    }
     for (const auto& [_, ts] : torrents_) {
         auto snap = ts->BuildSnapshot();
         next->total_download_bps += snap.download_bps;
@@ -818,6 +981,86 @@ void Session::PublishSnapshot() {
     }
 }
 
+void Session::StartDhtBootstrapAsync() {
+    if (dht_bootstrap_thread_.joinable()) {
+        dht_bootstrap_thread_.request_stop();
+        dht_bootstrap_thread_.join();
+    }
+    dht_bootstrap_thread_ = std::jthread([this](std::stop_token st) {
+        static constexpr std::array<std::pair<std::string_view, std::uint16_t>, 4> kSeeds{{
+            {"router.bittorrent.com", 6881},
+            {"dht.transmissionbt.com", 6881},
+            {"router.utorrent.com", 6881},
+            {"dht.aelitis.com", 6881},
+        }};
+        std::vector<Endpoint> resolved;
+        for (const auto& [host, port] : kSeeds) {
+            if (st.stop_requested()) {
+                return;
+            }
+            if (auto res = ResolveHost(host, port); res.has_value()) {
+                for (const auto& ep : *res) {
+                    if (ep.ip.IsV4() || ep.ip.IsV6()) {
+                        resolved.push_back(ep);
+                    }
+                }
+            }
+        }
+        if (resolved.empty() || st.stop_requested()) {
+            return;
+        }
+        {
+            std::scoped_lock lk(dht_seeds_mutex_);
+            pending_dht_seeds_.insert(pending_dht_seeds_.end(), resolved.begin(), resolved.end());
+        }
+        if (poller_.has_value()) {
+            poller_->WakeUp();
+        }
+    });
+}
+
+void Session::StartDhtLookups(const InfoHash& hash, std::optional<InfoHash> sec_hash) {
+    const std::uint16_t lport = bound_listen_port_.load();
+    if (dht_) {
+        dht_->StartGetPeersLookup(hash, lport, true);
+        if (sec_hash.has_value()) {
+            dht_->StartGetPeersLookup(*sec_hash, lport, true);
+        }
+    }
+    if (dht_v6_) {
+        dht_v6_->StartGetPeersLookup(hash, lport, true);
+        if (sec_hash.has_value()) {
+            dht_v6_->StartGetPeersLookup(*sec_hash, lport, true);
+        }
+    }
+}
+
+void Session::DrainDhtBootstrapSeeds() {
+    std::vector<Endpoint> seeds;
+    {
+        std::scoped_lock lk(dht_seeds_mutex_);
+        if (pending_dht_seeds_.empty()) {
+            return;
+        }
+        seeds.swap(pending_dht_seeds_);
+    }
+    std::vector<Endpoint> v4;
+    std::vector<Endpoint> v6;
+    for (const auto& ep : seeds) {
+        if (ep.ip.IsV4()) {
+            v4.push_back(ep);
+        } else {
+            v6.push_back(ep);
+        }
+    }
+    if (dht_ && !v4.empty()) {
+        dht_->BootstrapFrom(v4);
+    }
+    if (dht_v6_ && !v6.empty()) {
+        dht_v6_->BootstrapFrom(v6);
+    }
+}
+
 void Session::ReactorLoop(std::stop_token stop_token) {
     auto last_snapshot = std::chrono::steady_clock::now();
     auto last_lsd = last_snapshot - std::chrono::seconds(55);
@@ -828,6 +1071,7 @@ void Session::ReactorLoop(std::stop_token stop_token) {
 
     while (!stop_token.stop_requested()) {
         ProcessCommands();
+        DrainDhtBootstrapSeeds();
 
         const auto disk_comps = disk_->PopCompletions();
         for (const auto& comp : disk_comps) {
@@ -843,8 +1087,29 @@ void Session::ReactorLoop(std::stop_token stop_token) {
 
         const auto tracker_res = trackers_->PopResults();
         for (const auto& res : tracker_res) {
+            if (res.torrent_id == 0U && metadata_preview_) {
+                metadata_preview_->OnTrackerResult(res);
+                continue;
+            }
             if (auto it = torrents_.find(res.torrent_id); it != torrents_.end()) {
+                if (!res.response) {
+                    log_.Append(LogLevel::Warning, LogCategory::Tracker,
+                                std::format("{} announce failed ({}): {}", it->second->Name(),
+                                            res.tracker_url, res.response.error().message));
+                }
                 it->second->OnTrackerResult(res);
+            }
+        }
+
+        const auto scrape_res = trackers_->PopScrapeResults();
+        for (const auto& res : scrape_res) {
+            if (auto it = torrents_.find(res.torrent_id); it != torrents_.end()) {
+                it->second->OnTrackerScrape(res);
+                if (!res.stats && res.stats.error().code != ErrorCode::InvalidArgument) {
+                    log_.Append(LogLevel::Warning, LogCategory::Tracker,
+                                std::format("{} scrape failed ({}): {}", it->second->Name(),
+                                            res.tracker_url, res.stats.error().message));
+                }
             }
         }
 
@@ -864,16 +1129,25 @@ void Session::ReactorLoop(std::stop_token stop_token) {
             const std::uint16_t lport = bound_listen_port_.load();
             for (const auto& ev : *ready) {
                 if (listener_.has_value() && ev.handle == listener_->NativeHandle()) {
-                    AcceptInbound();
+                    AcceptInbound(listener_);
+                    continue;
+                }
+                if (listener_v6_.has_value() && ev.handle == listener_v6_->NativeHandle()) {
+                    AcceptInbound(listener_v6_);
                     continue;
                 }
                 if (udp_socket_.has_value() && ev.handle == udp_socket_->NativeHandle()) {
-                    ProcessUdpSocket();
+                    ProcessUdpSocket(udp_socket_, dht_.get());
+                    continue;
+                }
+                if (udp_socket_v6_.has_value() && ev.handle == udp_socket_v6_->NativeHandle()) {
+                    ProcessUdpSocket(udp_socket_v6_, dht_v6_.get());
                     continue;
                 }
                 if (lsd_ && ev.handle == lsd_->NativeHandle()) {
                     for (const auto& [hash, ep] : lsd_->OnReadable()) {
-                        if (auto* ts = FindTorrentByHash(hash); ts != nullptr && !ts->IsPrivate()) {
+                        if (auto* ts = FindTorrentByHash(hash, true);
+                            ts != nullptr && !ts->IsPrivate()) {
                             ts->AddCandidatePeers({&ep, 1});
                         }
                     }
@@ -881,6 +1155,10 @@ void Session::ReactorLoop(std::stop_token stop_token) {
                 }
                 if (pending_inbound_.contains(ev.handle)) {
                     ProcessPendingInbound(ev.handle, ev.events);
+                    continue;
+                }
+                if (metadata_preview_ && metadata_preview_->OwnsSocket(ev.handle)) {
+                    metadata_preview_->OnSocketReady(ev.handle, ev.events, lport);
                     continue;
                 }
                 for (auto& [_, ts] : torrents_) {
@@ -899,17 +1177,16 @@ void Session::ReactorLoop(std::stop_token stop_token) {
         }
         if (dht_) {
             dht_->OnTick(now);
-            if (now - last_dht_lookup >= std::chrono::seconds(15)) {
-                last_dht_lookup = now;
-                const std::uint16_t lport_dht = bound_listen_port_.load();
-                for (const auto& [_, ts] : torrents_) {
-                    if (!ts->IsPrivate() && (ts->State() == TorrentState::FetchingMetadata ||
-                                             ts->State() == TorrentState::Downloading)) {
-                        dht_->StartGetPeersLookup(ts->Hash(), lport_dht, true);
-                        if (const auto sec = ts->SecondarySwarmHash(); sec.has_value()) {
-                            dht_->StartGetPeersLookup(*sec, lport_dht, true);
-                        }
-                    }
+        }
+        if (dht_v6_) {
+            dht_v6_->OnTick(now);
+        }
+        if ((dht_ || dht_v6_) && now - last_dht_lookup >= std::chrono::seconds(15)) {
+            last_dht_lookup = now;
+            for (const auto& [_, ts] : torrents_) {
+                if (!ts->IsPrivate() && (ts->State() == TorrentState::FetchingMetadata ||
+                                         ts->State() == TorrentState::Downloading)) {
+                    StartDhtLookups(ts->Hash(), ts->SecondarySwarmHash());
                 }
             }
         }
@@ -929,8 +1206,22 @@ void Session::ReactorLoop(std::stop_token stop_token) {
         global_dl_limiter_.Refill(now);
         global_ul_limiter_.Refill(now);
         const std::uint16_t lport = bound_listen_port_.load();
+        constexpr std::size_t kMaxGlobalHalfOpen = 24U;
+        std::size_t active_half_open = pending_inbound_.size();
+        for (const auto& [_, ts] : torrents_) {
+            active_half_open += ts->HalfOpenCount();
+        }
+        std::size_t half_open_budget =
+            (active_half_open < kMaxGlobalHalfOpen) ? (kMaxGlobalHalfOpen - active_half_open) : 0U;
         for (auto& [_, ts] : torrents_) {
-            ts->OnTick(now, lport, global_dl_limiter_, global_ul_limiter_);
+            ts->OnTick(now, lport, global_dl_limiter_, global_ul_limiter_, &half_open_budget);
+        }
+        if (metadata_preview_ && !metadata_preview_->PreviewMeta().has_value()) {
+            metadata_preview_->OnTick(now, lport, global_dl_limiter_, global_ul_limiter_,
+                                      &half_open_budget);
+            if (metadata_preview_->PreviewMeta().has_value()) {
+                PublishSnapshot();
+            }
         }
         if (settings_.queue.enabled) {
             RebalanceQueue();
@@ -938,8 +1229,14 @@ void Session::ReactorLoop(std::stop_token stop_token) {
 
         if (now - last_sched_eval >= std::chrono::seconds(1)) {
             last_sched_eval = now;
+            for (auto& [_, ts] : torrents_) {
+                ts->MaybeAutoScrape(now);
+            }
             if (scheduler_.Evaluate(std::chrono::system_clock::now())) {
                 ApplyEffectiveRateLimits();
+                log_.Append(LogLevel::Info, LogCategory::Automation,
+                            scheduler_.IsAltSpeedActive() ? "Alt-Speed enabled by schedule"
+                                                          : "Alt-Speed disabled by schedule");
             }
         }
         if (now - last_watch_scan >= std::chrono::seconds(2)) {
@@ -966,6 +1263,10 @@ void Session::ReactorLoop(std::stop_token stop_token) {
             }
             last_checkpoint = now;
         }
+    }
+    if (dht_bootstrap_thread_.joinable()) {
+        dht_bootstrap_thread_.request_stop();
+        dht_bootstrap_thread_.join();
     }
     try {
         SaveAllState();

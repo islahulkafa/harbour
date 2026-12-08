@@ -96,6 +96,9 @@ bool HarbourApp::Initialize(const std::vector<std::string>& initial_args) {
             RebuildLayout();
             window_.RequestRedraw();
         }
+        if (backend_.IsReady()) {
+            SaveUiStateNow();
+        }
     };
     callbacks.on_dpi_changed = [this](float) {
         RebuildLayout();
@@ -126,7 +129,10 @@ bool HarbourApp::Initialize(const std::vector<std::string>& initial_args) {
     callbacks.on_ipc_args = [this](std::vector<std::string> args) { HandleIncomingArgs(args); };
     callbacks.on_tray_activate = [this]() { window_.RequestRedraw(); };
     callbacks.on_tray_command = [this](std::uint32_t cmd) { OnTrayCommand(cmd); };
-    callbacks.on_close_requested = [this]() { return close_to_tray_ && !allow_background_quit_; };
+    callbacks.on_close_requested = [this]() {
+        SaveUiStateNow();
+        return close_to_tray_ && !allow_background_quit_;
+    };
 
     if (!window_.Create(L"Harbour", restored_ui.window_w, restored_ui.window_h,
                         std::move(callbacks))) {
@@ -302,6 +308,12 @@ void HarbourApp::OnWakeFromSession() {
         return;
     }
     snapshot_ = session_->GetSnapshot();
+    if (add_dialog_.IsOpen() && !add_dialog_.HasResolvedMetadata() && snapshot_ &&
+        snapshot_->preview_meta &&
+        snapshot_->preview_info_hash_hex == add_dialog_.MagnetInfoHashHex()) {
+        add_dialog_.ApplyMetadataPreview(*snapshot_->preview_meta);
+        add_host_.window.RequestRedraw();
+    }
     const auto notices = session_->PopCompletionNotices();
     if (!notices.empty()) {
         const bool show_balloon = session_->CurrentSettings().completion.notify_on_complete;
@@ -688,11 +700,21 @@ HarbourApp::FilteredAndSortedRows(const SessionSnapshot& snap) const {
             cmp = (a->connected_seeds < b->connected_seeds)
                       ? -1
                       : (a->connected_seeds > b->connected_seeds ? 1 : 0);
+            if (cmp == 0) {
+                cmp = (a->total_seeders < b->total_seeders)
+                          ? -1
+                          : (a->total_seeders > b->total_seeders ? 1 : 0);
+            }
             break;
         case 6:
             cmp = (a->connected_peers < b->connected_peers)
                       ? -1
                       : (a->connected_peers > b->connected_peers ? 1 : 0);
+            if (cmp == 0) {
+                cmp = (a->total_leechers < b->total_leechers)
+                          ? -1
+                          : (a->total_leechers > b->total_leechers ? 1 : 0);
+            }
             break;
         case 7:
             cmp = (a->download_bps < b->download_bps) ? -1
@@ -733,6 +755,31 @@ const TorrentSnapshot* HarbourApp::PrimarySelectedTorrent(const SessionSnapshot&
         }
     }
     return nullptr;
+}
+
+std::vector<const LogEntry*> HarbourApp::FilteredLogEntries() const {
+    std::vector<const LogEntry*> out;
+    if (!snapshot_ || !snapshot_->log_entries) {
+        return out;
+    }
+    const std::string_view q = log_filter_input_.text;
+    out.reserve(snapshot_->log_entries->size());
+    for (const auto& e : *snapshot_->log_entries) {
+        if (e.level == LogLevel::Info && !log_show_info_) {
+            continue;
+        }
+        if (e.level == LogLevel::Warning && !log_show_warn_) {
+            continue;
+        }
+        if (e.level == LogLevel::Error && !log_show_error_) {
+            continue;
+        }
+        if (!q.empty() && !ContainsCaseInsensitive(e.message, q)) {
+            continue;
+        }
+        out.push_back(&e);
+    }
+    return out;
 }
 
 } // namespace harbour

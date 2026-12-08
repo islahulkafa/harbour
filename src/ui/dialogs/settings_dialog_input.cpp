@@ -19,7 +19,6 @@ namespace {
 
 constexpr std::array<std::string_view, 6> kSettingsTabs{"General",    "Connection", "Speed",
                                                         "Automation", "Queue",      "Privacy"};
-constexpr float kRailRowH = 76.0F;
 constexpr float kRailPadTop = 0.0F;
 
 [[nodiscard]] std::optional<std::size_t> HitTestSettingsRail(SkRect rail, float x,
@@ -31,7 +30,7 @@ constexpr float kRailPadTop = 0.0F;
     if (rel_y < 0.0F) {
         return std::nullopt;
     }
-    const auto idx = static_cast<std::size_t>(rel_y / kRailRowH);
+    const auto idx = static_cast<std::size_t>(rel_y / SettingsDialog::kRailRowH);
     if (idx >= kSettingsTabs.size()) {
         return std::nullopt;
     }
@@ -351,7 +350,7 @@ bool SettingsDialog::OnMouseDown(
     }
     if (watch_list_rect_.contains(x, y)) {
         const auto idx =
-            static_cast<std::size_t>(std::max(0.0F, y - watch_list_rect_.top() - 2.0F) / 26.0F);
+            static_cast<std::size_t>(std::max(0.0F, y - watch_list_rect_.top()) / 22.0F);
         if (idx < draft_.watch_folders.size()) {
             selected_watch_ = idx;
         }
@@ -553,33 +552,43 @@ bool SettingsDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
     if (vk == VK_TAB) {
         std::vector<TextInputState*> fields;
         if (active_tab_ == Tab::General) {
-            fields = {&save_dir_input_, &inc_dir_input_};
+            fields.push_back(&save_dir_input_);
+            if (draft_.storage_staging.use_incomplete_dir) {
+                fields.push_back(&inc_dir_input_);
+            }
         } else if (active_tab_ == Tab::Connection) {
             fields = {&port_input_, &dl_limit_input_, &ul_limit_input_};
         } else if (active_tab_ == Tab::Speed) {
-            fields = {&alt_dl_input_, &alt_ul_input_, &sched_start_input_, &sched_end_input_};
-        } else if (active_tab_ == Tab::Automation) {
-            fields = {&watch_dir_input_, &watch_cat_input_, &ext_cmd_input_};
-        } else if (active_tab_ == Tab::Queue) {
-            fields = {&queue_dl_input_, &queue_ul_input_, &queue_total_input_, &seed_ratio_input_,
-                      &seed_time_input_};
-        } else {
-            fields = {&proxy_host_input_, &proxy_port_input_, &proxy_user_input_,
-                      &proxy_pass_input_, &ip_filter_path_input_};
-        }
-        std::size_t cur = 0;
-        bool found = false;
-        for (std::size_t i = 0; i < fields.size(); ++i) {
-            if (fields[i]->focused) {
-                cur = i;
-                found = true;
+            fields = {&alt_dl_input_, &alt_ul_input_};
+            if (draft_.alt_speed.schedule_enabled) {
+                fields.push_back(&sched_start_input_);
+                fields.push_back(&sched_end_input_);
             }
-            fields[i]->Blur();
+        } else if (active_tab_ == Tab::Automation) {
+            fields = {&watch_dir_input_, &watch_cat_input_};
+            if (draft_.completion.run_external_command) {
+                fields.push_back(&ext_cmd_input_);
+            }
+        } else if (active_tab_ == Tab::Queue) {
+            if (draft_.queue.enabled) {
+                fields.push_back(&queue_dl_input_);
+                fields.push_back(&queue_ul_input_);
+                fields.push_back(&queue_total_input_);
+            }
+            fields.push_back(&seed_ratio_input_);
+            fields.push_back(&seed_time_input_);
+        } else {
+            if (draft_.proxy.enabled) {
+                fields.push_back(&proxy_host_input_);
+                fields.push_back(&proxy_port_input_);
+                fields.push_back(&proxy_user_input_);
+                fields.push_back(&proxy_pass_input_);
+            }
+            if (draft_.ip_filter.enabled) {
+                fields.push_back(&ip_filter_path_input_);
+            }
         }
-        const std::size_t next = !found ? 0
-                                        : (shift ? (cur + fields.size() - 1U) % fields.size()
-                                                 : (cur + 1U) % fields.size());
-        fields[next]->Focus(true);
+        CycleTextInputFocus(fields, !shift);
         return true;
     }
     TextInputState* active = FocusedInput();

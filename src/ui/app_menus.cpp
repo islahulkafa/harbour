@@ -42,6 +42,8 @@ void HarbourApp::OpenMenuDropdown(std::size_t menu_idx) {
         context_menu_items_ = {
             ContextMenuItem::Check("Show Left Sidebar", 510, sidebar_visible_),
             ContextMenuItem::Check("Show Bottom Inspector", 511, inspector_open_),
+            ContextMenuItem::Check("Execution Log", 512,
+                                   inspector_open_ && inspector_tab_ == InspectorTab::Log),
             ContextMenuItem::Separator(),
             ContextMenuItem::Action("Settings...", 520, IconId::Settings)};
     } else if (menu_idx == 3) {
@@ -117,6 +119,7 @@ void HarbourApp::OpenRowContextMenu(float x, float y) {
         ContextMenuItem::Separator(),
         ContextMenuItem::Action("Force Recheck", 3, IconId::Refresh),
         ContextMenuItem::Action("Force Reannounce", 4, IconId::Activity),
+        ContextMenuItem::Action("Scrape Trackers", 17, IconId::Globe),
         ContextMenuItem::Check("Sequential order", 5, is_seq),
         ContextMenuItem::Check("First and last pieces first", 13, is_first_last),
         ContextMenuItem::Check("Super seeding mode", 14, is_super),
@@ -125,7 +128,11 @@ void HarbourApp::OpenRowContextMenu(float x, float y) {
         ContextMenuItem::Action("Export .torrent...", 16, IconId::PackagePlus),
         ContextMenuItem::Action("Move Storage...", 6, IconId::Folder),
         ContextMenuItem::Action("Open Save Folder", 7, IconId::Folder),
-        ContextMenuItem::Action("Torrent Options...", 12, IconId::Settings),
+        ContextMenuItem::Action(
+            selected_ids_.size() > 1U
+                ? ("Batch Options (" + std::to_string(selected_ids_.size()) + ")...")
+                : "Torrent Options...",
+            12, IconId::Settings),
         ContextMenuItem::Separator(),
         ContextMenuItem::Check("Category: None", 200, sel != nullptr && sel->category.empty()),
     };
@@ -182,10 +189,18 @@ void HarbourApp::ExecuteContextAction(int action) {
             session_->ForceReannounce(id);
         }
         return;
+    case ContextAction::ForceScrape:
+        for (TorrentId id : selected_ids_) {
+            session_->ForceScrape(id);
+        }
+        return;
     case ContextAction::ToggleSequential:
         if (snapshot_) {
             if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
-                session_->SetSequential(sel->id, !sel->sequential);
+                const bool next = !sel->sequential;
+                for (TorrentId id : selected_ids_) {
+                    session_->SetSequential(id, next);
+                }
             }
         }
         return;
@@ -206,15 +221,29 @@ void HarbourApp::ExecuteContextAction(int action) {
         return;
     case ContextAction::CopyMagnetLink:
         if (snapshot_) {
-            if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
-                Win32Window::SetClipboardText(window_.Hwnd(), sel->magnet_uri);
+            std::vector<std::string_view> items;
+            for (const auto& t : snapshot_->torrents) {
+                if (selected_ids_.contains(t.id) && !t.magnet_uri.empty()) {
+                    items.push_back(t.magnet_uri);
+                }
+            }
+            const std::string joined = JoinSelectedStrings(items);
+            if (!joined.empty()) {
+                Win32Window::SetClipboardText(window_.Hwnd(), joined);
             }
         }
         return;
     case ContextAction::CopyInfoHash:
         if (snapshot_) {
-            if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
-                Win32Window::SetClipboardText(window_.Hwnd(), sel->info_hash_hex);
+            std::vector<std::string_view> items;
+            for (const auto& t : snapshot_->torrents) {
+                if (selected_ids_.contains(t.id) && !t.info_hash_hex.empty()) {
+                    items.push_back(t.info_hash_hex);
+                }
+            }
+            const std::string joined = JoinSelectedStrings(items);
+            if (!joined.empty()) {
+                Win32Window::SetClipboardText(window_.Hwnd(), joined);
             }
         }
         return;
@@ -324,6 +353,18 @@ void HarbourApp::ExecuteContextAction(int action) {
     case ContextAction::ViewInspector:
         inspector_open_ = !inspector_open_;
         RebuildLayout();
+        return;
+    case ContextAction::ViewExecutionLog:
+        inspector_open_ = true;
+        inspector_tab_ = InspectorTab::Log;
+        inspector_scroll_.offset_y = 0.0F;
+        RebuildLayout();
+        return;
+    case ContextAction::ExpandAllContent:
+        content_tree_.ExpandAll();
+        return;
+    case ContextAction::CollapseAllContent:
+        content_tree_.CollapseAll();
         return;
     case ContextAction::OpenSettings:
         OpenSettingsWindow();

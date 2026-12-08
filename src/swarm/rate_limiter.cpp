@@ -5,8 +5,7 @@
 namespace harbour {
 
 RateLimiter::RateLimiter(std::uint64_t bytes_per_sec) noexcept
-    : limit_bps_(bytes_per_sec),
-      tokens_(static_cast<double>(bytes_per_sec)) {}
+    : limit_bps_(bytes_per_sec), tokens_(static_cast<double>(bytes_per_sec)) {}
 
 void RateLimiter::SetLimitBytesPerSec(std::uint64_t bytes_per_sec) noexcept {
     limit_bps_ = bytes_per_sec;
@@ -25,10 +24,8 @@ void RateLimiter::Refill(std::chrono::steady_clock::time_point now) noexcept {
     }
     const auto elapsed = std::chrono::duration<double>(now - last_refill_).count();
     if (elapsed > 0.0) {
-        tokens_ = std::min(
-            static_cast<double>(limit_bps_) * 2.0,
-            tokens_ + elapsed * static_cast<double>(limit_bps_)
-        );
+        tokens_ = std::min(static_cast<double>(limit_bps_) * 2.0,
+                           tokens_ + elapsed * static_cast<double>(limit_bps_));
         last_refill_ = now;
     }
 }

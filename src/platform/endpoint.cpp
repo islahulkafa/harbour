@@ -85,7 +85,8 @@ Result<std::vector<Endpoint>> ResolveHost(std::string_view host, std::uint16_t p
     addrinfo* raw_res = nullptr;
     const int rc = getaddrinfo(host_str.c_str(), port_str.c_str(), &hints, &raw_res);
     if (rc != 0 || raw_res == nullptr) {
-        return MakeError(ErrorCode::NetworkError, std::format("DNS resolution failed for {}", host));
+        return MakeError(ErrorCode::NetworkError,
+                         std::format("DNS resolution failed for {}", host));
     }
 
     std::vector<Endpoint> endpoints;

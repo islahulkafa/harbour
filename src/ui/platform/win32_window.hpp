@@ -106,6 +106,10 @@ public:
     [[nodiscard]] static std::optional<std::filesystem::path> OpenTorrentFileDialog(HWND owner);
     [[nodiscard]] static std::optional<std::filesystem::path>
     SaveTorrentFileDialog(HWND owner, const std::wstring& default_name);
+    [[nodiscard]] static std::optional<std::filesystem::path>
+    SaveFileDialog(HWND owner, const wchar_t* title, const wchar_t* filter_name,
+                   const wchar_t* filter_spec, const wchar_t* default_ext,
+                   const std::wstring& default_name);
     [[nodiscard]] static std::optional<std::filesystem::path> BrowseFolderDialog(HWND owner);
     [[nodiscard]] static std::optional<std::filesystem::path>
     BrowseFileDialog(HWND owner, const wchar_t* title, const wchar_t* filter_name,
@@ -132,6 +136,8 @@ private:
     bool anim_timer_active_{false};
     bool tray_added_{false};
     bool com_initialized_{false};
+    mutable WindowPlacementState last_placement_{};
+    mutable bool has_last_placement_{false};
     std::atomic<bool> wake_pending_{false};
 };
 

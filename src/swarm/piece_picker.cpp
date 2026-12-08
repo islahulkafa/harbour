@@ -6,19 +6,12 @@
 
 namespace harbour {
 
-PiecePicker::PiecePicker(
-    TorrentMeta meta,
-    std::vector<bool> initial_have,
-    std::vector<FilePriority> priorities,
-    bool sequential,
-    bool first_last_piece_priority
-)
-    : mapper_(std::move(meta)),
-      have_(std::move(initial_have)),
-      availability_(mapper_.Meta().PieceCount(), 0U),
-      pieces_(mapper_.Meta().PieceCount()),
-      sequential_(sequential),
-      first_last_piece_priority_(first_last_piece_priority) {
+PiecePicker::PiecePicker(TorrentMeta meta, std::vector<bool> initial_have,
+                         std::vector<FilePriority> priorities, bool sequential,
+                         bool first_last_piece_priority)
+    : mapper_(std::move(meta)), have_(std::move(initial_have)),
+      availability_(mapper_.Meta().PieceCount(), 0U), pieces_(mapper_.Meta().PieceCount()),
+      sequential_(sequential), first_last_piece_priority_(first_last_piece_priority) {
     const std::uint32_t count = mapper_.Meta().PieceCount();
     have_.resize(count, false);
 
@@ -26,11 +19,10 @@ PiecePicker::PiecePicker(
         const std::uint32_t p_size = mapper_.Meta().PieceSize(p);
         for (std::uint32_t off = 0; off < p_size; off += kBlockSize) {
             const std::uint32_t len = std::min(kBlockSize, p_size - off);
-            pieces_[p].blocks.push_back(BlockSlot{
-                .id = BlockId{p, off, len},
-                .state = have_[p] ? BlockState::Received : BlockState::Free,
-                .requested_by = {}
-            });
+            pieces_[p].blocks.push_back(
+                BlockSlot{.id = BlockId{p, off, len},
+                          .state = have_[p] ? BlockState::Received : BlockState::Free,
+                          .requested_by = {}});
         }
         if (have_[p]) {
             pieces_[p].received_count = pieces_[p].blocks.size();
@@ -69,7 +61,8 @@ void PiecePicker::RecomputeEdgePriorities() noexcept {
             continue;
         }
         const auto first_p = static_cast<std::uint32_t>(f.offset / meta.piece_length);
-        const auto last_p = static_cast<std::uint32_t>((f.offset + f.length - 1U) / meta.piece_length);
+        const auto last_p =
+            static_cast<std::uint32_t>((f.offset + f.length - 1U) / meta.piece_length);
         if (first_p < pieces_.size()) {
             pieces_[first_p].edge_priority = true;
         }
@@ -120,9 +113,7 @@ void PiecePicker::OnPeerRemoved(const std::vector<bool>& peer_pieces) {
     }
 }
 
-bool PiecePicker::IsComplete() const noexcept {
-    return have_wanted_count_ >= wanted_count_;
-}
+bool PiecePicker::IsComplete() const noexcept { return have_wanted_count_ >= wanted_count_; }
 
 bool PiecePicker::IsEndgame() const noexcept {
     if (IsComplete()) {
@@ -141,11 +132,9 @@ bool PiecePicker::IsEndgame() const noexcept {
     return true;
 }
 
-std::vector<BlockId> PiecePicker::PickNextBlocks(
-    std::uint64_t peer_id,
-    const std::vector<bool>& peer_pieces,
-    std::size_t max_blocks
-) {
+std::vector<BlockId> PiecePicker::PickNextBlocks(std::uint64_t peer_id,
+                                                 const std::vector<bool>& peer_pieces,
+                                                 std::size_t max_blocks) {
     std::vector<BlockId> picked;
     if (max_blocks == 0U || IsComplete()) {
         return picked;
@@ -172,13 +161,13 @@ std::vector<BlockId> PiecePicker::PickNextBlocks(
         std::ranges::shuffle(candidates, rng);
         std::ranges::stable_sort(candidates, [&](std::uint32_t a, std::uint32_t b) {
             const bool a_started = pieces_[a].received_count > 0 ||
-                std::ranges::any_of(pieces_[a].blocks, [](const BlockSlot& s) {
-                    return s.state != BlockState::Free;
-                });
+                                   std::ranges::any_of(pieces_[a].blocks, [](const BlockSlot& s) {
+                                       return s.state != BlockState::Free;
+                                   });
             const bool b_started = pieces_[b].received_count > 0 ||
-                std::ranges::any_of(pieces_[b].blocks, [](const BlockSlot& s) {
-                    return s.state != BlockState::Free;
-                });
+                                   std::ranges::any_of(pieces_[b].blocks, [](const BlockSlot& s) {
+                                       return s.state != BlockState::Free;
+                                   });
             if (a_started != b_started) {
                 return a_started;
             }
@@ -235,9 +224,8 @@ std::optional<std::uint32_t> PiecePicker::PickWholePieceForWebSeed(std::uint64_t
             if (want_edge && !st.edge_priority) {
                 continue;
             }
-            const bool all_free = std::ranges::all_of(st.blocks, [](const BlockSlot& s) {
-                return s.state == BlockState::Free;
-            });
+            const bool all_free = std::ranges::all_of(
+                st.blocks, [](const BlockSlot& s) { return s.state == BlockState::Free; });
             if (!all_free) {
                 continue;
             }
@@ -345,11 +333,24 @@ void PiecePicker::CancelPieceRequests(std::uint32_t piece, std::uint64_t peer_id
     }
 }
 
-std::vector<std::pair<std::uint64_t, BlockId>> PiecePicker::TakeEndgameCancellations(
-    std::uint32_t piece,
-    std::uint32_t offset,
-    std::uint64_t winning_peer_id
-) {
+void PiecePicker::CancelBlockRequest(const BlockId& block, std::uint64_t peer_id) {
+    if (block.piece >= pieces_.size()) {
+        return;
+    }
+    for (auto& slot : pieces_[block.piece].blocks) {
+        if (slot.id.offset == block.offset && slot.state == BlockState::Requested) {
+            std::erase(slot.requested_by, peer_id);
+            if (slot.requested_by.empty()) {
+                slot.state = BlockState::Free;
+            }
+            break;
+        }
+    }
+}
+
+std::vector<std::pair<std::uint64_t, BlockId>>
+PiecePicker::TakeEndgameCancellations(std::uint32_t piece, std::uint32_t offset,
+                                      std::uint64_t winning_peer_id) {
     std::vector<std::pair<std::uint64_t, BlockId>> cancels;
     if (piece >= pieces_.size()) {
         return cancels;

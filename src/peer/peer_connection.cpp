@@ -6,14 +6,9 @@
 
 namespace harbour {
 
-PeerConnection::PeerConnection(
-    std::uint64_t id,
-    std::unique_ptr<PeerWireTransport> transport,
-    bool incoming
-)
-    : id_(id),
-      transport_(std::move(transport)),
-      incoming_(incoming),
+PeerConnection::PeerConnection(std::uint64_t id, std::unique_ptr<PeerWireTransport> transport,
+                               bool incoming)
+    : id_(id), transport_(std::move(transport)), incoming_(incoming),
       state_(transport_->IsConnected() ? PeerState::Handshaking : PeerState::Connecting) {}
 
 PollEvents PeerConnection::DesiredPollEvents() const noexcept {
@@ -57,10 +52,8 @@ Result<bool> PeerConnection::FlushSend(std::size_t max_bytes) {
             return std::unexpected(sent.error());
         }
         if (sent->bytes > 0) {
-            tx_buf_.erase(
-                tx_buf_.begin(),
-                tx_buf_.begin() + static_cast<std::ptrdiff_t>(sent->bytes)
-            );
+            tx_buf_.erase(tx_buf_.begin(),
+                          tx_buf_.begin() + static_cast<std::ptrdiff_t>(sent->bytes));
             max_bytes -= sent->bytes;
             last_tx_time = std::chrono::steady_clock::now();
         }
@@ -81,11 +74,8 @@ Result<std::size_t> PeerConnection::PumpRecv(std::size_t max_bytes) {
             return std::unexpected(rec.error());
         }
         if (rec->bytes > 0) {
-            rx_buf_.insert(
-                rx_buf_.end(),
-                scratch.begin(),
-                scratch.begin() + static_cast<std::ptrdiff_t>(rec->bytes)
-            );
+            rx_buf_.insert(rx_buf_.end(), scratch.begin(),
+                           scratch.begin() + static_cast<std::ptrdiff_t>(rec->bytes));
             total += rec->bytes;
             last_rx_time = std::chrono::steady_clock::now();
         }
@@ -104,9 +94,7 @@ void PeerConnection::ConsumeRx(std::size_t count) {
     rx_buf_.erase(rx_buf_.begin(), rx_buf_.begin() + static_cast<std::ptrdiff_t>(n));
 }
 
-void PeerConnection::SetPeerHandshake(const PeerHandshake& hs) {
-    remote_hs_ = hs;
-}
+void PeerConnection::SetPeerHandshake(const PeerHandshake& hs) { remote_hs_ = hs; }
 
 std::string PeerConnection::ClientName() const {
     const auto& pid = remote_hs_.peer_id;
@@ -159,6 +147,14 @@ void PeerConnection::TickRates(double elapsed_sec) noexcept {
     ema_up_bps_ = ema_up_bps_ * 0.7 + inst_up * 0.3;
     bytes_down_window_ = 0;
     bytes_up_window_ = 0;
+}
+
+std::size_t PeerConnection::DesiredPipelineDepth() const noexcept {
+    if (snubbed) {
+        return 4U;
+    }
+    const auto scaled = static_cast<std::size_t>((ema_down_bps_ * 1.5) / 16384.0);
+    return std::clamp<std::size_t>(scaled, 16U, 256U);
 }
 
 void PeerConnection::Close() noexcept {

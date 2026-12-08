@@ -27,11 +27,9 @@ std::vector<std::byte> MakePattern(std::size_t len, std::uint8_t seed) {
     return out;
 }
 
-harbour::TorrentMeta BuildMultiFileMeta(
-    const std::vector<std::byte>& payload0,
-    const std::vector<std::byte>& payload1,
-    std::uint32_t piece_length
-) {
+harbour::TorrentMeta BuildMultiFileMeta(const std::vector<std::byte>& payload0,
+                                        const std::vector<std::byte>& payload1,
+                                        std::uint32_t piece_length) {
     std::vector<std::byte> combined;
     combined.insert(combined.end(), payload0.begin(), payload0.end());
     combined.insert(combined.end(), payload1.begin(), payload1.end());
@@ -39,7 +37,8 @@ harbour::TorrentMeta BuildMultiFileMeta(
     std::string pieces_raw;
     for (std::size_t off = 0; off < combined.size(); off += piece_length) {
         const std::size_t len = std::min<std::size_t>(piece_length, combined.size() - off);
-        const auto digest = harbour::Sha1Digest(std::span<const std::byte>(combined.data() + off, len));
+        const auto digest =
+            harbour::Sha1Digest(std::span<const std::byte>(combined.data() + off, len));
         pieces_raw.append(reinterpret_cast<const char*>(digest.data()), digest.size());
     }
 
@@ -68,21 +67,37 @@ harbour::TorrentMeta BuildMultiFileMeta(
     return harbour::ParseTorrentBytes(torrent_bytes).value();
 }
 
-std::vector<harbour::DiskCompletion> WaitCompletions(
-    harbour::DiskManager& mgr,
-    harbour::Poller& poller,
-    std::size_t min_count
-) {
+harbour::TorrentMeta BuildSingleFileMeta(const std::vector<std::byte>& payload,
+                                         std::uint32_t piece_length) {
+    std::string pieces_raw;
+    for (std::size_t off = 0; off < payload.size(); off += piece_length) {
+        const std::size_t len = std::min<std::size_t>(piece_length, payload.size() - off);
+        const auto digest =
+            harbour::Sha1Digest(std::span<const std::byte>(payload.data() + off, len));
+        pieces_raw.append(reinterpret_cast<const char*>(digest.data()), digest.size());
+    }
+
+    harbour::BencodeDict info;
+    info.emplace("name", harbour::BencodeValue{std::string("payload.bin")});
+    info.emplace("length", harbour::BencodeValue{static_cast<std::int64_t>(payload.size())});
+    info.emplace("piece length", harbour::BencodeValue{static_cast<std::int64_t>(piece_length)});
+    info.emplace("pieces", harbour::BencodeValue{std::move(pieces_raw)});
+
+    harbour::BencodeDict root;
+    root.emplace("info", harbour::BencodeValue{std::move(info)});
+    const auto torrent_bytes = harbour::EncodeBencode(harbour::BencodeValue{std::move(root)});
+    return harbour::ParseTorrentBytes(torrent_bytes).value();
+}
+
+std::vector<harbour::DiskCompletion>
+WaitCompletions(harbour::DiskManager& mgr, harbour::Poller& poller, std::size_t min_count) {
     std::vector<harbour::DiskCompletion> all;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (all.size() < min_count && std::chrono::steady_clock::now() < deadline) {
         (void)poller.Poll(std::chrono::milliseconds(50));
         auto batch = mgr.PopCompletions();
-        all.insert(
-            all.end(),
-            std::make_move_iterator(batch.begin()),
-            std::make_move_iterator(batch.end())
-        );
+        all.insert(all.end(), std::make_move_iterator(batch.begin()),
+                   std::make_move_iterator(batch.end()));
     }
     return all;
 }
@@ -104,10 +119,8 @@ TEST(StorageMapperTest, MapsMultiFilePieceBoundariesAndSkipMask) {
     EXPECT_EQ(slices[1].file_offset, 0U);
     EXPECT_EQ(slices[1].length, 6384U);
 
-    const std::vector<harbour::FilePriority> prios{
-        harbour::FilePriority::Normal,
-        harbour::FilePriority::Skip
-    };
+    const std::vector<harbour::FilePriority> prios{harbour::FilePriority::Normal,
+                                                   harbour::FilePriority::Skip};
     EXPECT_TRUE(mapper.IsPieceWanted(0, prios));
     EXPECT_TRUE(mapper.IsBoundaryPiece(0, prios));
     EXPECT_FALSE(mapper.IsPieceWanted(1, prios));
@@ -142,10 +155,8 @@ TEST(StorageDiskManagerTest, VerifiesBoundaryPieceWithoutCreatingSkippedFile) {
     ASSERT_TRUE(poller.has_value());
 
     harbour::DiskManager disk(2, 65536, [&poller] { poller->WakeUp(); });
-    const std::vector<harbour::FilePriority> prios{
-        harbour::FilePriority::Normal,
-        harbour::FilePriority::Skip
-    };
+    const std::vector<harbour::FilePriority> prios{harbour::FilePriority::Normal,
+                                                   harbour::FilePriority::Skip};
     ASSERT_TRUE(disk.RegisterTorrent(1, meta, dir, prios).has_value());
 
     std::vector<std::byte> piece0;
@@ -176,7 +187,8 @@ TEST(StorageDiskManagerTest, VerifiesBoundaryPieceWithoutCreatingSkippedFile) {
         auto f = harbour::NativeFile::OpenReadWrite(dir / "bundle" / "wanted.bin", false);
         ASSERT_TRUE(f.has_value());
         std::array<std::byte, 1> bad{std::byte{0xFF}};
-        if (p0[0] == std::byte{0xFF}) bad[0] = std::byte{0x00};
+        if (p0[0] == std::byte{0xFF})
+            bad[0] = std::byte{0x00};
         ASSERT_TRUE(f->WriteAt(0, bad).has_value());
         ASSERT_TRUE(f->Flush().has_value());
     }
@@ -207,10 +219,8 @@ TEST(StorageDiskManagerTest, MovesTorrentFilesAndPreservesVerification) {
     ASSERT_TRUE(poller.has_value());
 
     harbour::DiskManager disk(2, 65536, [&poller] { poller->WakeUp(); });
-    const std::vector<harbour::FilePriority> prios{
-        harbour::FilePriority::Normal,
-        harbour::FilePriority::Skip
-    };
+    const std::vector<harbour::FilePriority> prios{harbour::FilePriority::Normal,
+                                                   harbour::FilePriority::Skip};
     ASSERT_TRUE(disk.RegisterTorrent(1, meta, src_dir, prios).has_value());
 
     std::vector<std::byte> piece0;
@@ -240,4 +250,215 @@ TEST(StorageDiskManagerTest, MovesTorrentFilesAndPreservesVerification) {
 
     disk.UnregisterTorrent(1);
     std::filesystem::remove_all(root);
+}
+
+TEST(StorageDiskManagerTest, WriteCoalescingReducesSyscallsAndZeroReadbackVerifies) {
+    const auto dir = std::filesystem::temp_directory_path() / "harbour_coalesce_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    constexpr std::uint32_t kPieceLen = 256U * 1024U;
+    constexpr std::uint32_t kBlk = 16384U;
+    const auto payload = MakePattern(kPieceLen, 77);
+    const auto meta = BuildSingleFileMeta(payload, kPieceLen);
+
+    auto poller = harbour::Poller::Create();
+    ASSERT_TRUE(poller.has_value());
+
+    harbour::DiskManager disk(1, 1024ULL * 1024ULL, [&poller] { poller->WakeUp(); });
+    ASSERT_TRUE(disk.RegisterTorrent(1, meta, dir, {harbour::FilePriority::Normal}).has_value());
+
+    // Write 16 blocks out of order (odd indices first, then even indices)
+    for (std::uint32_t pass = 0; pass < 2; ++pass) {
+        for (std::uint32_t i = pass; i < 16U; i += 2U) {
+            const std::uint32_t off = i * kBlk;
+            disk.AsyncWriteBlock(
+                1, 0, off,
+                std::vector<std::byte>(payload.begin() + off, payload.begin() + off + kBlk));
+        }
+    }
+    disk.AsyncVerifyPiece(1, 0);
+
+    const auto comps = WaitCompletions(disk, *poller, 17);
+    bool verified = false;
+    for (const auto& c : comps) {
+        if (const auto* vr = std::get_if<harbour::DiskVerifyResult>(&c)) {
+            verified = vr->passed;
+        }
+    }
+    EXPECT_TRUE(verified);
+
+    const auto stats = disk.GetStats();
+    EXPECT_EQ(stats.write_syscalls, 1U);
+    EXPECT_EQ(stats.coalesced_blocks_written, 16U);
+    EXPECT_EQ(stats.zero_readback_verifies, 1U);
+    EXPECT_EQ(stats.disk_readback_verifies, 0U);
+    EXPECT_EQ(stats.read_syscalls, 0U);
+
+    // Verify exact on-disk bytes
+    {
+        auto f = harbour::NativeFile::OpenReadOnly(dir / "payload.bin");
+        ASSERT_TRUE(f.has_value());
+        std::vector<std::byte> on_disk(kPieceLen);
+        auto rd = f->ReadAt(0, on_disk);
+        ASSERT_TRUE(rd.has_value());
+        EXPECT_EQ(*rd, kPieceLen);
+        EXPECT_EQ(on_disk, payload);
+    }
+
+    disk.UnregisterTorrent(1);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(StorageDiskManagerTest, PartialCacheFallbackReadback) {
+    const auto dir = std::filesystem::temp_directory_path() / "harbour_partial_cache_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    constexpr std::uint32_t kPieceLen = 256U * 1024U;
+    constexpr std::uint32_t kBlk = 16384U;
+    const auto payload = MakePattern(kPieceLen, 91);
+    const auto meta = BuildSingleFileMeta(payload, kPieceLen);
+
+    auto poller = harbour::Poller::Create();
+    ASSERT_TRUE(poller.has_value());
+
+    // Cache holds only 8 blocks (128 KiB), forcing eviction before piece 0 finishes
+    harbour::DiskManager disk(1, 128ULL * 1024ULL, [&poller] { poller->WakeUp(); });
+    ASSERT_TRUE(disk.RegisterTorrent(1, meta, dir, {harbour::FilePriority::Normal}).has_value());
+
+    for (std::uint32_t i = 0; i < 16U; ++i) {
+        const std::uint32_t off = i * kBlk;
+        disk.AsyncWriteBlock(
+            1, 0, off, std::vector<std::byte>(payload.begin() + off, payload.begin() + off + kBlk));
+    }
+    disk.AsyncVerifyPiece(1, 0);
+
+    const auto comps = WaitCompletions(disk, *poller, 17);
+    bool verified = false;
+    for (const auto& c : comps) {
+        if (const auto* vr = std::get_if<harbour::DiskVerifyResult>(&c)) {
+            verified = vr->passed;
+        }
+    }
+    EXPECT_TRUE(verified);
+
+    const auto stats = disk.GetStats();
+    EXPECT_EQ(stats.disk_readback_verifies, 1U);
+    EXPECT_EQ(stats.zero_readback_verifies, 0U);
+    EXPECT_GT(stats.read_syscalls, 0U);
+
+    disk.UnregisterTorrent(1);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(StorageDiskManagerTest, ReadAheadPrefetchesSequentialSeedingBlocks) {
+    const auto dir = std::filesystem::temp_directory_path() / "harbour_readahead_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    constexpr std::uint32_t kPieceLen = 256U * 1024U;
+    constexpr std::uint32_t kBlk = 16384U;
+    const auto payload = MakePattern(kPieceLen, 53);
+    const auto meta = BuildSingleFileMeta(payload, kPieceLen);
+
+    auto poller = harbour::Poller::Create();
+    ASSERT_TRUE(poller.has_value());
+
+    harbour::DiskManager disk(1, 1024ULL * 1024ULL, [&poller] { poller->WakeUp(); });
+    ASSERT_TRUE(disk.RegisterTorrent(1, meta, dir, {harbour::FilePriority::Normal}).has_value());
+
+    for (std::uint32_t i = 0; i < 16U; ++i) {
+        const std::uint32_t off = i * kBlk;
+        disk.AsyncWriteBlock(
+            1, 0, off, std::vector<std::byte>(payload.begin() + off, payload.begin() + off + kBlk));
+    }
+    disk.AsyncFlushTorrent(1);
+    (void)WaitCompletions(disk, *poller, 17);
+    disk.ClearPieceCache(1, 0);
+
+    // First read of 16 KiB at offset 0 should prefetch 128 KiB (8 blocks total) in 1 syscall
+    for (std::uint32_t i = 0; i < 8U; ++i) {
+        disk.AsyncReadBlock(1, 0, i * kBlk, kBlk, i);
+        const auto rcomps = WaitCompletions(disk, *poller, 1);
+        ASSERT_EQ(rcomps.size(), 1U);
+        const auto* rr = std::get_if<harbour::DiskReadResult>(&rcomps[0]);
+        ASSERT_NE(rr, nullptr);
+        ASSERT_TRUE(rr->data.has_value());
+        EXPECT_EQ(*rr->data, std::vector<std::byte>(payload.begin() + i * kBlk,
+                                                    payload.begin() + (i + 1U) * kBlk));
+    }
+
+    const auto stats = disk.GetStats();
+    EXPECT_EQ(stats.cache_misses, 1U);
+    EXPECT_EQ(stats.cache_hits, 7U);
+    EXPECT_EQ(stats.read_ahead_blocks, 7U);
+    EXPECT_EQ(stats.read_syscalls, 1U);
+
+    // Clamping test at tail of piece (offset 224 KiB -> only 32 KiB / 2 blocks left)
+    for (std::uint32_t i = 14U; i < 16U; ++i) {
+        disk.AsyncReadBlock(1, 0, i * kBlk, kBlk, i);
+        const auto rcomps = WaitCompletions(disk, *poller, 1);
+        ASSERT_EQ(rcomps.size(), 1U);
+        const auto* rr = std::get_if<harbour::DiskReadResult>(&rcomps[0]);
+        ASSERT_NE(rr, nullptr);
+        ASSERT_TRUE(rr->data.has_value());
+        EXPECT_EQ(*rr->data, std::vector<std::byte>(payload.begin() + i * kBlk,
+                                                    payload.begin() + (i + 1U) * kBlk));
+    }
+    const auto stats2 = disk.GetStats();
+    EXPECT_EQ(stats2.cache_misses, 2U);
+    EXPECT_EQ(stats2.cache_hits, 8U);
+    EXPECT_EQ(stats2.read_ahead_blocks, 8U);
+    EXPECT_EQ(stats2.read_syscalls, 2U);
+
+    disk.UnregisterTorrent(1);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(StorageDiskManagerTest, CoalescingThroughputSanity) {
+    const auto dir = std::filesystem::temp_directory_path() / "harbour_throughput_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    constexpr std::uint32_t kPieceLen = 256U * 1024U;
+    constexpr std::uint32_t kNumPieces = 16U; // 4 MiB total
+    constexpr std::uint32_t kBlk = 16384U;
+    const auto payload = MakePattern(kPieceLen * kNumPieces, 17);
+    const auto meta = BuildSingleFileMeta(payload, kPieceLen);
+
+    auto poller = harbour::Poller::Create();
+    ASSERT_TRUE(poller.has_value());
+
+    harbour::DiskManager disk(1, 8ULL * 1024ULL * 1024ULL, [&poller] { poller->WakeUp(); });
+    ASSERT_TRUE(disk.RegisterTorrent(1, meta, dir, {harbour::FilePriority::Normal}).has_value());
+
+    for (std::uint32_t p = 0; p < kNumPieces; ++p) {
+        for (std::uint32_t b = 0; b < 16U; ++b) {
+            const std::size_t off = static_cast<std::size_t>(p) * kPieceLen + b * kBlk;
+            disk.AsyncWriteBlock(
+                1, p, b * kBlk,
+                std::vector<std::byte>(payload.begin() + off, payload.begin() + off + kBlk));
+        }
+        disk.AsyncVerifyPiece(1, p);
+    }
+
+    const auto comps = WaitCompletions(disk, *poller, kNumPieces * 17U);
+    std::uint32_t verified_count = 0U;
+    for (const auto& c : comps) {
+        if (const auto* vr = std::get_if<harbour::DiskVerifyResult>(&c)) {
+            if (vr->passed) {
+                ++verified_count;
+            }
+        }
+    }
+    EXPECT_EQ(verified_count, kNumPieces);
+
+    const auto stats = disk.GetStats();
+    EXPECT_LE(stats.write_syscalls, kNumPieces);
+    EXPECT_EQ(stats.coalesced_blocks_written, kNumPieces * 16U);
+    EXPECT_EQ(stats.zero_readback_verifies, kNumPieces);
+
+    disk.UnregisterTorrent(1);
+    std::filesystem::remove_all(dir);
 }

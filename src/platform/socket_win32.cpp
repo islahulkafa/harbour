@@ -51,9 +51,7 @@ namespace {
 
 } // namespace
 
-NativeSocket::~NativeSocket() noexcept {
-    Close();
-}
+NativeSocket::~NativeSocket() noexcept { Close(); }
 
 NativeSocket::NativeSocket(NativeSocket&& other) noexcept
     : handle_(std::exchange(other.handle_, kInvalidSocket)) {}
@@ -77,14 +75,13 @@ Result<NativeSocket> NativeSocket::CreateTcp(bool ipv6) {
     EnsureSocketRuntime();
     const SOCKET s = socket(ipv6 ? AF_INET6 : AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) {
-        return MakeError(
-            ErrorCode::NetworkError,
-            std::format("Failed to create TCP socket (WSA {})", WSAGetLastError())
-        );
+        return MakeError(ErrorCode::NetworkError,
+                         std::format("Failed to create TCP socket (WSA {})", WSAGetLastError()));
     }
     if (ipv6) {
-        DWORD v6_only = 0;
-        setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6_only), sizeof(v6_only));
+        DWORD v6_only = 1;
+        setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6_only),
+                   sizeof(v6_only));
     }
     return NativeSocket(static_cast<NativeSocketHandle>(s));
 }
@@ -93,14 +90,13 @@ Result<NativeSocket> NativeSocket::CreateUdp(bool ipv6) {
     EnsureSocketRuntime();
     const SOCKET s = socket(ipv6 ? AF_INET6 : AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) {
-        return MakeError(
-            ErrorCode::NetworkError,
-            std::format("Failed to create UDP socket (WSA {})", WSAGetLastError())
-        );
+        return MakeError(ErrorCode::NetworkError,
+                         std::format("Failed to create UDP socket (WSA {})", WSAGetLastError()));
     }
     if (ipv6) {
-        DWORD v6_only = 0;
-        setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6_only), sizeof(v6_only));
+        DWORD v6_only = 1;
+        setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6_only),
+                   sizeof(v6_only));
     }
     return NativeSocket(static_cast<NativeSocketHandle>(s));
 }
@@ -108,27 +104,28 @@ Result<NativeSocket> NativeSocket::CreateUdp(bool ipv6) {
 Result<void> NativeSocket::SetNonBlocking(bool enabled) {
     u_long mode = enabled ? 1UL : 0UL;
     if (ioctlsocket(static_cast<SOCKET>(handle_), FIONBIO, &mode) == SOCKET_ERROR) {
-        return MakeError(
-            ErrorCode::NetworkError,
-            std::format("ioctlsocket(FIONBIO) failed (WSA {})", WSAGetLastError())
-        );
+        return MakeError(ErrorCode::NetworkError,
+                         std::format("ioctlsocket(FIONBIO) failed (WSA {})", WSAGetLastError()));
+    }
+    return {};
+}
+
+Result<void> NativeSocket::SetIpv6Only(bool enabled) {
+    DWORD v6_only = enabled ? 1 : 0;
+    if (setsockopt(static_cast<SOCKET>(handle_), IPPROTO_IPV6, IPV6_V6ONLY,
+                   reinterpret_cast<const char*>(&v6_only), sizeof(v6_only)) == SOCKET_ERROR) {
+        return MakeError(ErrorCode::NetworkError,
+                         std::format("setsockopt(IPV6_V6ONLY) failed (WSA {})", WSAGetLastError()));
     }
     return {};
 }
 
 Result<void> NativeSocket::SetReuseAddr(bool enabled) {
     BOOL val = enabled ? TRUE : FALSE;
-    if (setsockopt(
-            static_cast<SOCKET>(handle_),
-            SOL_SOCKET,
-            SO_REUSEADDR,
-            reinterpret_cast<const char*>(&val),
-            sizeof(val)
-        ) == SOCKET_ERROR) {
-        return MakeError(
-            ErrorCode::NetworkError,
-            std::format("SO_REUSEADDR failed (WSA {})", WSAGetLastError())
-        );
+    if (setsockopt(static_cast<SOCKET>(handle_), SOL_SOCKET, SO_REUSEADDR,
+                   reinterpret_cast<const char*>(&val), sizeof(val)) == SOCKET_ERROR) {
+        return MakeError(ErrorCode::NetworkError,
+                         std::format("SO_REUSEADDR failed (WSA {})", WSAGetLastError()));
     }
     return {};
 }
@@ -140,17 +137,10 @@ Result<void> NativeSocket::JoinMulticastV4(const IpAddress& group) {
     ip_mreq mreq{};
     std::memcpy(&mreq.imr_multiaddr, group.AsV4().data(), 4);
     mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-    if (setsockopt(
-            static_cast<SOCKET>(handle_),
-            IPPROTO_IP,
-            IP_ADD_MEMBERSHIP,
-            reinterpret_cast<const char*>(&mreq),
-            sizeof(mreq)
-        ) == SOCKET_ERROR) {
-        return MakeError(
-            ErrorCode::NetworkError,
-            std::format("IP_ADD_MEMBERSHIP failed (WSA {})", WSAGetLastError())
-        );
+    if (setsockopt(static_cast<SOCKET>(handle_), IPPROTO_IP, IP_ADD_MEMBERSHIP,
+                   reinterpret_cast<const char*>(&mreq), sizeof(mreq)) == SOCKET_ERROR) {
+        return MakeError(ErrorCode::NetworkError,
+                         std::format("IP_ADD_MEMBERSHIP failed (WSA {})", WSAGetLastError()));
     }
     return {};
 }
@@ -158,21 +148,19 @@ Result<void> NativeSocket::JoinMulticastV4(const IpAddress& group) {
 Result<void> NativeSocket::Bind(const Endpoint& endpoint) {
     sockaddr_storage ss{};
     const int len = FillSockAddr(endpoint, ss);
-    if (bind(static_cast<SOCKET>(handle_), reinterpret_cast<const sockaddr*>(&ss), len) == SOCKET_ERROR) {
+    if (bind(static_cast<SOCKET>(handle_), reinterpret_cast<const sockaddr*>(&ss), len) ==
+        SOCKET_ERROR) {
         return MakeError(
             ErrorCode::NetworkError,
-            std::format("bind({}) failed (WSA {})", endpoint.ToString(), WSAGetLastError())
-        );
+            std::format("bind({}) failed (WSA {})", endpoint.ToString(), WSAGetLastError()));
     }
     return {};
 }
 
 Result<void> NativeSocket::Listen(int backlog) {
     if (listen(static_cast<SOCKET>(handle_), backlog) == SOCKET_ERROR) {
-        return MakeError(
-            ErrorCode::NetworkError,
-            std::format("listen failed (WSA {})", WSAGetLastError())
-        );
+        return MakeError(ErrorCode::NetworkError,
+                         std::format("listen failed (WSA {})", WSAGetLastError()));
     }
     return {};
 }
@@ -180,7 +168,8 @@ Result<void> NativeSocket::Listen(int backlog) {
 Result<std::optional<std::pair<NativeSocket, Endpoint>>> NativeSocket::Accept() {
     sockaddr_storage ss{};
     int len = sizeof(ss);
-    const SOCKET client = accept(static_cast<SOCKET>(handle_), reinterpret_cast<sockaddr*>(&ss), &len);
+    const SOCKET client =
+        accept(static_cast<SOCKET>(handle_), reinterpret_cast<sockaddr*>(&ss), &len);
     if (client == INVALID_SOCKET) {
         const int err = WSAGetLastError();
         if (IsWouldBlock(err)) {
@@ -193,9 +182,8 @@ Result<std::optional<std::pair<NativeSocket, Endpoint>>> NativeSocket::Accept() 
         closesocket(client);
         return MakeError(ErrorCode::NetworkError, "Accepted unknown address family");
     }
-    return std::optional<std::pair<NativeSocket, Endpoint>>{
-        std::pair<NativeSocket, Endpoint>{NativeSocket(static_cast<NativeSocketHandle>(client)), *ep}
-    };
+    return std::optional<std::pair<NativeSocket, Endpoint>>{std::pair<NativeSocket, Endpoint>{
+        NativeSocket(static_cast<NativeSocketHandle>(client)), *ep}};
 }
 
 Result<bool> NativeSocket::Connect(const Endpoint& endpoint) {
@@ -208,22 +196,16 @@ Result<bool> NativeSocket::Connect(const Endpoint& endpoint) {
     if (IsWouldBlock(err)) {
         return false;
     }
-    return MakeError(
-        ErrorCode::NetworkError,
-        std::format("connect({}) failed (WSA {})", endpoint.ToString(), err)
-    );
+    return MakeError(ErrorCode::NetworkError,
+                     std::format("connect({}) failed (WSA {})", endpoint.ToString(), err));
 }
 
 Result<IoTransfer> NativeSocket::Send(std::span<const std::byte> data) {
     if (data.empty()) {
         return IoTransfer{};
     }
-    const int sent = send(
-        static_cast<SOCKET>(handle_),
-        reinterpret_cast<const char*>(data.data()),
-        static_cast<int>(data.size()),
-        0
-    );
+    const int sent = send(static_cast<SOCKET>(handle_), reinterpret_cast<const char*>(data.data()),
+                          static_cast<int>(data.size()), 0);
     if (sent == SOCKET_ERROR) {
         const int err = WSAGetLastError();
         if (IsWouldBlock(err)) {
@@ -231,19 +213,16 @@ Result<IoTransfer> NativeSocket::Send(std::span<const std::byte> data) {
         }
         return MakeError(ErrorCode::NetworkError, std::format("send failed (WSA {})", err));
     }
-    return IoTransfer{.bytes = static_cast<std::size_t>(sent), .would_block = false, .closed = false};
+    return IoTransfer{
+        .bytes = static_cast<std::size_t>(sent), .would_block = false, .closed = false};
 }
 
 Result<IoTransfer> NativeSocket::Recv(std::span<std::byte> buffer) {
     if (buffer.empty()) {
         return IoTransfer{};
     }
-    const int rec = recv(
-        static_cast<SOCKET>(handle_),
-        reinterpret_cast<char*>(buffer.data()),
-        static_cast<int>(buffer.size()),
-        0
-    );
+    const int rec = recv(static_cast<SOCKET>(handle_), reinterpret_cast<char*>(buffer.data()),
+                         static_cast<int>(buffer.size()), 0);
     if (rec == 0) {
         return IoTransfer{.bytes = 0, .would_block = false, .closed = true};
     }
@@ -254,23 +233,17 @@ Result<IoTransfer> NativeSocket::Recv(std::span<std::byte> buffer) {
         }
         return MakeError(ErrorCode::NetworkError, std::format("recv failed (WSA {})", err));
     }
-    return IoTransfer{.bytes = static_cast<std::size_t>(rec), .would_block = false, .closed = false};
+    return IoTransfer{
+        .bytes = static_cast<std::size_t>(rec), .would_block = false, .closed = false};
 }
 
-Result<std::size_t> NativeSocket::SendTo(
-    std::span<const std::byte> data,
-    const Endpoint& destination
-) {
+Result<std::size_t> NativeSocket::SendTo(std::span<const std::byte> data,
+                                         const Endpoint& destination) {
     sockaddr_storage ss{};
     const int len = FillSockAddr(destination, ss);
-    const int sent = sendto(
-        static_cast<SOCKET>(handle_),
-        reinterpret_cast<const char*>(data.data()),
-        static_cast<int>(data.size()),
-        0,
-        reinterpret_cast<const sockaddr*>(&ss),
-        len
-    );
+    const int sent =
+        sendto(static_cast<SOCKET>(handle_), reinterpret_cast<const char*>(data.data()),
+               static_cast<int>(data.size()), 0, reinterpret_cast<const sockaddr*>(&ss), len);
     if (sent == SOCKET_ERROR) {
         const int err = WSAGetLastError();
         if (IsWouldBlock(err)) {
@@ -281,19 +254,13 @@ Result<std::size_t> NativeSocket::SendTo(
     return static_cast<std::size_t>(sent);
 }
 
-Result<std::optional<std::pair<std::size_t, Endpoint>>> NativeSocket::RecvFrom(
-    std::span<std::byte> buffer
-) {
+Result<std::optional<std::pair<std::size_t, Endpoint>>>
+NativeSocket::RecvFrom(std::span<std::byte> buffer) {
     sockaddr_storage ss{};
     int len = sizeof(ss);
-    const int rec = recvfrom(
-        static_cast<SOCKET>(handle_),
-        reinterpret_cast<char*>(buffer.data()),
-        static_cast<int>(buffer.size()),
-        0,
-        reinterpret_cast<sockaddr*>(&ss),
-        &len
-    );
+    const int rec =
+        recvfrom(static_cast<SOCKET>(handle_), reinterpret_cast<char*>(buffer.data()),
+                 static_cast<int>(buffer.size()), 0, reinterpret_cast<sockaddr*>(&ss), &len);
     if (rec == SOCKET_ERROR) {
         const int err = WSAGetLastError();
         if (IsWouldBlock(err)) {
@@ -306,18 +273,16 @@ Result<std::optional<std::pair<std::size_t, Endpoint>>> NativeSocket::RecvFrom(
         return MakeError(ErrorCode::NetworkError, "recvfrom returned unsupported address family");
     }
     return std::optional<std::pair<std::size_t, Endpoint>>{
-        std::pair<std::size_t, Endpoint>{static_cast<std::size_t>(rec), *ep}
-    };
+        std::pair<std::size_t, Endpoint>{static_cast<std::size_t>(rec), *ep}};
 }
 
 Result<Endpoint> NativeSocket::LocalEndpoint() const {
     sockaddr_storage ss{};
     int len = sizeof(ss);
-    if (getsockname(static_cast<SOCKET>(handle_), reinterpret_cast<sockaddr*>(&ss), &len) == SOCKET_ERROR) {
-        return MakeError(
-            ErrorCode::NetworkError,
-            std::format("getsockname failed (WSA {})", WSAGetLastError())
-        );
+    if (getsockname(static_cast<SOCKET>(handle_), reinterpret_cast<sockaddr*>(&ss), &len) ==
+        SOCKET_ERROR) {
+        return MakeError(ErrorCode::NetworkError,
+                         std::format("getsockname failed (WSA {})", WSAGetLastError()));
     }
     const auto ep = FromSockAddr(ss);
     if (!ep) {
@@ -329,17 +294,10 @@ Result<Endpoint> NativeSocket::LocalEndpoint() const {
 Result<int> NativeSocket::GetSocketError() const {
     int err_val = 0;
     int opt_len = sizeof(err_val);
-    if (getsockopt(
-            static_cast<SOCKET>(handle_),
-            SOL_SOCKET,
-            SO_ERROR,
-            reinterpret_cast<char*>(&err_val),
-            &opt_len
-        ) == SOCKET_ERROR) {
-        return MakeError(
-            ErrorCode::NetworkError,
-            std::format("getsockopt(SO_ERROR) failed (WSA {})", WSAGetLastError())
-        );
+    if (getsockopt(static_cast<SOCKET>(handle_), SOL_SOCKET, SO_ERROR,
+                   reinterpret_cast<char*>(&err_val), &opt_len) == SOCKET_ERROR) {
+        return MakeError(ErrorCode::NetworkError,
+                         std::format("getsockopt(SO_ERROR) failed (WSA {})", WSAGetLastError()));
     }
     return err_val;
 }

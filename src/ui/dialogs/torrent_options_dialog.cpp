@@ -3,9 +3,8 @@
 #include "ui/layout/table_model.hpp"
 #include "ui/widgets/widgets.hpp"
 
-#include "include/core/SkRRect.h"
-
 #include <algorithm>
+#include <array>
 #include <charconv>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -60,6 +59,8 @@ constexpr std::array<std::string_view, 3> kOptionTabs{"Limits & Peer", "Trackers
 } // namespace
 
 void TorrentOptionsDialog::Open(const TorrentSnapshot& snap) {
+    is_batch_ = false;
+    batch_ids_.clear();
     torrent_id_ = snap.id;
     active_tab_ = Tab::Limits;
 
@@ -109,6 +110,72 @@ void TorrentOptionsDialog::Open(const TorrentSnapshot& snap) {
     open_ = true;
 }
 
+void TorrentOptionsDialog::OpenBatch(std::span<const TorrentSnapshot* const> snaps) {
+    if (snaps.empty()) {
+        return;
+    }
+    if (snaps.size() == 1U) {
+        Open(*snaps[0]);
+        return;
+    }
+    is_batch_ = true;
+    torrent_id_ = 0U;
+    batch_ids_.clear();
+    std::vector<BatchTorrentOptionValues> vals;
+    vals.reserve(snaps.size());
+    for (const TorrentSnapshot* s : snaps) {
+        batch_ids_.push_back(s->id);
+        vals.push_back(BatchTorrentOptionValues{
+            .download_limit_bps = s->download_limit_bps,
+            .upload_limit_bps = s->upload_limit_bps,
+            .seed_ratio_override = s->seed_ratio_override,
+            .seed_time_override_minutes = s->seed_time_override_minutes,
+        });
+    }
+    const auto init = ComputeBatchTorrentOptionsInit(vals);
+    active_tab_ = Tab::Limits;
+
+    dl_input_.SetText(init.download_limit_bps.has_value()
+                          ? std::to_string(*init.download_limit_bps / 1024ULL)
+                          : std::string{});
+    dl_input_.placeholder = "(keep existing)";
+    ul_input_.SetText(init.upload_limit_bps.has_value()
+                          ? std::to_string(*init.upload_limit_bps / 1024ULL)
+                          : std::string{});
+    ul_input_.placeholder = "(keep existing)";
+    if (!init.seed_ratio_override.has_value()) {
+        ratio_ovr_input_.SetText({});
+    } else if (*init.seed_ratio_override < 0.0) {
+        ratio_ovr_input_.SetText("-1");
+    } else {
+        ratio_ovr_input_.SetText(std::format("{:.2f}", *init.seed_ratio_override));
+    }
+    ratio_ovr_input_.placeholder = "(keep existing)";
+    time_ovr_input_.SetText(init.seed_time_override_minutes.has_value()
+                                ? std::to_string(*init.seed_time_override_minutes)
+                                : std::string{});
+    time_ovr_input_.placeholder = "(keep existing)";
+    peer_input_.SetText({});
+    tracker_input_.SetText({});
+    webseed_input_.SetText({});
+    BlurAll();
+
+    trackers_.clear();
+    web_seeds_.clear();
+    selected_tracker_.reset();
+    selected_webseed_.reset();
+    list_scroll_ = {};
+    error_text_.clear();
+    submission_.reset();
+    hovered_tab_.reset();
+    for (auto& a : tab_hover_anims_) {
+        a.Snap(0.0F);
+    }
+    tab_indicator_anim_.Snap(TabBarActiveIndicatorX(SkRect::MakeXYWH(20.0F, 12.0F, 520.0F, 34.0F),
+                                                    kOptionTabs.size(), 0U));
+    open_ = true;
+}
+
 void TorrentOptionsDialog::BlurAll() noexcept {
     dl_input_.Blur();
     ul_input_.Blur();
@@ -119,27 +186,47 @@ void TorrentOptionsDialog::BlurAll() noexcept {
     webseed_input_.Blur();
 }
 
-void TorrentOptionsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const SkFont& body_font,
-                                const ThemePalette& palette, bool cursor_visible) {
+void TorrentOptionsDialog::Draw(SkCanvas* canvas, float win_w, float win_h,
+                                const DialogFonts& fonts, const ThemePalette& palette,
+                                bool cursor_visible) {
     if (!open_ || canvas == nullptr) {
         return;
     }
     canvas->clear(ToSkColor(palette.bg_surface));
-    const SkRect content = SkRect::MakeLTRB(20.0F, 12.0F, std::max(40.0F, win_w - 20.0F),
-                                            std::max(40.0F, win_h - 16.0F));
+    const SkRect body = ToSkRect(ComputeDialogBodyRect(win_w, win_h));
 
-    tab_bar_rect_ = SkRect::MakeXYWH(content.left(), content.top(), content.width(), 34.0F);
-    const std::size_t tab_idx = static_cast<std::size_t>(active_tab_);
-    tab_indicator_anim_.SetTarget(
-        TabBarActiveIndicatorX(tab_bar_rect_, kOptionTabs.size(), tab_idx));
-    std::array<float, 3> hover_alphas{};
+    constexpr float kTabH = 26.0F;
+    constexpr std::array<float, 3> kTabWidths{132.0F, 98.0F, 102.0F};
+    constexpr std::array<IconId, 3> kTabIcons{IconId::SpeedLimit, IconId::Globe, IconId::Network};
+    const std::size_t visible_tabs = is_batch_ ? 1U : 3U;
+    float tx = body.left();
     for (std::size_t i = 0; i < 3; ++i) {
-        tab_hover_anims_[i].SetTarget(
-            (hovered_tab_.has_value() && *hovered_tab_ == i && i != tab_idx) ? 1.0F : 0.0F);
-        hover_alphas[i] = tab_hover_anims_[i].current;
+        if (i < visible_tabs) {
+            tab_rects_[i] = SkRect::MakeXYWH(tx, body.top(), kTabWidths[i], kTabH);
+            tx += kTabWidths[i] + 3.0F;
+        } else {
+            tab_rects_[i] = SkRect::MakeEmpty();
+        }
     }
-    DrawTabBar(canvas, tab_bar_rect_, kOptionTabs, tab_idx, hovered_tab_, body_font, palette,
-               tab_indicator_anim_.current, hover_alphas);
+
+    const SkRect panel_rect =
+        SkRect::MakeLTRB(body.left(), body.top() + kTabH, body.right(), body.bottom());
+    SkPaint panel_border;
+    panel_border.setStyle(SkPaint::kStroke_Style);
+    panel_border.setStrokeWidth(1.0F);
+    panel_border.setColor(ToSkColor(palette.border_subtle));
+    canvas->drawRect(SkRect::MakeLTRB(panel_rect.left() + 0.5F, panel_rect.top() + 0.5F,
+                                      panel_rect.right() - 0.5F, panel_rect.bottom() - 0.5F),
+                     panel_border);
+
+    const std::size_t tab_idx = static_cast<std::size_t>(active_tab_);
+    for (std::size_t i = 0; i < visible_tabs; ++i) {
+        const bool is_active = (i == tab_idx);
+        const bool is_hovered = (hovered_tab_.has_value() && *hovered_tab_ == i);
+        const ColorRgba icon_col = is_active ? palette.accent_primary : palette.text_secondary;
+        DrawClassicTabButton(canvas, tab_rects_[i], kOptionTabs[i], kTabIcons[i], icon_col,
+                             fonts.body, palette, is_active, is_hovered, false);
+    }
 
     dl_rect_ = SkRect::MakeEmpty();
     ul_rect_ = SkRect::MakeEmpty();
@@ -155,45 +242,66 @@ void TorrentOptionsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, cons
     remove_webseed_btn_ = SkRect::MakeEmpty();
     list_rect_ = SkRect::MakeEmpty();
 
-    ok_btn_ = SkRect::MakeXYWH(content.right() - 96.0F, content.bottom() - 32.0F, 96.0F, 32.0F);
-    cancel_btn_ = SkRect::MakeXYWH(ok_btn_.left() - 104.0F, content.bottom() - 32.0F, 96.0F, 32.0F);
-
-    float y = tab_bar_rect_.bottom() + 18.0F;
-    const float half_w = content.width() * 0.5F - 8.0F;
+    const SkRect inner = SkRect::MakeLTRB(panel_rect.left() + 12.0F, panel_rect.top() + 12.0F,
+                                          panel_rect.right() - 12.0F, panel_rect.bottom() - 12.0F);
 
     if (active_tab_ == Tab::Limits) {
-        DrawTextBox(canvas, "Max download (KiB/s, 0 = unlimited)", body_font,
-                    palette.text_secondary, SkRect::MakeXYWH(content.left(), y, half_w, 16.0F));
-        DrawTextBox(canvas, "Max upload (KiB/s, 0 = unlimited)", body_font, palette.text_secondary,
-                    SkRect::MakeXYWH(content.left() + half_w + 16.0F, y, half_w, 16.0F));
-        y += 20.0F;
-        dl_rect_ = SkRect::MakeXYWH(content.left(), y, half_w, 32.0F);
-        ul_rect_ = SkRect::MakeXYWH(content.left() + half_w + 16.0F, y, half_w, 32.0F);
-        DrawSearchInput(canvas, dl_rect_, dl_input_, body_font, palette, cursor_visible);
-        DrawSearchInput(canvas, ul_rect_, ul_input_, body_font, palette, cursor_visible);
-        y += 48.0F;
+        const SkRect bw_box =
+            SkRect::MakeLTRB(inner.left(), inner.top(), inner.right(), inner.top() + 132.0F);
+        DrawGroupBox(canvas, bw_box, "Bandwidth & Seeding", fonts.small, palette);
 
-        DrawTextBox(canvas, "Seed ratio override (-1 global, 0 off)", body_font,
-                    palette.text_secondary, SkRect::MakeXYWH(content.left(), y, half_w, 16.0F));
-        DrawTextBox(canvas, "Seed time (min, -1 global, 0 off)", body_font, palette.text_secondary,
-                    SkRect::MakeXYWH(content.left() + half_w + 16.0F, y, half_w, 16.0F));
-        y += 20.0F;
-        ratio_ovr_rect_ = SkRect::MakeXYWH(content.left(), y, half_w, 32.0F);
-        time_ovr_rect_ = SkRect::MakeXYWH(content.left() + half_w + 16.0F, y, half_w, 32.0F);
-        DrawSearchInput(canvas, ratio_ovr_rect_, ratio_ovr_input_, body_font, palette,
-                        cursor_visible);
-        DrawSearchInput(canvas, time_ovr_rect_, time_ovr_input_, body_font, palette,
-                        cursor_visible);
-        y += 48.0F;
+        const float gx = bw_box.left() + 12.0F;
+        const float gw = bw_box.width() - 24.0F;
+        const float half_w = gw * 0.5F - 6.0F;
+        float gy = bw_box.top() + 20.0F;
 
-        DrawTextBox(canvas, "Add Peer manually (ip:port)", body_font, palette.text_secondary,
-                    SkRect::MakeXYWH(content.left(), y, content.width(), 16.0F));
-        y += 20.0F;
-        peer_rect_ = SkRect::MakeXYWH(content.left(), y, content.width() - 96.0F, 32.0F);
-        add_peer_btn_ = SkRect::MakeXYWH(peer_rect_.right() + 8.0F, y, 88.0F, 32.0F);
-        DrawSearchInput(canvas, peer_rect_, peer_input_, body_font, palette, cursor_visible);
-        DrawToolbarButton(canvas, add_peer_btn_, "Add Peer", body_font, palette,
-                          add_peer_btn_.contains(mouse_x_, mouse_y_), false, true);
+        DrawTextBox(canvas, "Max download (KiB/s, 0 = unlimited)", fonts.small,
+                    palette.text_secondary, SkRect::MakeXYWH(gx, gy, half_w, 14.0F));
+        DrawTextBox(canvas, "Max upload (KiB/s, 0 = unlimited)", fonts.small,
+                    palette.text_secondary,
+                    SkRect::MakeXYWH(gx + half_w + 12.0F, gy, half_w, 14.0F));
+        gy += 16.0F;
+        dl_rect_ = SkRect::MakeXYWH(gx, gy, half_w, 26.0F);
+        ul_rect_ = SkRect::MakeXYWH(gx + half_w + 12.0F, gy, half_w, 26.0F);
+        DrawSearchInput(canvas, dl_rect_, dl_input_, fonts.body, palette, cursor_visible);
+        DrawSearchInput(canvas, ul_rect_, ul_input_, fonts.body, palette, cursor_visible);
+        gy += 34.0F;
+
+        DrawTextBox(canvas, "Seed ratio override (-1 global, 0 off)", fonts.small,
+                    palette.text_secondary, SkRect::MakeXYWH(gx, gy, half_w, 14.0F));
+        DrawTextBox(canvas, "Seed time (min, -1 global, 0 off)", fonts.small,
+                    palette.text_secondary,
+                    SkRect::MakeXYWH(gx + half_w + 12.0F, gy, half_w, 14.0F));
+        gy += 16.0F;
+        ratio_ovr_rect_ = SkRect::MakeXYWH(gx, gy, half_w, 26.0F);
+        time_ovr_rect_ = SkRect::MakeXYWH(gx + half_w + 12.0F, gy, half_w, 26.0F);
+        DrawSearchInput(canvas, ratio_ovr_rect_, ratio_ovr_input_, fonts.body, palette,
+                        cursor_visible);
+        DrawSearchInput(canvas, time_ovr_rect_, time_ovr_input_, fonts.body, palette,
+                        cursor_visible);
+
+        if (is_batch_) {
+            DrawTextBox(
+                canvas,
+                std::format("Applying to {} selected torrents (leave blank to keep existing)",
+                            batch_ids_.size()),
+                fonts.small, palette.text_muted,
+                SkRect::MakeLTRB(inner.left(), bw_box.bottom() + 14.0F, inner.right(),
+                                 bw_box.bottom() + 36.0F));
+        } else {
+            const SkRect peer_box = SkRect::MakeLTRB(inner.left(), bw_box.bottom() + 10.0F,
+                                                     inner.right(), bw_box.bottom() + 84.0F);
+            DrawGroupBox(canvas, peer_box, "Manual Peer", fonts.small, palette);
+            float py = peer_box.top() + 20.0F;
+            DrawTextBox(canvas, "Peer endpoint (ip:port)", fonts.small, palette.text_secondary,
+                        SkRect::MakeXYWH(gx, py, gw, 14.0F));
+            py += 16.0F;
+            peer_rect_ = SkRect::MakeXYWH(gx, py, gw - 96.0F, 26.0F);
+            add_peer_btn_ = SkRect::MakeXYWH(peer_rect_.right() + 8.0F, py, 88.0F, 26.0F);
+            DrawSearchInput(canvas, peer_rect_, peer_input_, fonts.body, palette, cursor_visible);
+            DrawToolbarButton(canvas, add_peer_btn_, "Add Peer", fonts.body, palette,
+                              add_peer_btn_.contains(mouse_x_, mouse_y_), false, true);
+        }
     } else {
         const bool is_tr = (active_tab_ == Tab::Trackers);
         TextInputState& input = is_tr ? tracker_input_ : webseed_input_;
@@ -204,52 +312,62 @@ void TorrentOptionsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, cons
         SkRect& add_btn = is_tr ? add_tracker_btn_ : add_webseed_btn_;
         SkRect& rem_btn = is_tr ? remove_tracker_btn_ : remove_webseed_btn_;
 
-        in_rect = SkRect::MakeXYWH(content.left(), y, content.width() - 180.0F, 32.0F);
-        add_btn = SkRect::MakeXYWH(in_rect.right() + 8.0F, y, 80.0F, 32.0F);
-        rem_btn = SkRect::MakeXYWH(add_btn.right() + 8.0F, y, 84.0F, 32.0F);
-        DrawSearchInput(canvas, in_rect, input, body_font, palette, cursor_visible);
-        DrawToolbarButton(canvas, add_btn, "Add", body_font, palette,
+        in_rect = SkRect::MakeXYWH(inner.left(), inner.top(), inner.width() - 172.0F, 26.0F);
+        add_btn = SkRect::MakeXYWH(in_rect.right() + 8.0F, inner.top(), 76.0F, 26.0F);
+        rem_btn = SkRect::MakeXYWH(add_btn.right() + 8.0F, inner.top(), 80.0F, 26.0F);
+        DrawSearchInput(canvas, in_rect, input, fonts.body, palette, cursor_visible);
+        DrawToolbarButton(canvas, add_btn, "Add", fonts.body, palette,
                           add_btn.contains(mouse_x_, mouse_y_), false, true);
-        DrawToolbarButton(canvas, rem_btn, "Remove", body_font, palette,
+        DrawToolbarButton(canvas, rem_btn, "Remove", fonts.body, palette,
                           rem_btn.contains(mouse_x_, mouse_y_) && sel.has_value(), false,
                           sel.has_value());
-        y += 42.0F;
 
-        list_rect_ = SkRect::MakeLTRB(content.left(), y, content.right(), ok_btn_.top() - 28.0F);
-        const SkRRect frame = SkRRect::MakeRectXY(list_rect_, 2.0F, 2.0F);
-        SkPaint lbg;
-        lbg.setColor(ToSkColor(palette.bg_canvas));
-        canvas->drawRRect(frame, lbg);
-        SkPaint lborder;
-        lborder.setAntiAlias(true);
-        lborder.setStyle(SkPaint::kStroke_Style);
-        lborder.setStrokeWidth(1.0F);
-        lborder.setColor(ToSkColor(palette.border_subtle));
-        canvas->drawRRect(frame, lborder);
+        const SkRect outer_list =
+            SkRect::MakeLTRB(inner.left(), in_rect.bottom() + 8.0F, inner.right(), inner.bottom());
+        DrawInsetListFrame(canvas, outer_list, palette);
 
-        constexpr float kRowH = 26.0F;
+        constexpr float kHdrH = 22.0F;
+        const SkRect hdr_rect =
+            SkRect::MakeLTRB(outer_list.left() + 1.0F, outer_list.top() + 1.0F,
+                             outer_list.right() - 1.0F, outer_list.top() + 1.0F + kHdrH);
+        SkPaint hdr_bg;
+        hdr_bg.setColor(ToSkColor(palette.bg_sidebar));
+        canvas->drawRect(hdr_rect, hdr_bg);
+        SkPaint hdr_line;
+        hdr_line.setColor(ToSkColor(palette.border_subtle));
+        canvas->drawLine(hdr_rect.left(), hdr_rect.bottom(), hdr_rect.right(), hdr_rect.bottom(),
+                         hdr_line);
+        DrawTextBox(canvas, is_tr ? "Tracker URL" : "WebSeed URL", fonts.small,
+                    palette.text_secondary,
+                    SkRect::MakeLTRB(hdr_rect.left() + 8.0F, hdr_rect.top(),
+                                     hdr_rect.right() - 8.0F, hdr_rect.bottom()),
+                    TextAlign::Left, true);
+
+        list_rect_ = SkRect::MakeLTRB(outer_list.left() + 1.0F, hdr_rect.bottom(),
+                                      outer_list.right() - 1.0F, outer_list.bottom() - 1.0F);
+
+        constexpr float kRowH = 22.0F;
         list_scroll_.SetBounds(static_cast<float>(items.size()) * kRowH, list_rect_.height());
         const auto vis =
             ComputeVisibleRows(items.size(), kRowH, list_scroll_.offset_y, list_rect_.height());
 
         canvas->save();
-        canvas->clipRRect(frame, true);
+        canvas->clipRect(list_rect_);
         if (items.empty()) {
             DrawTextBox(canvas, is_tr ? "No trackers configured" : "No WebSeeds configured",
-                        body_font, palette.text_muted, list_rect_, TextAlign::Center, true);
+                        fonts.body, palette.text_muted, list_rect_, TextAlign::Center, true);
         }
         for (std::size_t i = vis.first; i < vis.last_exclusive; ++i) {
             const float ry =
                 list_rect_.top() + static_cast<float>(i) * kRowH - list_scroll_.offset_y;
-            const SkRect row =
-                SkRect::MakeXYWH(list_rect_.left() + 4.0F, ry, list_rect_.width() - 8.0F, kRowH);
+            const SkRect row = SkRect::MakeXYWH(list_rect_.left(), ry, list_rect_.width(), kRowH);
             if (sel.has_value() && *sel == i) {
                 SkPaint sbg;
                 sbg.setColor(ToSkColor(palette.bg_selected));
-                canvas->drawRRect(SkRRect::MakeRectXY(row, 2.0F, 2.0F), sbg);
+                canvas->drawRect(row, sbg);
             }
             DrawTextBox(
-                canvas, items[i], body_font,
+                canvas, items[i], fonts.body,
                 (sel.has_value() && *sel == i) ? palette.text_on_accent : palette.text_primary,
                 SkRect::MakeLTRB(row.left() + 8.0F, row.top(), row.right() - 8.0F, row.bottom()),
                 TextAlign::Left, true);
@@ -257,18 +375,21 @@ void TorrentOptionsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, cons
         canvas->restore();
     }
 
+    DrawClassicDialogFooter(canvas, win_w, win_h, palette);
+    const auto [cancel_r, ok_r] = ComputeDialogFooterButtons(win_w, win_h);
+    cancel_btn_ = ToSkRect(cancel_r);
+    ok_btn_ = ToSkRect(ok_r);
+
     if (!error_text_.empty()) {
-        DrawTextBox(canvas, error_text_, body_font, palette.status_error,
-                    SkRect::MakeLTRB(content.left(), ok_btn_.top(), cancel_btn_.left() - 8.0F,
-                                     ok_btn_.bottom()),
+        DrawTextBox(canvas, error_text_, fonts.small, palette.status_error,
+                    SkRect::MakeLTRB(DialogMetrics::kMargin, ok_btn_.top(),
+                                     cancel_btn_.left() - 8.0F, ok_btn_.bottom()),
                     TextAlign::Left, true);
     }
 
-    DrawDialogFooter(canvas, content, ok_btn_.top() - 12.0F, palette);
-
-    DrawToolbarButton(canvas, cancel_btn_, "Cancel", body_font, palette,
+    DrawToolbarButton(canvas, cancel_btn_, "Cancel", fonts.body, palette,
                       cancel_btn_.contains(mouse_x_, mouse_y_), false, true);
-    DrawToolbarButton(canvas, ok_btn_, "Save", body_font, palette,
+    DrawToolbarButton(canvas, ok_btn_, "Save", fonts.body, palette,
                       ok_btn_.contains(mouse_x_, mouse_y_), false, true, true);
 }
 
@@ -278,7 +399,13 @@ bool TorrentOptionsDialog::OnMouseMove(float x, float y) {
     }
     mouse_x_ = x;
     mouse_y_ = y;
-    hovered_tab_ = HitTestTabBar(tab_bar_rect_, kOptionTabs.size(), x, y);
+    hovered_tab_.reset();
+    for (std::size_t i = 0; i < 3; ++i) {
+        if (tab_rects_[i].contains(x, y)) {
+            hovered_tab_ = i;
+            break;
+        }
+    }
     return true;
 }
 
@@ -291,8 +418,12 @@ CursorShape TorrentOptionsDialog::CursorForPoint(float x, float y) const noexcep
         tracker_rect_.contains(x, y) || webseed_rect_.contains(x, y)) {
         return CursorShape::IBeam;
     }
-    if (HitTestTabBar(tab_bar_rect_, kOptionTabs.size(), x, y).has_value() ||
-        ok_btn_.contains(x, y) || cancel_btn_.contains(x, y) || add_peer_btn_.contains(x, y) ||
+    for (const SkRect& r : tab_rects_) {
+        if (r.contains(x, y)) {
+            return CursorShape::Hand;
+        }
+    }
+    if (ok_btn_.contains(x, y) || cancel_btn_.contains(x, y) || add_peer_btn_.contains(x, y) ||
         add_tracker_btn_.contains(x, y) || remove_tracker_btn_.contains(x, y) ||
         add_webseed_btn_.contains(x, y) || remove_webseed_btn_.contains(x, y) ||
         list_rect_.contains(x, y)) {
@@ -308,11 +439,13 @@ bool TorrentOptionsDialog::OnMouseDown(float x, float y) {
     mouse_x_ = x;
     mouse_y_ = y;
 
-    if (const auto hit_tab = HitTestTabBar(tab_bar_rect_, kOptionTabs.size(), x, y)) {
-        active_tab_ = static_cast<Tab>(*hit_tab);
-        list_scroll_ = {};
-        BlurAll();
-        return true;
+    for (std::size_t i = 0; i < 3; ++i) {
+        if (tab_rects_[i].contains(x, y)) {
+            active_tab_ = static_cast<Tab>(i);
+            list_scroll_ = {};
+            BlurAll();
+            return true;
+        }
     }
     if (dl_rect_.contains(x, y)) {
         BlurAll();
@@ -391,7 +524,7 @@ bool TorrentOptionsDialog::OnMouseDown(float x, float y) {
         return true;
     }
     if (list_rect_.contains(x, y)) {
-        constexpr float kRowH = 26.0F;
+        constexpr float kRowH = 22.0F;
         const float rel_y = y - list_rect_.top() + list_scroll_.offset_y;
         const auto idx = static_cast<std::size_t>(std::max(0.0F, rel_y) / kRowH);
         if (active_tab_ == Tab::Trackers && idx < trackers_.size()) {
@@ -424,6 +557,34 @@ bool TorrentOptionsDialog::OnMouseWheel(float delta_y) {
 
 void TorrentOptionsDialog::TrySave(bool close_after) {
     TorrentOptionsSubmission sub;
+    if (is_batch_) {
+        sub.is_batch = true;
+        sub.batch_ids = batch_ids_;
+        if (!dl_input_.text.empty()) {
+            sub.batch_download_limit_bps = ParseUintOr(dl_input_.text, 0) * 1024ULL;
+        }
+        if (!ul_input_.text.empty()) {
+            sub.batch_upload_limit_bps = ParseUintOr(ul_input_.text, 0) * 1024ULL;
+        }
+        if (!ratio_ovr_input_.text.empty()) {
+            try {
+                sub.batch_seed_ratio_override = std::stod(ratio_ovr_input_.text);
+            } catch (...) {
+            }
+        }
+        if (!time_ovr_input_.text.empty()) {
+            try {
+                sub.batch_seed_time_override_minutes =
+                    static_cast<std::int32_t>(std::stoi(time_ovr_input_.text));
+            } catch (...) {
+            }
+        }
+        submission_ = std::move(sub);
+        if (close_after) {
+            Close();
+        }
+        return;
+    }
     sub.torrent_id = torrent_id_;
     sub.download_limit_bps = ParseUintOr(dl_input_.text, 0) * 1024ULL;
     sub.upload_limit_bps = ParseUintOr(ul_input_.text, 0) * 1024ULL;
@@ -464,6 +625,20 @@ bool TorrentOptionsDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
     }
     if (vk == VK_RETURN) {
         TrySave(true);
+        return true;
+    }
+    if (vk == VK_TAB) {
+        if (active_tab_ == Tab::Limits) {
+            const std::array<TextInputState*, 5> inputs{&dl_input_, &ul_input_, &ratio_ovr_input_,
+                                                        &time_ovr_input_, &peer_input_};
+            CycleTextInputFocus(inputs, !shift);
+        } else if (active_tab_ == Tab::Trackers) {
+            const std::array<TextInputState*, 1> inputs{&tracker_input_};
+            CycleTextInputFocus(inputs, !shift);
+        } else {
+            const std::array<TextInputState*, 1> inputs{&webseed_input_};
+            CycleTextInputFocus(inputs, !shift);
+        }
         return true;
     }
     TextInputState* active = FocusedInput();

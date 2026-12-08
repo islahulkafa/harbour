@@ -326,6 +326,80 @@ std::string FormatEta(std::uint64_t seconds) {
     return buf;
 }
 
+std::string FormatDiskCacheMetric(std::uint64_t hits, std::uint64_t misses,
+                                  std::size_t cache_bytes) {
+    const std::uint64_t total = hits + misses;
+    if (total == 0ULL && cache_bytes == 0U) {
+        return "Cache: -";
+    }
+    if (total == 0ULL) {
+        return "Cache: - (" + FormatBytes(cache_bytes) + ")";
+    }
+    const unsigned pct = static_cast<unsigned>((hits * 100ULL + total / 2ULL) / total);
+    return "Cache: " + std::to_string(pct) + "% (" + FormatBytes(cache_bytes) + ")";
+}
+
+std::string FormatSelectionSummary(std::size_t count, std::uint64_t total_bytes) {
+    if (count <= 1U) {
+        return {};
+    }
+    return std::to_string(count) + " selected (" + FormatBytes(total_bytes) + ")";
+}
+
+std::string JoinSelectedStrings(std::span<const std::string_view> items) {
+    std::string out;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (items[i].empty()) {
+            continue;
+        }
+        if (!out.empty()) {
+            out.append("\r\n");
+        }
+        out.append(items[i]);
+    }
+    return out;
+}
+
+BatchTorrentOptionsInit
+ComputeBatchTorrentOptionsInit(std::span<const BatchTorrentOptionValues> items) {
+    BatchTorrentOptionsInit out;
+    if (items.empty()) {
+        return out;
+    }
+    bool same_dl = true;
+    bool same_ul = true;
+    bool same_ratio = true;
+    bool same_time = true;
+    const auto& first = items[0];
+    for (std::size_t i = 1; i < items.size(); ++i) {
+        if (items[i].download_limit_bps != first.download_limit_bps) {
+            same_dl = false;
+        }
+        if (items[i].upload_limit_bps != first.upload_limit_bps) {
+            same_ul = false;
+        }
+        if (std::abs(items[i].seed_ratio_override - first.seed_ratio_override) > 1e-6) {
+            same_ratio = false;
+        }
+        if (items[i].seed_time_override_minutes != first.seed_time_override_minutes) {
+            same_time = false;
+        }
+    }
+    if (same_dl) {
+        out.download_limit_bps = first.download_limit_bps;
+    }
+    if (same_ul) {
+        out.upload_limit_bps = first.upload_limit_bps;
+    }
+    if (same_ratio) {
+        out.seed_ratio_override = first.seed_ratio_override;
+    }
+    if (same_time) {
+        out.seed_time_override_minutes = first.seed_time_override_minutes;
+    }
+    return out;
+}
+
 void DropdownState::Close() noexcept {
     open = false;
     popup_rect = {};
@@ -374,6 +448,53 @@ void LayoutDropdownPopup(DropdownState& state, UiRect trigger, float window_w, f
         state.item_rects.push_back(UiRect{x, y + static_cast<float>(i) * item_h, w, item_h});
     }
     state.open = true;
+}
+
+UiRect ComputeDialogBodyRect(float win_w, float win_h) noexcept {
+    const float w = std::max(40.0F, win_w - 2.0F * DialogMetrics::kMargin);
+    const float h =
+        std::max(40.0F, win_h - DialogMetrics::kMargin - DialogMetrics::kFooterH - 8.0F);
+    return UiRect{DialogMetrics::kMargin, DialogMetrics::kMargin, w, h};
+}
+
+std::pair<UiRect, UiRect> ComputeDialogFooterButtons(float win_w, float win_h, float primary_w,
+                                                     float cancel_w) noexcept {
+    const float btn_y = win_h - DialogMetrics::kFooterH +
+                        (DialogMetrics::kFooterH - DialogMetrics::kButtonH) * 0.5F;
+    const float primary_x = win_w - DialogMetrics::kMargin - primary_w;
+    const float cancel_x = primary_x - 8.0F - cancel_w;
+    return {UiRect{cancel_x, btn_y, cancel_w, DialogMetrics::kButtonH},
+            UiRect{primary_x, btn_y, primary_w, DialogMetrics::kButtonH}};
+}
+
+bool CycleTextInputFocus(std::span<TextInputState* const> inputs, bool reverse) noexcept {
+    if (inputs.empty()) {
+        return false;
+    }
+    std::optional<std::size_t> cur;
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        if (inputs[i] != nullptr && inputs[i]->focused) {
+            cur = i;
+            break;
+        }
+    }
+    const std::size_t n = inputs.size();
+    std::size_t next = 0U;
+    if (cur.has_value()) {
+        next = reverse ? ((*cur + n - 1U) % n) : ((*cur + 1U) % n);
+    } else {
+        next = reverse ? (n - 1U) : 0U;
+    }
+    for (TextInputState* inp : inputs) {
+        if (inp != nullptr) {
+            inp->Blur();
+        }
+    }
+    if (inputs[next] != nullptr) {
+        inputs[next]->Focus(true);
+        return true;
+    }
+    return false;
 }
 
 } // namespace harbour

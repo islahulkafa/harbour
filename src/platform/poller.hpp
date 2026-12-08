@@ -65,9 +65,7 @@ private:
     NativeSocket wakeup_tx_;
     Endpoint wakeup_ep_;
     std::vector<Entry> entries_;
-    std::unique_ptr<std::atomic<bool>> wake_pending_{
-        std::make_unique<std::atomic<bool>>(false)
-    };
+    std::unique_ptr<std::atomic<bool>> wake_pending_{std::make_unique<std::atomic<bool>>(false)};
 };
 
 } // namespace harbour

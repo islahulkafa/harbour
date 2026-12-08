@@ -10,12 +10,12 @@ namespace harbour {
 
 namespace {
 
-[[nodiscard]] bool VerifyPieceBytes(
-    const TorrentMeta& meta,
-    std::uint32_t piece,
-    std::span<const std::byte> piece_bytes,
-    std::vector<Sha256Hash>* out_block_hashes
-) {
+constexpr std::uint32_t kDiskBlockSize = 16384U;
+constexpr std::uint32_t kReadAheadBytes = 128U * 1024U;
+
+[[nodiscard]] bool VerifyPieceBytes(const TorrentMeta& meta, std::uint32_t piece,
+                                    std::span<const std::byte> piece_bytes,
+                                    std::vector<Sha256Hash>* out_block_hashes) {
     if (meta.HasV2()) {
         if (const auto fidx = meta.FileIndexForPiece(piece);
             fidx.has_value() && meta.files[*fidx].pieces_root.has_value()) {
@@ -38,8 +38,8 @@ namespace {
             if (expected_root.has_value()) {
                 auto blocks = ComputeBlockHashes(real_span);
                 const bool ok =
-                    ComputePieceRootFromBlocks(blocks, meta.piece_length, file.length > meta.piece_length) ==
-                    *expected_root;
+                    ComputePieceRootFromBlocks(blocks, meta.piece_length,
+                                               file.length > meta.piece_length) == *expected_root;
                 if (!ok && out_block_hashes != nullptr) {
                     *out_block_hashes = std::move(blocks);
                 }
@@ -55,46 +55,30 @@ namespace {
 
 } // namespace
 
-DiskManager::DiskManager(
-    std::size_t /*io_threads*/,
-    std::size_t cache_bytes_per_torrent,
-    WakeCallback wake_callback
-)
-    : cache_bytes_per_torrent_(cache_bytes_per_torrent),
-      wake_callback_(std::move(wake_callback)),
+DiskManager::DiskManager(std::size_t /*io_threads*/, std::size_t cache_bytes_per_torrent,
+                         WakeCallback wake_callback)
+    : cache_bytes_per_torrent_(cache_bytes_per_torrent), wake_callback_(std::move(wake_callback)),
       pool_(1U) {}
 
-DiskManager::~DiskManager() noexcept {
-    pool_.Shutdown();
-}
+DiskManager::~DiskManager() noexcept { pool_.Shutdown(); }
 
-Result<void> DiskManager::RegisterTorrent(
-    TorrentId id,
-    TorrentMeta meta,
-    std::filesystem::path save_path,
-    std::vector<FilePriority> priorities,
-    bool use_incomplete_ext
-) {
+Result<void> DiskManager::RegisterTorrent(TorrentId id, TorrentMeta meta,
+                                          std::filesystem::path save_path,
+                                          std::vector<FilePriority> priorities,
+                                          bool use_incomplete_ext) {
     if (priorities.empty()) {
         priorities.assign(meta.files.size(), FilePriority::Normal);
     }
-    auto st = std::make_shared<TorrentStorage>(
-        std::move(meta),
-        std::move(save_path),
-        std::move(priorities),
-        cache_bytes_per_torrent_,
-        use_incomplete_ext
-    );
+    auto st = std::make_shared<TorrentStorage>(std::move(meta), std::move(save_path),
+                                               std::move(priorities), cache_bytes_per_torrent_,
+                                               use_incomplete_ext);
     std::scoped_lock lock(registry_mutex_);
     torrents_.insert_or_assign(id, std::move(st));
     return {};
 }
 
-std::filesystem::path DiskManager::ResolvePhysicalPath(
-    TorrentStorage& st,
-    std::size_t file_index,
-    bool for_write
-) const {
+std::filesystem::path DiskManager::ResolvePhysicalPath(TorrentStorage& st, std::size_t file_index,
+                                                       bool for_write) const {
     const std::filesystem::path final_path =
         st.save_path / st.mapper.Meta().files[file_index].relative_path;
     if (!st.use_incomplete_ext ||
@@ -160,10 +144,8 @@ void DiskManager::UpdatePriorities(TorrentId id, std::vector<FilePriority> prior
     });
 }
 
-void DiskManager::AsyncUpdatePieceLayers(
-    TorrentId id,
-    std::map<Sha256Hash, std::vector<Sha256Hash>> layers
-) {
+void DiskManager::AsyncUpdatePieceLayers(TorrentId id,
+                                         std::map<Sha256Hash, std::vector<Sha256Hash>> layers) {
     pool_.Enqueue([this, id, layers = std::move(layers)]() mutable {
         std::shared_ptr<TorrentStorage> st;
         {
@@ -213,13 +195,11 @@ void DiskManager::ClearPieceCache(TorrentId id, std::uint32_t piece) {
     fut.wait();
 }
 
-Result<void> DiskManager::WriteRangeToStorage(
-    TorrentStorage& st,
-    std::uint32_t piece,
-    std::uint32_t offset,
-    std::span<const std::byte> data
-) {
-    const auto slices = st.mapper.MapPieceRange(piece, offset, static_cast<std::uint32_t>(data.size()));
+Result<void> DiskManager::WriteRangeToStorage(TorrentStorage& st, std::uint32_t piece,
+                                              std::uint32_t offset,
+                                              std::span<const std::byte> data) {
+    const auto slices =
+        st.mapper.MapPieceRange(piece, offset, static_cast<std::uint32_t>(data.size()));
     std::size_t cursor = 0;
 
     for (const auto& s : slices) {
@@ -229,9 +209,8 @@ Result<void> DiskManager::WriteRangeToStorage(
             continue;
         }
 
-        const FilePriority prio = s.file_index < st.priorities.size()
-            ? st.priorities[s.file_index]
-            : FilePriority::Normal;
+        const FilePriority prio = s.file_index < st.priorities.size() ? st.priorities[s.file_index]
+                                                                      : FilePriority::Normal;
 
         if (prio == FilePriority::Skip) {
             if (!st.parts_file.has_value()) {
@@ -246,6 +225,7 @@ Result<void> DiskManager::WriteRangeToStorage(
             }
             const std::uint64_t global_off =
                 st.mapper.Meta().files[s.file_index].offset + s.file_offset;
+            write_syscalls_.fetch_add(1U, std::memory_order_relaxed);
             auto wr = st.parts_file->WriteAt(global_off, chunk);
             if (!wr) {
                 return std::unexpected(wr.error());
@@ -263,6 +243,7 @@ Result<void> DiskManager::WriteRangeToStorage(
                 }
                 st.files[s.file_index] = std::move(*f);
             }
+            write_syscalls_.fetch_add(1U, std::memory_order_relaxed);
             auto wr = st.files[s.file_index]->WriteAt(s.file_offset, chunk);
             if (!wr) {
                 return std::unexpected(wr.error());
@@ -272,27 +253,45 @@ Result<void> DiskManager::WriteRangeToStorage(
     return {};
 }
 
-Result<std::vector<std::byte>> DiskManager::ReadRangeFromStorage(
-    TorrentStorage& st,
-    std::uint32_t piece,
-    std::uint32_t offset,
-    std::uint32_t length,
-    bool read_only_existing
-) {
+Result<void> DiskManager::FlushBlocksCoalesced(TorrentStorage& st,
+                                               std::vector<CachedBlock> blocks) {
+    if (blocks.empty()) {
+        return {};
+    }
+    const auto spans = CoalesceBlockRuns(std::move(blocks));
+    std::optional<Error> first_err;
+    for (const auto& span : spans) {
+        if (auto wr = WriteRangeToStorage(st, span.piece, span.offset, span.data); !wr) {
+            if (!first_err) {
+                first_err = wr.error();
+            }
+        } else {
+            coalesced_blocks_written_.fetch_add(span.block_count, std::memory_order_relaxed);
+        }
+    }
+    if (first_err) {
+        return std::unexpected(*first_err);
+    }
+    return {};
+}
+
+Result<std::vector<std::byte>>
+DiskManager::ReadRangeFromStorage(TorrentStorage& st, std::uint32_t piece, std::uint32_t offset,
+                                  std::uint32_t length, bool read_only_existing) {
     std::vector<std::byte> out(length, std::byte{0});
     const auto slices = st.mapper.MapPieceRange(piece, offset, length);
     std::size_t cursor = 0;
 
     for (const auto& s : slices) {
-        const auto dst = std::span<std::byte>(out.data() + cursor, static_cast<std::size_t>(s.length));
+        const auto dst =
+            std::span<std::byte>(out.data() + cursor, static_cast<std::size_t>(s.length));
         cursor += static_cast<std::size_t>(s.length);
         if (s.is_pad) {
             continue;
         }
 
-        const FilePriority prio = s.file_index < st.priorities.size()
-            ? st.priorities[s.file_index]
-            : FilePriority::Normal;
+        const FilePriority prio = s.file_index < st.priorities.size() ? st.priorities[s.file_index]
+                                                                      : FilePriority::Normal;
 
         if (prio == FilePriority::Skip) {
             if (!st.parts_file.has_value()) {
@@ -310,6 +309,7 @@ Result<std::vector<std::byte>> DiskManager::ReadRangeFromStorage(
             }
             const std::uint64_t global_off =
                 st.mapper.Meta().files[s.file_index].offset + s.file_offset;
+            read_syscalls_.fetch_add(1U, std::memory_order_relaxed);
             auto rd = st.parts_file->ReadAt(global_off, dst);
             if (!rd || *rd != dst.size()) {
                 return MakeError(ErrorCode::IoError, "Short read from boundary parts file");
@@ -320,14 +320,14 @@ Result<std::vector<std::byte>> DiskManager::ReadRangeFromStorage(
                 if (read_only_existing && !std::filesystem::exists(full_path)) {
                     return MakeError(ErrorCode::NotFound, "File does not exist on disk");
                 }
-                auto f = read_only_existing
-                    ? NativeFile::OpenReadOnly(full_path)
-                    : NativeFile::OpenReadWrite(full_path, false);
+                auto f = read_only_existing ? NativeFile::OpenReadOnly(full_path)
+                                            : NativeFile::OpenReadWrite(full_path, false);
                 if (!f) {
                     return std::unexpected(f.error());
                 }
                 st.files[s.file_index] = std::move(*f);
             }
+            read_syscalls_.fetch_add(1U, std::memory_order_relaxed);
             auto rd = st.files[s.file_index]->ReadAt(s.file_offset, dst);
             if (!rd || *rd != dst.size()) {
                 return MakeError(ErrorCode::IoError, "Short read from torrent file");
@@ -337,32 +337,49 @@ Result<std::vector<std::byte>> DiskManager::ReadRangeFromStorage(
     return out;
 }
 
-Result<std::vector<std::byte>> DiskManager::AssemblePiece(
-    TorrentStorage& st,
-    std::uint32_t piece,
-    bool read_only_existing
-) {
+Result<std::vector<std::byte>> DiskManager::AssemblePiece(TorrentStorage& st, std::uint32_t piece,
+                                                          bool read_only_existing) {
     const std::uint32_t p_size = st.mapper.Meta().PieceSize(piece);
     if (p_size == 0U) {
         return MakeError(ErrorCode::OutOfRange, "Invalid piece index");
     }
 
-    // Flush dirty blocks for this piece first so storage reflects latest cached bytes
-    const auto dirty = st.cache.TakePieceDirty(piece);
-    for (const auto& blk : dirty) {
-        if (auto wr = WriteRangeToStorage(st, blk.piece, blk.offset, blk.data); !wr) {
-            return std::unexpected(wr.error());
+    if (auto wr = FlushBlocksCoalesced(st, st.cache.TakePieceDirty(piece)); !wr) {
+        return std::unexpected(wr.error());
+    }
+
+    const auto cached_blocks = st.cache.CollectPieceBlocks(piece);
+    if (!cached_blocks.empty()) {
+        std::vector<std::byte> out(p_size);
+        std::uint32_t cursor = 0U;
+        for (const auto& blk : cached_blocks) {
+            if (blk.offset > cursor || blk.data.empty()) {
+                break;
+            }
+            const std::uint64_t blk_end = static_cast<std::uint64_t>(blk.offset) + blk.data.size();
+            if (blk_end <= cursor) {
+                continue;
+            }
+            const std::size_t skip = static_cast<std::size_t>(cursor - blk.offset);
+            const std::size_t avail = blk.data.size() - skip;
+            const std::size_t copy_len =
+                std::min<std::size_t>(avail, static_cast<std::size_t>(p_size - cursor));
+            std::copy_n(blk.data.begin() + static_cast<std::ptrdiff_t>(skip), copy_len,
+                        out.begin() + static_cast<std::ptrdiff_t>(cursor));
+            cursor += static_cast<std::uint32_t>(copy_len);
+            if (cursor == p_size) {
+                zero_readback_verifies_.fetch_add(1U, std::memory_order_relaxed);
+                return out;
+            }
         }
     }
+
+    disk_readback_verifies_.fetch_add(1U, std::memory_order_relaxed);
     return ReadRangeFromStorage(st, piece, 0U, p_size, read_only_existing);
 }
 
-void DiskManager::AsyncWriteBlock(
-    TorrentId id,
-    std::uint32_t piece,
-    std::uint32_t offset,
-    std::vector<std::byte> data
-) {
+void DiskManager::AsyncWriteBlock(TorrentId id, std::uint32_t piece, std::uint32_t offset,
+                                  std::vector<std::byte> data) {
     pool_.Enqueue([this, id, piece, offset, buf = std::move(data)]() mutable {
         std::shared_ptr<TorrentStorage> st;
         {
@@ -377,22 +394,15 @@ void DiskManager::AsyncWriteBlock(
 
         std::optional<Error> err;
         auto evicted = st->cache.Put(piece, offset, std::move(buf), true);
-        for (const auto& blk : evicted) {
-            if (auto wr = WriteRangeToStorage(*st, blk.piece, blk.offset, blk.data); !wr && !err) {
-                err = wr.error();
-            }
+        if (auto wr = FlushBlocksCoalesced(*st, std::move(evicted)); !wr) {
+            err = wr.error();
         }
         PushCompletion(DiskWriteResult{id, piece, offset, std::move(err)});
     });
 }
 
-void DiskManager::AsyncReadBlock(
-    TorrentId id,
-    std::uint32_t piece,
-    std::uint32_t offset,
-    std::uint32_t length,
-    std::uint64_t request_tag
-) {
+void DiskManager::AsyncReadBlock(TorrentId id, std::uint32_t piece, std::uint32_t offset,
+                                 std::uint32_t length, std::uint64_t request_tag) {
     pool_.Enqueue([this, id, piece, offset, length, request_tag]() {
         std::shared_ptr<TorrentStorage> st;
         {
@@ -402,26 +412,69 @@ void DiskManager::AsyncReadBlock(
             }
         }
         if (!st) {
-            PushCompletion(DiskReadResult{
-                id,
-                piece,
-                offset,
-                request_tag,
-                MakeError(ErrorCode::NotFound, "Torrent not registered")
-            });
+            PushCompletion(
+                DiskReadResult{id, piece, offset, request_tag,
+                               MakeError(ErrorCode::NotFound, "Torrent not registered")});
             return;
         }
 
-        if (auto cached = st->cache.Get(piece, offset); cached.has_value() && cached->size() == length) {
+        if (auto cached = st->cache.Get(piece, offset);
+            cached.has_value() && cached->size() == length) {
+            cache_hits_.fetch_add(1U, std::memory_order_relaxed);
             PushCompletion(DiskReadResult{id, piece, offset, request_tag, std::move(*cached)});
             return;
         }
 
-        auto res = ReadRangeFromStorage(*st, piece, offset, length, true);
-        if (res.has_value()) {
-            (void)st->cache.Put(piece, offset, *res, false);
+        cache_misses_.fetch_add(1U, std::memory_order_relaxed);
+        const std::uint32_t p_size = st->mapper.Meta().PieceSize(piece);
+        if (p_size == 0U || offset >= p_size || length == 0U ||
+            static_cast<std::uint64_t>(offset) + length > p_size) {
+            PushCompletion(
+                DiskReadResult{id, piece, offset, request_tag,
+                               MakeError(ErrorCode::OutOfRange, "Read range out of piece bounds")});
+            return;
         }
-        PushCompletion(DiskReadResult{id, piece, offset, request_tag, std::move(res)});
+
+        const std::uint32_t fetch_len = std::min<std::uint32_t>(
+            p_size - offset, std::max<std::uint32_t>(length, kReadAheadBytes));
+        auto res = ReadRangeFromStorage(*st, piece, offset, fetch_len, true);
+        if (!res.has_value() && fetch_len > length) {
+            res = ReadRangeFromStorage(*st, piece, offset, length, true);
+        }
+        if (!res.has_value()) {
+            PushCompletion(DiskReadResult{id, piece, offset, request_tag, std::move(res)});
+            return;
+        }
+
+        if (res->size() == length) {
+            auto evicted = st->cache.Put(piece, offset, *res, false);
+            (void)FlushBlocksCoalesced(*st, std::move(evicted));
+            PushCompletion(DiskReadResult{id, piece, offset, request_tag, std::move(*res)});
+            return;
+        }
+
+        std::vector<std::byte> requested(res->begin(),
+                                         res->begin() + static_cast<std::ptrdiff_t>(length));
+        std::size_t pos = 0U;
+        std::uint64_t prefetched = 0U;
+        while (pos < res->size()) {
+            const std::uint32_t chunk_len = static_cast<std::uint32_t>(
+                std::min<std::size_t>(kDiskBlockSize, res->size() - pos));
+            std::vector<std::byte> chunk(res->begin() + static_cast<std::ptrdiff_t>(pos),
+                                         res->begin() +
+                                             static_cast<std::ptrdiff_t>(pos + chunk_len));
+            auto evicted = st->cache.Put(piece, offset + static_cast<std::uint32_t>(pos),
+                                         std::move(chunk), false);
+            (void)FlushBlocksCoalesced(*st, std::move(evicted));
+            if (pos > 0U) {
+                ++prefetched;
+            }
+            pos += chunk_len;
+        }
+        if (prefetched > 0U) {
+            read_ahead_blocks_.fetch_add(prefetched, std::memory_order_relaxed);
+        }
+        PushCompletion(DiskReadResult{id, piece, offset, request_tag, std::move(requested)});
     });
 }
 
@@ -439,12 +492,7 @@ void DiskManager::AsyncVerifyPiece(TorrentId id, std::uint32_t piece) {
         }
         if (piece >= st->mapper.Meta().PieceCount()) {
             PushCompletion(DiskVerifyResult{
-                id,
-                piece,
-                false,
-                Error(ErrorCode::OutOfRange, "Piece index out of range"),
-                {}
-            });
+                id, piece, false, Error(ErrorCode::OutOfRange, "Piece index out of range"), {}});
             return;
         }
 
@@ -462,11 +510,8 @@ void DiskManager::AsyncVerifyPiece(TorrentId id, std::uint32_t piece) {
     });
 }
 
-void DiskManager::AsyncComputePieceBlockHashes(
-    TorrentId id,
-    std::uint32_t piece,
-    std::uint64_t request_tag
-) {
+void DiskManager::AsyncComputePieceBlockHashes(TorrentId id, std::uint32_t piece,
+                                               std::uint64_t request_tag) {
     pool_.Enqueue([this, id, piece, request_tag]() {
         std::shared_ptr<TorrentStorage> st;
         {
@@ -477,13 +522,13 @@ void DiskManager::AsyncComputePieceBlockHashes(
         }
         if (!st) {
             PushCompletion(DiskBlockHashesResult{
-                id, piece, request_tag, MakeError(ErrorCode::NotFound, "Torrent not registered")
-            });
+                id, piece, request_tag, MakeError(ErrorCode::NotFound, "Torrent not registered")});
             return;
         }
         auto bytes = AssemblePiece(*st, piece, true);
         if (!bytes) {
-            PushCompletion(DiskBlockHashesResult{id, piece, request_tag, std::unexpected(bytes.error())});
+            PushCompletion(
+                DiskBlockHashesResult{id, piece, request_tag, std::unexpected(bytes.error())});
             return;
         }
         const auto& meta = st->mapper.Meta();
@@ -496,8 +541,8 @@ void DiskManager::AsyncComputePieceBlockHashes(
             real_len = static_cast<std::size_t>(std::min<std::uint64_t>(bytes->size(), file_rem));
         }
         PushCompletion(DiskBlockHashesResult{
-            id, piece, request_tag, ComputeBlockHashes(std::span<const std::byte>(bytes->data(), real_len))
-        });
+            id, piece, request_tag,
+            ComputeBlockHashes(std::span<const std::byte>(bytes->data(), real_len))});
     });
 }
 
@@ -514,10 +559,7 @@ void DiskManager::AsyncCheckExistingData(TorrentId id) {
             return;
         }
 
-        const auto dirty = st->cache.DrainDirty();
-        for (const auto& blk : dirty) {
-            (void)WriteRangeToStorage(*st, blk.piece, blk.offset, blk.data);
-        }
+        (void)FlushBlocksCoalesced(*st, st->cache.DrainDirty());
 
         const std::uint32_t count = st->mapper.Meta().PieceCount();
         std::vector<bool> have(count, false);
@@ -545,11 +587,8 @@ void DiskManager::AsyncFlushTorrent(TorrentId id) {
         }
 
         std::optional<Error> err;
-        const auto dirty = st->cache.DrainDirty();
-        for (const auto& blk : dirty) {
-            if (auto wr = WriteRangeToStorage(*st, blk.piece, blk.offset, blk.data); !wr && !err) {
-                err = wr.error();
-            }
+        if (auto wr = FlushBlocksCoalesced(*st, st->cache.DrainDirty()); !wr) {
+            err = wr.error();
         }
         for (auto& f : st->files) {
             if (f.has_value()) {
@@ -580,12 +619,9 @@ void DiskManager::AsyncMoveTorrent(TorrentId id, std::filesystem::path new_save_
             return;
         }
 
-        const auto dirty = st->cache.DrainDirty();
-        for (const auto& blk : dirty) {
-            if (auto wr = WriteRangeToStorage(*st, blk.piece, blk.offset, blk.data); !wr) {
-                PushCompletion(DiskMoveResult{id, std::move(dst_root), wr.error()});
-                return;
-            }
+        if (auto wr = FlushBlocksCoalesced(*st, st->cache.DrainDirty()); !wr) {
+            PushCompletion(DiskMoveResult{id, std::move(dst_root), wr.error()});
+            return;
         }
 
         for (auto& f : st->files) {
@@ -620,7 +656,8 @@ void DiskManager::AsyncMoveTorrent(TorrentId id, std::filesystem::path new_save_
                 items.push_back(MoveItem{final_src, dst_root / f.relative_path, false});
             } else if (std::filesystem::exists(inc_src, ec)) {
                 std::filesystem::path dst_path = dst_root / f.relative_path;
-                if (st->use_incomplete_ext && i < st->file_finalized.size() && !st->file_finalized[i]) {
+                if (st->use_incomplete_ext && i < st->file_finalized.size() &&
+                    !st->file_finalized[i]) {
                     dst_path += ".!hb";
                 }
                 items.push_back(MoveItem{inc_src, std::move(dst_path), false});
@@ -637,9 +674,8 @@ void DiskManager::AsyncMoveTorrent(TorrentId id, std::filesystem::path new_save_
         for (auto& item : items) {
             std::filesystem::create_directories(item.dst.parent_path(), ec);
             if (ec) {
-                PushCompletion(DiskMoveResult{
-                    id, std::move(dst_root), Error{ErrorCode::IoError, ec.message()}
-                });
+                PushCompletion(DiskMoveResult{id, std::move(dst_root),
+                                              Error{ErrorCode::IoError, ec.message()}});
                 return;
             }
             std::filesystem::rename(item.src, item.dst, ec);
@@ -648,9 +684,8 @@ void DiskManager::AsyncMoveTorrent(TorrentId id, std::filesystem::path new_save_
                 continue;
             }
             std::error_code copy_ec;
-            std::filesystem::copy_file(
-                item.src, item.dst, std::filesystem::copy_options::overwrite_existing, copy_ec
-            );
+            std::filesystem::copy_file(item.src, item.dst,
+                                       std::filesystem::copy_options::overwrite_existing, copy_ec);
             if (copy_ec) {
                 for (auto it = moved.rbegin(); it != moved.rend(); ++it) {
                     std::error_code rb_ec;
@@ -660,9 +695,8 @@ void DiskManager::AsyncMoveTorrent(TorrentId id, std::filesystem::path new_save_
                         std::filesystem::rename(it->dst, it->src, rb_ec);
                     }
                 }
-                PushCompletion(DiskMoveResult{
-                    id, std::move(dst_root), Error{ErrorCode::IoError, copy_ec.message()}
-                });
+                PushCompletion(DiskMoveResult{id, std::move(dst_root),
+                                              Error{ErrorCode::IoError, copy_ec.message()}});
                 return;
             }
             std::error_code rm_ec;
@@ -738,11 +772,8 @@ void DiskManager::AsyncFinalizeTorrent(TorrentId id) {
     });
 }
 
-void DiskManager::AsyncRenameFile(
-    TorrentId id,
-    std::size_t file_index,
-    std::filesystem::path new_relative_path
-) {
+void DiskManager::AsyncRenameFile(TorrentId id, std::size_t file_index,
+                                  std::filesystem::path new_relative_path) {
     pool_.Enqueue([this, id, file_index, dst_rel = std::move(new_relative_path)]() mutable {
         std::shared_ptr<TorrentStorage> st;
         {
@@ -754,17 +785,19 @@ void DiskManager::AsyncRenameFile(
         if (!st) {
             return;
         }
-        if (file_index >= st->mapper.Meta().files.size() || st->mapper.Meta().files[file_index].is_pad) {
-            PushCompletion(DiskRenameFileResult{
-                id, file_index, std::move(dst_rel), Error{ErrorCode::InvalidArgument, "Invalid file index"}
-            });
+        if (file_index >= st->mapper.Meta().files.size() ||
+            st->mapper.Meta().files[file_index].is_pad) {
+            PushCompletion(
+                DiskRenameFileResult{id, file_index, std::move(dst_rel),
+                                     Error{ErrorCode::InvalidArgument, "Invalid file index"}});
             return;
         }
 
         const auto dirty = st->cache.DrainDirty();
         for (const auto& blk : dirty) {
             if (auto wr = WriteRangeToStorage(*st, blk.piece, blk.offset, blk.data); !wr) {
-                PushCompletion(DiskRenameFileResult{id, file_index, std::move(dst_rel), wr.error()});
+                PushCompletion(
+                    DiskRenameFileResult{id, file_index, std::move(dst_rel), wr.error()});
                 return;
             }
         }
@@ -780,8 +813,8 @@ void DiskManager::AsyncRenameFile(
             return;
         }
 
-        const bool use_inc =
-            st->use_incomplete_ext && file_index < st->file_finalized.size() && !st->file_finalized[file_index];
+        const bool use_inc = st->use_incomplete_ext && file_index < st->file_finalized.size() &&
+                             !st->file_finalized[file_index];
         std::filesystem::path src = st->save_path / old_rel;
         std::filesystem::path dst = st->save_path / dst_rel;
         if (use_inc) {
@@ -795,25 +828,23 @@ void DiskManager::AsyncRenameFile(
                 std::filesystem::create_directories(dst.parent_path(), ec);
                 if (ec) {
                     (void)st->mapper.UpdateFilePath(file_index, old_rel);
-                    PushCompletion(DiskRenameFileResult{
-                        id, file_index, std::move(dst_rel), Error{ErrorCode::IoError, ec.message()}
-                    });
+                    PushCompletion(DiskRenameFileResult{id, file_index, std::move(dst_rel),
+                                                        Error{ErrorCode::IoError, ec.message()}});
                     return;
                 }
             }
             if (std::filesystem::exists(dst, ec)) {
                 (void)st->mapper.UpdateFilePath(file_index, old_rel);
                 PushCompletion(DiskRenameFileResult{
-                    id, file_index, std::move(dst_rel), Error{ErrorCode::IoError, "Destination file already exists"}
-                });
+                    id, file_index, std::move(dst_rel),
+                    Error{ErrorCode::IoError, "Destination file already exists"}});
                 return;
             }
             std::filesystem::rename(src, dst, ec);
             if (ec) {
                 (void)st->mapper.UpdateFilePath(file_index, old_rel);
-                PushCompletion(DiskRenameFileResult{
-                    id, file_index, std::move(dst_rel), Error{ErrorCode::IoError, ec.message()}
-                });
+                PushCompletion(DiskRenameFileResult{id, file_index, std::move(dst_rel),
+                                                    Error{ErrorCode::IoError, ec.message()}});
                 return;
             }
         }
@@ -837,6 +868,23 @@ std::vector<DiskCompletion> DiskManager::PopCompletions() {
     std::vector<DiskCompletion> out;
     out.swap(completions_);
     return out;
+}
+
+DiskStats DiskManager::GetStats() const noexcept {
+    DiskStats stats;
+    stats.cache_hits = cache_hits_.load(std::memory_order_relaxed);
+    stats.cache_misses = cache_misses_.load(std::memory_order_relaxed);
+    stats.read_ahead_blocks = read_ahead_blocks_.load(std::memory_order_relaxed);
+    stats.write_syscalls = write_syscalls_.load(std::memory_order_relaxed);
+    stats.coalesced_blocks_written = coalesced_blocks_written_.load(std::memory_order_relaxed);
+    stats.zero_readback_verifies = zero_readback_verifies_.load(std::memory_order_relaxed);
+    stats.disk_readback_verifies = disk_readback_verifies_.load(std::memory_order_relaxed);
+    stats.read_syscalls = read_syscalls_.load(std::memory_order_relaxed);
+    std::scoped_lock lock(registry_mutex_);
+    for (const auto& [_, st] : torrents_) {
+        stats.cache_bytes_used += st->cache.CurrentBytes();
+    }
+    return stats;
 }
 
 } // namespace harbour

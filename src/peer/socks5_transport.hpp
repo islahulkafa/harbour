@@ -13,10 +13,8 @@ namespace harbour {
 
 class Socks5Transport final : public PeerWireTransport {
 public:
-    [[nodiscard]] static Result<Socks5Transport> ConnectNonBlocking(
-        const ProxySettings& proxy,
-        const Endpoint& remote
-    );
+    [[nodiscard]] static Result<Socks5Transport> ConnectNonBlocking(const ProxySettings& proxy,
+                                                                    const Endpoint& remote);
 
     [[nodiscard]] TransportKind Kind() const noexcept override { return TransportKind::Socks5Tcp; }
     [[nodiscard]] NativeSocketHandle NativeHandle() const noexcept override;
@@ -48,13 +46,8 @@ private:
         Closed
     };
 
-    Socks5Transport(
-        NativeSocket socket,
-        Endpoint remote,
-        bool tcp_connected,
-        std::string username,
-        std::string password
-    );
+    Socks5Transport(NativeSocket socket, Endpoint remote, bool tcp_connected, std::string username,
+                    std::string password);
 
     [[nodiscard]] Result<bool> PumpControlTx(Stage next_stage);
     [[nodiscard]] Result<bool> PumpControlRx();

@@ -22,7 +22,9 @@ public:
     explicit IpAddress(V6Bytes v6) noexcept : addr_(v6) {}
 
     [[nodiscard]] static IpAddress AnyV4() noexcept { return IpAddress(V4Bytes{0, 0, 0, 0}); }
-    [[nodiscard]] static IpAddress LoopbackV4() noexcept { return IpAddress(V4Bytes{127, 0, 0, 1}); }
+    [[nodiscard]] static IpAddress LoopbackV4() noexcept {
+        return IpAddress(V4Bytes{127, 0, 0, 1});
+    }
     [[nodiscard]] static IpAddress AnyV6() noexcept { return IpAddress(V6Bytes{}); }
     [[nodiscard]] static IpAddress LoopbackV6() noexcept {
         V6Bytes b{};

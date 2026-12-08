@@ -10,11 +10,7 @@
 
 namespace harbour {
 
-enum class TlsStepStatus {
-    Established,
-    WantRead,
-    WantWrite
-};
+enum class TlsStepStatus { Established, WantRead, WantWrite };
 
 class TlsClientStream {
 public:
@@ -26,10 +22,8 @@ public:
     TlsClientStream(TlsClientStream&&) noexcept;
     TlsClientStream& operator=(TlsClientStream&&) noexcept;
 
-    [[nodiscard]] static Result<TlsClientStream> Create(
-        NativeSocket socket,
-        std::string target_host
-    );
+    [[nodiscard]] static Result<TlsClientStream> Create(NativeSocket socket,
+                                                        std::string target_host);
 
     [[nodiscard]] Result<TlsStepStatus> StepHandshake();
     [[nodiscard]] Result<IoTransfer> Send(std::span<const std::byte> plaintext);

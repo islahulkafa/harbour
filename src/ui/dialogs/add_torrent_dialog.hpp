@@ -4,9 +4,11 @@
 #include "storage/disk_manager.hpp"
 #include "torrent/torrent_meta.hpp"
 #include "ui/layout/animation.hpp"
+#include "ui/layout/file_tree.hpp"
 #include "ui/layout/theme.hpp"
 #include "ui/layout/widget_state.hpp"
 #include "ui/platform/win32_window.hpp"
+#include "ui/widgets/widgets.hpp"
 
 #include "include/core/SkCanvas.h"
 #include "include/core/SkFont.h"
@@ -24,6 +26,7 @@ struct AddTorrentSubmission {
     bool is_magnet{false};
     std::filesystem::path torrent_path;
     std::string magnet_uri;
+    std::optional<TorrentMeta> resolved_meta;
     std::filesystem::path save_dir;
     std::string category;
     std::vector<FilePriority> priorities;
@@ -38,11 +41,15 @@ public:
                      std::vector<CategoryConfig> categories = {});
     void OpenMagnet(std::filesystem::path default_save_dir, std::string initial_text = {},
                     std::vector<CategoryConfig> categories = {});
+    void ApplyMetadataPreview(TorrentMeta meta);
     void Close() noexcept;
 
     [[nodiscard]] bool IsOpen() const noexcept { return mode_ != Mode::Hidden; }
+    [[nodiscard]] bool HasResolvedMetadata() const noexcept { return !meta_.files.empty(); }
+    [[nodiscard]] std::string MagnetInfoHashHex() const;
+    [[nodiscard]] std::string_view MagnetUriText() const noexcept { return magnet_input_.text; }
 
-    void Draw(SkCanvas* canvas, float win_w, float win_h, const SkFont& body_font,
+    void Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFonts& fonts,
               const ThemePalette& palette, bool cursor_visible);
 
     bool OnMouseMove(float x, float y);
@@ -60,12 +67,14 @@ public:
 
 private:
     void TrySubmit();
+    void RebuildFileTree();
 
     Mode mode_{Mode::Hidden};
     std::filesystem::path torrent_path_;
     TorrentMeta meta_;
     std::vector<bool> selected_files_;
     std::vector<AnimatedFloat> file_anims_;
+    FileTreeModel file_tree_;
     std::vector<CategoryConfig> categories_;
     std::size_t selected_category_idx_{0};
     std::filesystem::path default_save_dir_;
@@ -86,8 +95,8 @@ private:
     SkRect file_list_rect_{};
     float mouse_x_{0.0F};
     float mouse_y_{0.0F};
-    float win_w_{540.0F};
-    float win_h_{460.0F};
+    float win_w_{760.0F};
+    float win_h_{440.0F};
     DropdownState dropdown_;
 };
 

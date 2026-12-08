@@ -31,8 +31,7 @@ constexpr void WriteBe16(std::byte* p, std::uint16_t v) noexcept {
 [[nodiscard]] constexpr std::uint16_t ReadBe16(const std::byte* p) noexcept {
     return static_cast<std::uint16_t>(
         (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[0])) << 8U) |
-        static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[1]))
-    );
+        static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[1])));
 }
 
 std::vector<std::byte> MakeSimpleMsg(std::uint8_t id) {
@@ -77,10 +76,14 @@ std::vector<std::byte> EncodeWireMessage(const WireMessage& msg) {
     if (std::holds_alternative<WireKeepAlive>(msg)) {
         return std::vector<std::byte>(4, std::byte{0});
     }
-    if (std::holds_alternative<WireChoke>(msg)) return MakeSimpleMsg(0U);
-    if (std::holds_alternative<WireUnchoke>(msg)) return MakeSimpleMsg(1U);
-    if (std::holds_alternative<WireInterested>(msg)) return MakeSimpleMsg(2U);
-    if (std::holds_alternative<WireNotInterested>(msg)) return MakeSimpleMsg(3U);
+    if (std::holds_alternative<WireChoke>(msg))
+        return MakeSimpleMsg(0U);
+    if (std::holds_alternative<WireUnchoke>(msg))
+        return MakeSimpleMsg(1U);
+    if (std::holds_alternative<WireInterested>(msg))
+        return MakeSimpleMsg(2U);
+    if (std::holds_alternative<WireNotInterested>(msg))
+        return MakeSimpleMsg(3U);
 
     if (const auto* m = std::get_if<WireHave>(&msg)) {
         std::vector<std::byte> out(9);
@@ -182,10 +185,8 @@ std::vector<std::byte> EncodeWireMessage(const WireMessage& msg) {
     return out;
 }
 
-Result<std::optional<WireMessage>> TryDecodeWireMessage(
-    std::span<const std::byte> buffer,
-    std::size_t& consumed
-) {
+Result<std::optional<WireMessage>> TryDecodeWireMessage(std::span<const std::byte> buffer,
+                                                        std::size_t& consumed) {
     consumed = 0;
     if (buffer.size() < 4U) {
         return std::optional<WireMessage>{std::nullopt};
@@ -209,54 +210,54 @@ Result<std::optional<WireMessage>> TryDecodeWireMessage(
 
     switch (id) {
     case 0:
-        if (!payload.empty()) return MakeError(ErrorCode::ProtocolError, "Invalid Choke length");
+        if (!payload.empty())
+            return MakeError(ErrorCode::ProtocolError, "Invalid Choke length");
         return std::optional<WireMessage>{WireChoke{}};
     case 1:
-        if (!payload.empty()) return MakeError(ErrorCode::ProtocolError, "Invalid Unchoke length");
+        if (!payload.empty())
+            return MakeError(ErrorCode::ProtocolError, "Invalid Unchoke length");
         return std::optional<WireMessage>{WireUnchoke{}};
     case 2:
-        if (!payload.empty()) return MakeError(ErrorCode::ProtocolError, "Invalid Interested length");
+        if (!payload.empty())
+            return MakeError(ErrorCode::ProtocolError, "Invalid Interested length");
         return std::optional<WireMessage>{WireInterested{}};
     case 3:
-        if (!payload.empty()) return MakeError(ErrorCode::ProtocolError, "Invalid NotInterested length");
+        if (!payload.empty())
+            return MakeError(ErrorCode::ProtocolError, "Invalid NotInterested length");
         return std::optional<WireMessage>{WireNotInterested{}};
     case 4:
-        if (payload.size() != 4U) return MakeError(ErrorCode::ProtocolError, "Invalid Have length");
+        if (payload.size() != 4U)
+            return MakeError(ErrorCode::ProtocolError, "Invalid Have length");
         return std::optional<WireMessage>{WireHave{ReadBe32(payload.data())}};
     case 5:
         return std::optional<WireMessage>{
-            WireBitfield{std::vector<std::byte>(payload.begin(), payload.end())}
-        };
+            WireBitfield{std::vector<std::byte>(payload.begin(), payload.end())}};
     case 6:
-        if (payload.size() != 12U) return MakeError(ErrorCode::ProtocolError, "Invalid Request length");
+        if (payload.size() != 12U)
+            return MakeError(ErrorCode::ProtocolError, "Invalid Request length");
         return std::optional<WireMessage>{WireRequest{
-            ReadBe32(payload.data()),
-            ReadBe32(payload.data() + 4),
-            ReadBe32(payload.data() + 8)
-        }};
+            ReadBe32(payload.data()), ReadBe32(payload.data() + 4), ReadBe32(payload.data() + 8)}};
     case 7:
-        if (payload.size() < 8U) return MakeError(ErrorCode::ProtocolError, "Invalid Piece length");
-        return std::optional<WireMessage>{WirePiece{
-            ReadBe32(payload.data()),
-            ReadBe32(payload.data() + 4),
-            std::vector<std::byte>(payload.begin() + 8, payload.end())
-        }};
+        if (payload.size() < 8U)
+            return MakeError(ErrorCode::ProtocolError, "Invalid Piece length");
+        return std::optional<WireMessage>{
+            WirePiece{ReadBe32(payload.data()), ReadBe32(payload.data() + 4),
+                      std::vector<std::byte>(payload.begin() + 8, payload.end())}};
     case 8:
-        if (payload.size() != 12U) return MakeError(ErrorCode::ProtocolError, "Invalid Cancel length");
+        if (payload.size() != 12U)
+            return MakeError(ErrorCode::ProtocolError, "Invalid Cancel length");
         return std::optional<WireMessage>{WireCancel{
-            ReadBe32(payload.data()),
-            ReadBe32(payload.data() + 4),
-            ReadBe32(payload.data() + 8)
-        }};
+            ReadBe32(payload.data()), ReadBe32(payload.data() + 4), ReadBe32(payload.data() + 8)}};
     case 9:
-        if (payload.size() != 2U) return MakeError(ErrorCode::ProtocolError, "Invalid Port length");
+        if (payload.size() != 2U)
+            return MakeError(ErrorCode::ProtocolError, "Invalid Port length");
         return std::optional<WireMessage>{WirePort{ReadBe16(payload.data())}};
     case 20:
-        if (payload.empty()) return MakeError(ErrorCode::ProtocolError, "Invalid Extended length");
-        return std::optional<WireMessage>{WireExtended{
-            std::to_integer<std::uint8_t>(payload[0]),
-            std::vector<std::byte>(payload.begin() + 1, payload.end())
-        }};
+        if (payload.empty())
+            return MakeError(ErrorCode::ProtocolError, "Invalid Extended length");
+        return std::optional<WireMessage>{
+            WireExtended{std::to_integer<std::uint8_t>(payload[0]),
+                         std::vector<std::byte>(payload.begin() + 1, payload.end())}};
     case 21: {
         if (payload.size() != 48U) {
             return MakeError(ErrorCode::ProtocolError, "Invalid HashRequest length");

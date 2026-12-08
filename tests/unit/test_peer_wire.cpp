@@ -6,7 +6,10 @@
 #include <span>
 #include <vector>
 
+#include "peer/extension_protocol.hpp"
 #include "peer/peer_codec.hpp"
+#include "peer/peer_connection.hpp"
+#include "peer/tcp_transport.hpp"
 
 TEST(PeerCodecTest, RoundTripsHandshakeAndReservedBits) {
     harbour::PeerHandshake hs;
@@ -20,7 +23,8 @@ TEST(PeerCodecTest, RoundTripsHandshakeAndReservedBits) {
     EXPECT_EQ(encoded[0], std::byte{19});
 
     harbour::PeerHandshake parsed;
-    const auto half = harbour::TryDecodeHandshake(std::span<const std::byte>(encoded).subspan(0, 30), parsed);
+    const auto half =
+        harbour::TryDecodeHandshake(std::span<const std::byte>(encoded).subspan(0, 30), parsed);
     ASSERT_TRUE(half.has_value());
     EXPECT_FALSE(*half);
 
@@ -48,10 +52,7 @@ TEST(PeerCodecTest, DecodesFragmentedAndCoalescedWireFrames) {
     append(harbour::EncodeWireMessage(harbour::WireHave{42}));
     append(harbour::EncodeWireMessage(harbour::WireRequest{3, 16384, 16384}));
     append(harbour::EncodeWireMessage(harbour::WirePiece{
-        3,
-        0,
-        std::vector<std::byte>{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}}
-    }));
+        3, 0, std::vector<std::byte>{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}}}));
 
     // Feed 1 byte at a time into an accumulator and verify exact 5 messages decode
     std::vector<std::byte> rx_buf;
@@ -83,10 +84,9 @@ TEST(PeerCodecTest, DecodesFragmentedAndCoalescedWireFrames) {
 }
 
 TEST(PeerCodecTest, RejectsOversizedFrameAndInvalidBitfieldSpareBits) {
-    const std::array<std::byte, 8> oversized{
-        std::byte{0x01}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},
-        std::byte{0x07}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00}
-    };
+    const std::array<std::byte, 8> oversized{std::byte{0x01}, std::byte{0x00}, std::byte{0x00},
+                                             std::byte{0x00}, std::byte{0x07}, std::byte{0x00},
+                                             std::byte{0x00}, std::byte{0x00}};
     std::size_t consumed = 0;
     EXPECT_FALSE(harbour::TryDecodeWireMessage(oversized, consumed).has_value());
 
@@ -95,4 +95,70 @@ TEST(PeerCodecTest, RejectsOversizedFrameAndInvalidBitfieldSpareBits) {
     const std::array<std::byte, 1> dirty_spare_bf{std::byte{0x81}};
     EXPECT_FALSE(harbour::ValidateBitfield(dirty_spare_bf, 1));
     EXPECT_FALSE(harbour::ValidateBitfield(valid_bf, 9));
+}
+
+TEST(PeerConnectionTest, AdaptivePipelineScalesWithRateAndClampsWhenSnubbed) {
+    auto sock = harbour::NativeSocket::CreateTcp(false);
+    ASSERT_TRUE(sock.has_value());
+    harbour::PeerConnection peer(
+        1,
+        std::make_unique<harbour::TcpTransport>(
+            std::move(*sock), harbour::Endpoint{harbour::IpAddress::LoopbackV4(), 6881}, false),
+        false);
+    EXPECT_EQ(peer.DesiredPipelineDepth(), 16U);
+
+    // ~2 MiB/s -> 1.5s * 2 MiB/s / 16 KiB = 192 blocks
+    peer.RecordDownloadBytes(2ULL * 1024ULL * 1024ULL);
+    peer.TickRates(1.0);
+    peer.RecordDownloadBytes(2ULL * 1024ULL * 1024ULL);
+    peer.TickRates(1.0);
+    EXPECT_GT(peer.DesiredPipelineDepth(), 64U);
+    EXPECT_LE(peer.DesiredPipelineDepth(), 256U);
+
+    peer.snubbed = true;
+    EXPECT_EQ(peer.DesiredPipelineDepth(), 4U);
+}
+
+TEST(MetadataFetcherTest, RecoversFromRejectAndStaleTimeout) {
+    harbour::InfoHash dummy{};
+    harbour::MetadataFetcher fetcher(dummy);
+    fetcher.SetTotalSize(32768U); // 2 pieces
+
+    const auto now = std::chrono::steady_clock::now();
+    const auto p1_reqs = fetcher.PickRequests(101, 2, now);
+    ASSERT_EQ(p1_reqs.size(), 2U);
+
+    fetcher.OnPieceReject(p1_reqs[0], 101);
+    const auto p2_reqs = fetcher.PickRequests(102, 2, now);
+    ASSERT_EQ(p2_reqs.size(), 1U);
+    EXPECT_EQ(p2_reqs[0], p1_reqs[0]);
+
+    fetcher.ExpireStaleRequests(now + std::chrono::seconds(11), std::chrono::seconds(10));
+    const auto p3_reqs = fetcher.PickRequests(103, 2, now + std::chrono::seconds(11));
+    EXPECT_FALSE(p3_reqs.empty());
+}
+
+TEST(PexCodecTest, RoundTripsIpv6Added6AndDropped6) {
+    const auto ip6_a = harbour::IpAddress::Parse("2001:db8::10");
+    const auto ip6_b = harbour::IpAddress::Parse("2001:db8::20");
+    ASSERT_TRUE(ip6_a.has_value() && ip6_b.has_value());
+
+    harbour::PexState pex;
+    const std::vector<harbour::Endpoint> cur1{
+        harbour::Endpoint{*ip6_a, 51413},
+        harbour::Endpoint{harbour::IpAddress::LoopbackV4(), 51414}};
+    const auto msg1 = pex.BuildDeltaMessage(cur1);
+    ASSERT_TRUE(msg1.has_value());
+    const auto parsed1 = harbour::ParsePexMessage(*msg1);
+    ASSERT_TRUE(parsed1.has_value());
+    EXPECT_EQ(parsed1->added.size(), 2U);
+
+    const std::vector<harbour::Endpoint> cur2{harbour::Endpoint{*ip6_b, 51415}};
+    const auto msg2 = pex.BuildDeltaMessage(cur2);
+    ASSERT_TRUE(msg2.has_value());
+    const auto parsed2 = harbour::ParsePexMessage(*msg2);
+    ASSERT_TRUE(parsed2.has_value());
+    ASSERT_EQ(parsed2->added.size(), 1U);
+    EXPECT_TRUE(parsed2->added[0].ip.IsV6());
+    EXPECT_EQ(parsed2->dropped.size(), 2U);
 }

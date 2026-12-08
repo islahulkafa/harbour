@@ -5,8 +5,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace harbour {
@@ -89,8 +91,46 @@ struct DropdownState {
 void LayoutDropdownPopup(DropdownState& state, UiRect trigger, float window_w, float window_h,
                          float item_h = 24.0F, float min_w = 0.0F) noexcept;
 
+struct DialogMetrics {
+    static constexpr float kMargin = 12.0F;
+    static constexpr float kFooterH = 44.0F;
+    static constexpr float kInputH = 26.0F;
+    static constexpr float kButtonH = 28.0F;
+    static constexpr float kGroupPad = 12.0F;
+    static constexpr float kGroupTopOffset = 22.0F;
+    static constexpr float kRowGap = 8.0F;
+    static constexpr float kSectionGap = 10.0F;
+};
+
+[[nodiscard]] UiRect ComputeDialogBodyRect(float win_w, float win_h) noexcept;
+[[nodiscard]] std::pair<UiRect, UiRect> ComputeDialogFooterButtons(float win_w, float win_h,
+                                                                   float primary_w = 92.0F,
+                                                                   float cancel_w = 88.0F) noexcept;
+bool CycleTextInputFocus(std::span<TextInputState* const> inputs, bool reverse) noexcept;
+
 [[nodiscard]] std::string FormatBytes(std::uint64_t bytes);
 [[nodiscard]] std::string FormatSpeed(std::uint64_t bytes_per_sec);
 [[nodiscard]] std::string FormatEta(std::uint64_t seconds);
+[[nodiscard]] std::string FormatDiskCacheMetric(std::uint64_t hits, std::uint64_t misses,
+                                                std::size_t cache_bytes);
+[[nodiscard]] std::string FormatSelectionSummary(std::size_t count, std::uint64_t total_bytes);
+[[nodiscard]] std::string JoinSelectedStrings(std::span<const std::string_view> items);
+
+struct BatchTorrentOptionValues {
+    std::uint64_t download_limit_bps{0};
+    std::uint64_t upload_limit_bps{0};
+    double seed_ratio_override{-1.0};
+    std::int32_t seed_time_override_minutes{-1};
+};
+
+struct BatchTorrentOptionsInit {
+    std::optional<std::uint64_t> download_limit_bps;
+    std::optional<std::uint64_t> upload_limit_bps;
+    std::optional<double> seed_ratio_override;
+    std::optional<std::int32_t> seed_time_override_minutes;
+};
+
+[[nodiscard]] BatchTorrentOptionsInit
+ComputeBatchTorrentOptionsInit(std::span<const BatchTorrentOptionValues> items);
 
 } // namespace harbour

@@ -2,6 +2,7 @@
 
 #include "ui/layout/theme.hpp"
 #include "ui/platform/win32_window.hpp"
+#include "ui/widgets/widgets.hpp"
 
 #include "include/core/SkCanvas.h"
 #include "include/core/SkFont.h"
@@ -18,8 +19,8 @@ public:
 
     [[nodiscard]] bool IsOpen() const noexcept { return open_; }
 
-    void Draw(SkCanvas* canvas, float win_w, float win_h, const SkFont& header_font,
-              const SkFont& body_font, const SkFont& small_font, const ThemePalette& palette);
+    void Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFonts& fonts,
+              const ThemePalette& palette);
 
     bool OnMouseMove(float x, float y);
     bool OnMouseDown(float x, float y);

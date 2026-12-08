@@ -13,11 +13,7 @@
 
 namespace harbour {
 
-enum class KrpcType {
-    Query,
-    Response,
-    Error
-};
+enum class KrpcType { Query, Response, Error };
 
 struct DhtNodeInfo {
     NodeId id{};
@@ -41,50 +37,26 @@ struct KrpcMessage {
 
 class KrpcCodec {
 public:
-    [[nodiscard]] static std::vector<std::byte> BuildPingQuery(
-        std::string_view tx_id,
-        const NodeId& self_id
-    );
-    [[nodiscard]] static std::vector<std::byte> BuildFindNodeQuery(
-        std::string_view tx_id,
-        const NodeId& self_id,
-        const NodeId& target
-    );
-    [[nodiscard]] static std::vector<std::byte> BuildGetPeersQuery(
-        std::string_view tx_id,
-        const NodeId& self_id,
-        const NodeId& info_hash
-    );
-    [[nodiscard]] static std::vector<std::byte> BuildAnnouncePeerQuery(
-        std::string_view tx_id,
-        const NodeId& self_id,
-        const NodeId& info_hash,
-        std::uint16_t port,
-        std::string_view token,
-        bool implied_port = false
-    );
+    [[nodiscard]] static std::vector<std::byte> BuildPingQuery(std::string_view tx_id,
+                                                               const NodeId& self_id);
+    [[nodiscard]] static std::vector<std::byte>
+    BuildFindNodeQuery(std::string_view tx_id, const NodeId& self_id, const NodeId& target);
+    [[nodiscard]] static std::vector<std::byte>
+    BuildGetPeersQuery(std::string_view tx_id, const NodeId& self_id, const NodeId& info_hash);
+    [[nodiscard]] static std::vector<std::byte>
+    BuildAnnouncePeerQuery(std::string_view tx_id, const NodeId& self_id, const NodeId& info_hash,
+                           std::uint16_t port, std::string_view token, bool implied_port = false);
 
-    [[nodiscard]] static std::vector<std::byte> BuildPingResponse(
-        std::string_view tx_id,
-        const NodeId& self_id
-    );
-    [[nodiscard]] static std::vector<std::byte> BuildFindNodeResponse(
-        std::string_view tx_id,
-        const NodeId& self_id,
-        std::span<const DhtNodeInfo> nodes
-    );
-    [[nodiscard]] static std::vector<std::byte> BuildGetPeersResponse(
-        std::string_view tx_id,
-        const NodeId& self_id,
-        std::string_view token,
-        std::span<const Endpoint> peers,
-        std::span<const DhtNodeInfo> nodes
-    );
-    [[nodiscard]] static std::vector<std::byte> BuildErrorResponse(
-        std::string_view tx_id,
-        std::int64_t code,
-        std::string_view msg
-    );
+    [[nodiscard]] static std::vector<std::byte> BuildPingResponse(std::string_view tx_id,
+                                                                  const NodeId& self_id);
+    [[nodiscard]] static std::vector<std::byte>
+    BuildFindNodeResponse(std::string_view tx_id, const NodeId& self_id,
+                          std::span<const DhtNodeInfo> nodes);
+    [[nodiscard]] static std::vector<std::byte>
+    BuildGetPeersResponse(std::string_view tx_id, const NodeId& self_id, std::string_view token,
+                          std::span<const Endpoint> peers, std::span<const DhtNodeInfo> nodes);
+    [[nodiscard]] static std::vector<std::byte>
+    BuildErrorResponse(std::string_view tx_id, std::int64_t code, std::string_view msg);
 
     [[nodiscard]] static Result<KrpcMessage> Parse(std::span<const std::byte> data);
 };

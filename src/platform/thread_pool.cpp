@@ -12,9 +12,7 @@ ThreadPool::ThreadPool(std::size_t thread_count) {
     }
 }
 
-ThreadPool::~ThreadPool() noexcept {
-    Shutdown();
-}
+ThreadPool::~ThreadPool() noexcept { Shutdown(); }
 
 void ThreadPool::Shutdown() noexcept {
     stop_source_.request_stop();

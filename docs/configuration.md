@@ -10,6 +10,7 @@ By default on Windows, the desktop client stores runtime state under `%LOCALAPPD
 | :--- | :--- | :--- |
 | Session settings | Download path, port, limits, proxy, categories, tags, watch folders | `src/session/settings.hpp` |
 | Fast-resume data | Verified piece bitfields, file priorities, v2 piece layers, stats | `src/torrent/resume_data.hpp` |
+| DHT routing cache | Persisted DHT node ID and IPv4/IPv6 contacts (`dht_state.bencode`) | `src/dht/dht_node.hpp` |
 | UI layout state | Window coordinates, maximized flag, split height, sidebar/inspector state, columns | `src/ui/layout/ui_state.hpp` |
 
 ## Session settings reference

@@ -18,13 +18,7 @@
 
 namespace harbour {
 
-enum class PeerState {
-    Connecting,
-    MseHandshaking,
-    Handshaking,
-    Active,
-    Closing
-};
+enum class PeerState { Connecting, MseHandshaking, Handshaking, Active, Closing };
 
 struct BlockId {
     std::uint32_t piece{0};
@@ -36,11 +30,7 @@ struct BlockId {
 
 class PeerConnection {
 public:
-    PeerConnection(
-        std::uint64_t id,
-        std::unique_ptr<PeerWireTransport> transport,
-        bool incoming
-    );
+    PeerConnection(std::uint64_t id, std::unique_ptr<PeerWireTransport> transport, bool incoming);
 
     [[nodiscard]] std::uint64_t Id() const noexcept { return id_; }
     void SetId(std::uint64_t id) noexcept { id_ = id; }
@@ -50,9 +40,7 @@ public:
     [[nodiscard]] NativeSocketHandle NativeHandle() const noexcept {
         return transport_->NativeHandle();
     }
-    [[nodiscard]] Endpoint RemoteEndpoint() const noexcept {
-        return transport_->RemoteEndpoint();
-    }
+    [[nodiscard]] Endpoint RemoteEndpoint() const noexcept { return transport_->RemoteEndpoint(); }
     [[nodiscard]] bool IsEncrypted() const noexcept { return transport_->IsEncrypted(); }
     [[nodiscard]] TransportKind Transport() const noexcept { return transport_->Kind(); }
     [[nodiscard]] bool IsIncoming() const noexcept { return incoming_; }
@@ -97,10 +85,17 @@ public:
     bool peer_supports_v2{false};
     InfoHash negotiated_info_hash{};
 
-    std::vector<BlockId> outbound_requests;
+    struct OutboundRequest {
+        BlockId block;
+        std::chrono::steady_clock::time_point sent_at{};
+    };
+
+    std::vector<OutboundRequest> outbound_requests;
     std::deque<BlockId> incoming_requests;
     std::optional<std::uint8_t> peer_ut_metadata_id;
     std::optional<std::uint8_t> peer_ut_pex_id;
+    std::optional<std::uint8_t> peer_ut_holepunch_id;
+    std::uint16_t peer_listen_port{0};
     std::optional<std::uint32_t> peer_metadata_size;
     std::optional<std::vector<std::byte>> deferred_bitfield;
     std::vector<std::uint32_t> deferred_haves;
@@ -116,6 +111,7 @@ public:
     void TickRates(double elapsed_sec) noexcept;
     [[nodiscard]] double DownloadRateBps() const noexcept { return ema_down_bps_; }
     [[nodiscard]] double UploadRateBps() const noexcept { return ema_up_bps_; }
+    [[nodiscard]] std::size_t DesiredPipelineDepth() const noexcept;
 
     void Close() noexcept;
 

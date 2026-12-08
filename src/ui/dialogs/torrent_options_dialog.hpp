@@ -18,11 +18,18 @@
 #include "ui/layout/theme.hpp"
 #include "ui/layout/widget_state.hpp"
 #include "ui/platform/win32_window.hpp"
+#include "ui/widgets/widgets.hpp"
 
 namespace harbour {
 
 struct TorrentOptionsSubmission {
     TorrentId torrent_id{0};
+    bool is_batch{false};
+    std::vector<TorrentId> batch_ids;
+    std::optional<std::uint64_t> batch_download_limit_bps;
+    std::optional<std::uint64_t> batch_upload_limit_bps;
+    std::optional<double> batch_seed_ratio_override;
+    std::optional<std::int32_t> batch_seed_time_override_minutes;
     std::uint64_t download_limit_bps{0};
     std::uint64_t upload_limit_bps{0};
     double seed_ratio_override{-1.0};
@@ -35,10 +42,11 @@ struct TorrentOptionsSubmission {
 class TorrentOptionsDialog {
 public:
     void Open(const TorrentSnapshot& snap);
+    void OpenBatch(std::span<const TorrentSnapshot* const> snaps);
     void Close() noexcept { open_ = false; }
     [[nodiscard]] bool IsOpen() const noexcept { return open_; }
 
-    void Draw(SkCanvas* canvas, float win_w, float win_h, const SkFont& body_font,
+    void Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFonts& fonts,
               const ThemePalette& palette, bool cursor_visible);
 
     bool OnMouseMove(float x, float y);
@@ -61,7 +69,9 @@ private:
     TextInputState* FocusedInput() noexcept;
 
     bool open_{false};
+    bool is_batch_{false};
     TorrentId torrent_id_{0};
+    std::vector<TorrentId> batch_ids_;
     Tab active_tab_{Tab::Limits};
 
     TextInputState dl_input_;
@@ -81,6 +91,7 @@ private:
     std::optional<TorrentOptionsSubmission> submission_;
 
     SkRect tab_bar_rect_{};
+    std::array<SkRect, 3> tab_rects_{};
     SkRect dl_rect_{};
     SkRect ul_rect_{};
     SkRect ratio_ovr_rect_{};

@@ -21,15 +21,20 @@
 
 namespace harbour {
 
+struct DialogFonts;
+
 class SettingsDialog {
 public:
+    static constexpr float kRailW = 84.0F;
+    static constexpr float kRailRowH = 64.0F;
+
     void Open(const SessionSettings& current, bool associations_registered = false,
               std::size_t ip_filter_rules = 0);
     void Close() noexcept { open_ = false; }
     [[nodiscard]] bool IsOpen() const noexcept { return open_; }
     [[nodiscard]] ThemeMode DraftThemeMode() const noexcept { return draft_.theme_mode; }
 
-    void Draw(SkCanvas* canvas, float win_w, float win_h, const SkFont& body_font,
+    void Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFonts& fonts,
               const ThemePalette& palette, bool cursor_visible);
 
     bool OnMouseMove(float x, float y);
@@ -59,7 +64,7 @@ private:
         Privacy = 5
     };
 
-    void DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect content, const SkFont& body_font,
+    void DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect content, const DialogFonts& fonts,
                        const ThemePalette& palette, bool cursor_visible);
     void BlurAllInputs() noexcept;
     void TrySave();

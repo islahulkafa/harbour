@@ -246,12 +246,38 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
     }
 }
 
+void TorrentSession::SyncTrackersFromTiers() {
+    tracker_statuses_.clear();
+    const auto now = std::chrono::steady_clock::now();
+    std::unordered_map<std::string, TrackerRuntimeState> next_runtime;
+    for (const auto& tier : tracker_tiers_) {
+        for (const auto& url : tier) {
+            tracker_statuses_.push_back(TrackerSnapshot{url, "Pending", 0U, 0U});
+            if (auto it = tracker_runtime_.find(url); it != tracker_runtime_.end()) {
+                next_runtime.insert_or_assign(url, it->second);
+            } else {
+                next_runtime.insert_or_assign(url, TrackerRuntimeState{.next_announce = now});
+            }
+        }
+    }
+    tracker_runtime_ = std::move(next_runtime);
+    trackers_->RegisterTorrent(id_, tracker_tiers_, IsPrivate());
+}
+
 void TorrentSession::OnTrackerResult(const TrackerAnnounceResult& res) {
+    const auto now = std::chrono::steady_clock::now();
+    auto rt_it = tracker_runtime_.find(res.tracker_url);
     if (res.response.has_value()) {
-        announce_interval_sec_ = std::max<std::uint32_t>(15U, res.response->interval_sec);
-        next_announce_ =
-            std::chrono::steady_clock::now() + std::chrono::seconds(announce_interval_sec_);
+        const std::uint32_t interval = std::max<std::uint32_t>(15U, res.response->interval_sec);
+        announce_interval_sec_ = std::min(announce_interval_sec_, interval);
+        next_announce_ = now + std::chrono::seconds(announce_interval_sec_);
         AddCandidatePeers(res.response->peers);
+        if (rt_it != tracker_runtime_.end()) {
+            rt_it->second.in_flight = false;
+            rt_it->second.failure_count = 0U;
+            rt_it->second.interval_sec = interval;
+            rt_it->second.next_announce = now + std::chrono::seconds(interval);
+        }
         for (auto& ts : tracker_statuses_) {
             if (ts.url == res.tracker_url) {
                 ts.status = "Working";
@@ -261,7 +287,16 @@ void TorrentSession::OnTrackerResult(const TrackerAnnounceResult& res) {
             }
         }
     } else {
-        next_announce_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        std::uint32_t backoff_sec = 30U;
+        if (rt_it != tracker_runtime_.end()) {
+            rt_it->second.in_flight = false;
+            ++rt_it->second.failure_count;
+            const std::uint32_t shift =
+                std::min<std::uint32_t>(rt_it->second.failure_count - 1U, 4U);
+            backoff_sec = std::min<std::uint32_t>(300U, 30U << shift);
+            rt_it->second.next_announce = now + std::chrono::seconds(backoff_sec);
+        }
+        next_announce_ = std::min(next_announce_, now + std::chrono::seconds(backoff_sec));
         for (auto& ts : tracker_statuses_) {
             if (ts.url == res.tracker_url) {
                 ts.status = res.response.error().message;
@@ -271,9 +306,85 @@ void TorrentSession::OnTrackerResult(const TrackerAnnounceResult& res) {
     }
 }
 
+void TorrentSession::RequestTrackerScrape() {
+    if (trackers_ == nullptr || tracker_tiers_.empty()) {
+        return;
+    }
+    next_scrape_ = std::chrono::steady_clock::now() + std::chrono::minutes(15);
+    trackers_->RequestScrape(id_, info_hash_);
+}
+
+void TorrentSession::MaybeAutoScrape(std::chrono::steady_clock::time_point now) {
+    if (now >= next_scrape_) {
+        RequestTrackerScrape();
+    }
+}
+
+void TorrentSession::OnTrackerScrape(const TrackerScrapeResult& res) {
+    if (!res.stats.has_value()) {
+        return;
+    }
+    for (auto& ts : tracker_statuses_) {
+        if (ts.url == res.tracker_url) {
+            ts.seeders = res.stats->seeders;
+            ts.leechers = res.stats->leechers;
+            ts.completed = res.stats->completed;
+            ts.has_scrape = true;
+            if (ts.status.empty() || ts.status == "Pending") {
+                ts.status = "Scraped";
+            }
+            break;
+        }
+    }
+}
+
+void TorrentSession::PumpPerTrackerAnnounces(std::chrono::steady_clock::time_point now,
+                                             std::uint16_t listen_port) {
+    if (tracker_tiers_.empty()) {
+        return;
+    }
+    TrackerAnnounceRequest req{};
+    req.info_hash = info_hash_;
+    req.peer_id = local_peer_id_;
+    req.port = listen_port;
+    req.uploaded = uploaded_bytes_;
+    req.downloaded = downloaded_bytes_;
+    req.left = ComputeLeftBytes();
+    req.event = TrackerEvent::None;
+    req.numwant = 50U;
+
+    const auto sec = SecondarySwarmHash();
+    for (auto& ts : tracker_statuses_) {
+        auto rt_it = tracker_runtime_.find(ts.url);
+        if (rt_it == tracker_runtime_.end() || rt_it->second.in_flight ||
+            now < rt_it->second.next_announce) {
+            continue;
+        }
+        rt_it->second.in_flight = true;
+        rt_it->second.next_announce = now + std::chrono::seconds(30);
+        ts.status = "Updating...";
+        trackers_->RequestAnnounceUrl(id_, ts.url, req);
+        if (sec.has_value()) {
+            TrackerAnnounceRequest sec_req = req;
+            sec_req.info_hash = *sec;
+            trackers_->RequestAnnounceUrl(id_, ts.url, sec_req);
+        }
+    }
+}
+
 void TorrentSession::RequestTrackerAnnounce(TrackerEvent event, std::uint16_t listen_port) {
     if (tracker_tiers_.empty()) {
         return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    for (auto& ts : tracker_statuses_) {
+        if (!IsPrivate() || ts.status == "Pending") {
+            ts.status = "Updating...";
+        }
+        if (auto rt_it = tracker_runtime_.find(ts.url); rt_it != tracker_runtime_.end()) {
+            rt_it->second.in_flight = !IsPrivate();
+            rt_it->second.next_announce = now + std::chrono::seconds(30);
+        }
     }
     TrackerAnnounceRequest req{};
     req.info_hash = info_hash_;

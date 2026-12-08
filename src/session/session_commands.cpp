@@ -29,11 +29,10 @@ void Session::ProcessCommands() {
             ts->SetCategory(std::move(c->category));
             ts->SetQueuePosition(NextQueuePosition());
             ts->InitializeWithMeta(std::move(c->meta), std::move(c->priorities));
-            if (dht_ && !ts->IsPrivate()) {
-                dht_->StartGetPeersLookup(ts->Hash(), bound_listen_port_.load(), true);
-                if (const auto sec = ts->SecondarySwarmHash(); sec.has_value()) {
-                    dht_->StartGetPeersLookup(*sec, bound_listen_port_.load(), true);
-                }
+            log_.Append(LogLevel::Info, LogCategory::Torrent,
+                        std::format("Added torrent: {}", ts->Name()));
+            if (!ts->IsPrivate()) {
+                StartDhtLookups(ts->Hash(), ts->SecondarySwarmHash());
             }
             torrents_.insert_or_assign(c->id, std::move(ts));
             need_rebalance = true;
@@ -43,60 +42,33 @@ void Session::ProcessCommands() {
                  FindTorrentByHash(TruncateV2InfoHash(*c->magnet.info_hash_v2)) != nullptr)) {
                 continue;
             }
-            std::vector<std::vector<std::string>> tiers;
-            if (!c->magnet.trackers.empty()) {
-                tiers.push_back(c->magnet.trackers);
-            }
-            std::string name = c->magnet.display_name.empty() ? ToHex(c->magnet.info_hash)
-                                                              : c->magnet.display_name;
-            auto ts = std::make_unique<TorrentSession>(
-                c->id, c->magnet.info_hash, std::move(name), std::move(c->save_path),
-                std::move(tiers), local_peer_id_, settings_, *disk_, *trackers_, *poller_);
-            ts->SetSwarmHashes(c->magnet.info_hash_v1, c->magnet.info_hash_v2);
-            WireTorrentCallbacks(*ts);
-            ts->SetCategory(std::move(c->category));
-            ts->SetQueuePosition(NextQueuePosition());
-            if (!c->magnet.web_seeds.empty()) {
-                ts->SetWebSeeds(c->magnet.web_seeds);
-            }
-            std::vector<Endpoint> hinted_eps;
-            for (const auto& hint : c->magnet.peer_hints) {
-                const std::size_t colon = hint.rfind(':');
-                if (colon == std::string::npos)
-                    continue;
-                std::string host = hint.substr(0, colon);
-                if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
-                    host = host.substr(1, host.size() - 2);
-                }
-                std::uint16_t port = 0;
-                const auto port_sv = std::string_view(hint).substr(colon + 1);
-                auto [ptr, ec] =
-                    std::from_chars(port_sv.data(), port_sv.data() + port_sv.size(), port);
-                if (ec == std::errc{} && port > 0U) {
-                    if (auto ip = IpAddress::Parse(host); ip.has_value()) {
-                        hinted_eps.push_back(Endpoint{*ip, port});
-                    }
-                }
-            }
-            ts->AddCandidatePeers(hinted_eps);
-            if (dht_) {
-                dht_->StartGetPeersLookup(ts->Hash(), bound_listen_port_.load(), true);
-            }
+            auto ts = CreateMagnetTorrentSession(c->id, c->magnet, std::move(c->save_path),
+                                                 std::move(c->category));
+            StartDhtLookups(ts->Hash(), ts->SecondarySwarmHash());
+            log_.Append(LogLevel::Info, LogCategory::Torrent,
+                        std::format("Added magnet: {}", ts->Name()));
             torrents_.insert_or_assign(c->id, std::move(ts));
             need_rebalance = true;
         } else if (const auto* c = std::get_if<CmdPause>(&cmd)) {
             if (auto it = torrents_.find(c->id); it != torrents_.end()) {
                 it->second->Pause();
+                log_.Append(LogLevel::Info, LogCategory::Torrent,
+                            std::format("Paused: {}", it->second->Name()));
                 need_rebalance = true;
             }
         } else if (const auto* c = std::get_if<CmdResume>(&cmd)) {
             if (auto it = torrents_.find(c->id); it != torrents_.end()) {
                 it->second->Resume();
+                log_.Append(LogLevel::Info, LogCategory::Torrent,
+                            std::format("Resumed: {}", it->second->Name()));
                 need_rebalance = true;
             }
         } else if (const auto* c = std::get_if<CmdRemove>(&cmd)) {
             if (auto it = torrents_.find(c->id); it != torrents_.end()) {
                 const InfoHash h = it->second->Hash();
+                log_.Append(LogLevel::Info, LogCategory::Torrent,
+                            std::format("Removed{}: {}", c->delete_files ? " (with files)" : "",
+                                        it->second->Name()));
                 it->second->ShutdownAllPeers();
                 trackers_->UnregisterTorrent(c->id);
                 disk_->UnregisterTorrent(c->id);
@@ -144,9 +116,13 @@ void Session::ProcessCommands() {
         } else if (const auto* c = std::get_if<CmdForceReannounce>(&cmd)) {
             if (auto it = torrents_.find(c->id); it != torrents_.end()) {
                 it->second->ForceReannounce(bound_listen_port_.load());
-                if (dht_ && !it->second->IsPrivate()) {
-                    dht_->StartGetPeersLookup(it->second->Hash(), bound_listen_port_.load(), true);
+                if (!it->second->IsPrivate()) {
+                    StartDhtLookups(it->second->Hash(), it->second->SecondarySwarmHash());
                 }
+            }
+        } else if (const auto* c = std::get_if<CmdForceScrape>(&cmd)) {
+            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
+                it->second->RequestTrackerScrape();
             }
         } else if (auto* c = std::get_if<CmdMoveStorage>(&cmd)) {
             if (auto it = torrents_.find(c->id); it != torrents_.end()) {
@@ -273,6 +249,10 @@ void Session::ProcessCommands() {
             if (auto it = torrents_.find(c->id); it != torrents_.end()) {
                 it->second->AddManualPeer(c->ep);
             }
+        } else if (const auto* c = std::get_if<CmdRequestHolepunch>(&cmd)) {
+            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
+                (void)it->second->RequestHolepunch(c->relay, c->target);
+            }
         } else if (const auto* c = std::get_if<CmdBanIp>(&cmd)) {
             if (auto parsed_ip = IpAddress::Parse(c->ip); parsed_ip && parsed_ip->IsV4()) {
                 {
@@ -283,6 +263,8 @@ void Session::ProcessCommands() {
                     }
                 }
                 ApplyNetworkSettings();
+                log_.Append(LogLevel::Warning, LogCategory::Network,
+                            std::format("Banned peer IP: {}", c->ip));
                 for (auto& [_, ts] : torrents_) {
                     ts->DisconnectPeersByIp(*parsed_ip);
                 }
@@ -300,6 +282,8 @@ void Session::ProcessCommands() {
                 settings_.alt_speed.enabled = c->enabled;
             }
             ApplyEffectiveRateLimits();
+            log_.Append(LogLevel::Info, LogCategory::Automation,
+                        c->enabled ? "Alt-Speed enabled manually" : "Alt-Speed disabled manually");
             PublishSnapshot();
         } else if (auto* c = std::get_if<CmdSetSeedingOverrides>(&cmd)) {
             if (auto it = torrents_.find(c->id); it != torrents_.end()) {
@@ -316,11 +300,80 @@ void Session::ProcessCommands() {
             ApplyEffectiveRateLimits();
             ApplyNetworkSettings();
             need_rebalance = true;
+        } else if (std::get_if<CmdClearLog>(&cmd) != nullptr) {
+            log_.Clear();
+            PublishSnapshot();
+        } else if (const auto* c = std::get_if<CmdStartMetadataPreview>(&cmd)) {
+            if (metadata_preview_) {
+                metadata_preview_->ShutdownAllPeers();
+                trackers_->UnregisterTorrent(0U);
+                metadata_preview_.reset();
+            }
+            cached_preview_hash_.clear();
+            cached_preview_meta_.reset();
+            if (auto magnet = ParseMagnetUri(c->magnet_uri); magnet.has_value()) {
+                metadata_preview_ =
+                    CreateMagnetTorrentSession(0U, *magnet, settings_.download_dir, {});
+                metadata_preview_->SetMetadataPreviewOnly(true);
+                StartDhtLookups(metadata_preview_->Hash(), metadata_preview_->SecondarySwarmHash());
+            }
+        } else if (std::get_if<CmdCancelMetadataPreview>(&cmd) != nullptr) {
+            if (metadata_preview_) {
+                metadata_preview_->ShutdownAllPeers();
+                trackers_->UnregisterTorrent(0U);
+                metadata_preview_.reset();
+            }
+            cached_preview_hash_.clear();
+            cached_preview_meta_.reset();
         }
     }
     if (need_rebalance) {
         RebalanceQueue();
     }
+}
+
+std::unique_ptr<TorrentSession> Session::CreateMagnetTorrentSession(TorrentId id,
+                                                                    const MagnetUri& magnet,
+                                                                    std::filesystem::path save_path,
+                                                                    std::string category) {
+    std::vector<std::vector<std::string>> tiers;
+    if (!magnet.trackers.empty()) {
+        tiers.push_back(magnet.trackers);
+    }
+    std::string name = magnet.display_name.empty() ? ToHex(magnet.info_hash) : magnet.display_name;
+    auto ts = std::make_unique<TorrentSession>(
+        id, magnet.info_hash, std::move(name), std::move(save_path), std::move(tiers),
+        local_peer_id_, settings_, *disk_, *trackers_, *poller_);
+    ts->SetSwarmHashes(magnet.info_hash_v1, magnet.info_hash_v2);
+    WireTorrentCallbacks(*ts);
+    ts->SetCategory(std::move(category));
+    if (id != 0U) {
+        ts->SetQueuePosition(NextQueuePosition());
+    }
+    if (!magnet.web_seeds.empty()) {
+        ts->SetWebSeeds(magnet.web_seeds);
+    }
+    std::vector<Endpoint> hinted_eps;
+    for (const auto& hint : magnet.peer_hints) {
+        const std::size_t colon = hint.rfind(':');
+        if (colon == std::string::npos) {
+            continue;
+        }
+        std::string host = hint.substr(0, colon);
+        if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+            host = host.substr(1, host.size() - 2);
+        }
+        std::uint16_t port = 0;
+        const auto port_sv = std::string_view(hint).substr(colon + 1);
+        auto [ptr, ec] = std::from_chars(port_sv.data(), port_sv.data() + port_sv.size(), port);
+        if (ec == std::errc{} && port > 0U) {
+            if (auto ip = IpAddress::Parse(host); ip.has_value()) {
+                hinted_eps.push_back(Endpoint{*ip, port});
+            }
+        }
+    }
+    ts->AddCandidatePeers(hinted_eps);
+    return ts;
 }
 
 } // namespace harbour

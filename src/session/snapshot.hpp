@@ -2,10 +2,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "peer/peer_wire_transport.hpp"
+#include "session/session_log.hpp"
 #include "storage/disk_manager.hpp"
 #include "torrent/torrent_meta.hpp"
 
@@ -30,6 +32,8 @@ struct TrackerSnapshot {
     std::string status;
     std::uint32_t seeders{0};
     std::uint32_t leechers{0};
+    std::uint32_t completed{0};
+    bool has_scrape{false};
 };
 
 struct WebSeedSnapshot {
@@ -71,6 +75,9 @@ struct TorrentSnapshot {
     std::int64_t eta_seconds{-1};
     std::uint32_t connected_peers{0};
     std::uint32_t connected_seeds{0};
+    std::uint32_t total_seeders{0};
+    std::uint32_t total_leechers{0};
+    bool has_swarm_counts{false};
     std::uint32_t piece_count{0};
     std::uint32_t piece_length{0};
     bool is_private{false};
@@ -111,6 +118,11 @@ struct SessionSnapshot {
     bool alt_speed_active{false};
     std::uint64_t effective_download_limit_bps{0};
     std::uint64_t effective_upload_limit_bps{0};
+    DiskStats disk_stats{};
+    std::uint64_t log_generation{0};
+    std::shared_ptr<const std::vector<LogEntry>> log_entries;
+    std::string preview_info_hash_hex;
+    std::shared_ptr<const TorrentMeta> preview_meta;
     std::vector<TorrentSnapshot> torrents;
 };
 

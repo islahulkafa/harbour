@@ -20,25 +20,49 @@ void AboutDialog::Open() noexcept {
     ok_hovered_ = false;
 }
 
-void AboutDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const SkFont& header_font,
-                       const SkFont& body_font, const SkFont& small_font,
+void AboutDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFonts& fonts,
                        const ThemePalette& palette) {
     if (!open_ || canvas == nullptr) {
         return;
     }
     canvas->clear(ToSkColor(palette.bg_surface));
+    const SkRect body = ToSkRect(ComputeDialogBodyRect(win_w, win_h));
 
-    DrawTextBox(canvas, "Harbour", header_font, palette.text_primary,
-                SkRect::MakeXYWH(24.0F, 20.0F, win_w - 48.0F, 26.0F));
-    DrawTextBox(canvas, std::string("Version ") + std::string(CoreVersion()), body_font,
-                palette.accent_primary, SkRect::MakeXYWH(24.0F, 50.0F, win_w - 48.0F, 22.0F));
-    DrawTextBox(canvas, "C++23 Desktop Torrent Client (v1 / v2 / Hybrid)", body_font,
-                palette.text_secondary, SkRect::MakeXYWH(24.0F, 82.0F, win_w - 48.0F, 22.0F));
-    DrawTextBox(canvas, "Win32, Direct3D 12, Skia, Yoga Flexbox", small_font, palette.text_muted,
-                SkRect::MakeXYWH(24.0F, 108.0F, win_w - 48.0F, 20.0F));
+    const SkRect badge = SkRect::MakeXYWH(body.left(), body.top() + 2.0F, 42.0F, 42.0F);
+    DrawHarbourLogo(canvas, badge, palette);
 
-    ok_btn_ = SkRect::MakeXYWH(win_w - 108.0F, win_h - 50.0F, 84.0F, 32.0F);
-    DrawToolbarButton(canvas, ok_btn_, "OK", body_font, palette, ok_hovered_, false, true, true);
+    const float hdr_x = badge.right() + 12.0F;
+    const float hdr_w = std::max(80.0F, body.right() - hdr_x);
+    DrawTextBox(canvas, "Harbour", fonts.header, palette.text_primary,
+                SkRect::MakeXYWH(hdr_x, body.top() + 2.0F, hdr_w, 22.0F));
+    DrawTextBox(canvas, std::string("Version ") + std::string(CoreVersion()), fonts.small,
+                palette.accent_primary, SkRect::MakeXYWH(hdr_x, body.top() + 24.0F, hdr_w, 16.0F));
+
+    const SkRect info_box =
+        SkRect::MakeLTRB(body.left(), badge.bottom() + 12.0F, body.right(), body.bottom());
+    DrawGroupBox(canvas, info_box, "About", fonts.body, palette);
+
+    const float kx = info_box.left() + DialogMetrics::kGroupPad;
+    const float kw = 72.0F;
+    const float vx = kx + kw + 8.0F;
+    const float vw = std::max(60.0F, info_box.right() - DialogMetrics::kGroupPad - vx);
+    float iy = info_box.top() + DialogMetrics::kGroupTopOffset + 2.0F;
+
+    auto draw_kv = [&](std::string_view key, std::string_view val) {
+        DrawTextBox(canvas, key, fonts.small, palette.text_muted,
+                    SkRect::MakeXYWH(kx, iy, kw, 18.0F));
+        DrawTextBox(canvas, val, fonts.small, palette.text_primary,
+                    SkRect::MakeXYWH(vx, iy, vw, 18.0F), TextAlign::Left, true);
+        iy += 22.0F;
+    };
+    draw_kv("Engine", "C++23 BitTorrent Client (v1 / v2 / Hybrid)");
+    draw_kv("Renderer", "Win32, Direct3D 12, Skia, Yoga Flexbox");
+    draw_kv("Protocols", "TCP, uTP (BEP 29), DHT, PEX, LSD, MSE/RC4");
+
+    const auto [_, ok_r] = ComputeDialogFooterButtons(win_w, win_h, 88.0F, 0.0F);
+    ok_btn_ = ToSkRect(ok_r);
+    DrawClassicDialogFooter(canvas, win_w, win_h, palette);
+    DrawToolbarButton(canvas, ok_btn_, "OK", fonts.body, palette, ok_hovered_, false, true, true);
 }
 
 bool AboutDialog::OnMouseMove(float x, float y) {

@@ -80,7 +80,8 @@ constexpr std::size_t kMaxHttpResponseBytes = 4ULL * 1024ULL * 1024ULL;
     return out;
 }
 
-[[nodiscard]] bool IsHeaderComplete(std::span<const std::byte> data, std::size_t& header_end) noexcept {
+[[nodiscard]] bool IsHeaderComplete(std::span<const std::byte> data,
+                                    std::size_t& header_end) noexcept {
     const std::string_view sv(reinterpret_cast<const char*>(data.data()), data.size());
     const std::size_t idx = sv.find("\r\n\r\n");
     if (idx == std::string_view::npos) {
@@ -101,9 +102,8 @@ Result<HttpResponse> ParseHttpResponse(std::span<const std::byte> raw_bytes) {
 
     const std::string_view hdr_block = sv.substr(0, hdr_end);
     const std::size_t first_line_end = hdr_block.find("\r\n");
-    const std::string_view status_line = first_line_end == std::string_view::npos
-        ? hdr_block
-        : hdr_block.substr(0, first_line_end);
+    const std::string_view status_line =
+        first_line_end == std::string_view::npos ? hdr_block : hdr_block.substr(0, first_line_end);
 
     const std::size_t sp1 = status_line.find(' ');
     if (sp1 == std::string_view::npos) {
@@ -133,36 +133,33 @@ Result<HttpResponse> ParseHttpResponse(std::span<const std::byte> raw_bytes) {
         while (line_pos < hdr_block.size()) {
             const std::size_t next = hdr_block.find("\r\n", line_pos);
             const std::string_view line = next == std::string_view::npos
-                ? hdr_block.substr(line_pos)
-                : hdr_block.substr(line_pos, next - line_pos);
+                                              ? hdr_block.substr(line_pos)
+                                              : hdr_block.substr(line_pos, next - line_pos);
             line_pos = next == std::string_view::npos ? hdr_block.size() : next + 2U;
 
             const std::size_t colon = line.find(':');
             if (colon == std::string_view::npos) {
                 continue;
             }
-            resp.headers.insert_or_assign(
-                LowerTrim(line.substr(0, colon)),
-                TrimValue(line.substr(colon + 1U))
-            );
+            resp.headers.insert_or_assign(LowerTrim(line.substr(0, colon)),
+                                          TrimValue(line.substr(colon + 1U)));
         }
     }
 
     const std::string_view raw_body = sv.substr(hdr_end + 4U);
     if (const auto te_it = resp.headers.find("transfer-encoding");
-        te_it != resp.headers.end() && LowerTrim(te_it->second).find("chunked") != std::string::npos) {
+        te_it != resp.headers.end() &&
+        LowerTrim(te_it->second).find("chunked") != std::string::npos) {
         auto decoded = DecodeChunked(raw_body);
         if (!decoded) {
             return std::unexpected(decoded.error());
         }
         resp.body = std::move(*decoded);
-    } else if (const auto cl_it = resp.headers.find("content-length"); cl_it != resp.headers.end()) {
+    } else if (const auto cl_it = resp.headers.find("content-length");
+               cl_it != resp.headers.end()) {
         std::size_t cl = 0;
-        const auto [cl_ptr, cl_ec] = std::from_chars(
-            cl_it->second.data(),
-            cl_it->second.data() + cl_it->second.size(),
-            cl
-        );
+        const auto [cl_ptr, cl_ec] =
+            std::from_chars(cl_it->second.data(), cl_it->second.data() + cl_it->second.size(), cl);
         if (cl_ec != std::errc{} || cl_ptr != cl_it->second.data() + cl_it->second.size()) {
             return MakeError(ErrorCode::ParseError, "Invalid Content-Length header");
         }
@@ -177,26 +174,17 @@ Result<HttpResponse> ParseHttpResponse(std::span<const std::byte> raw_bytes) {
     return resp;
 }
 
-Result<HttpResponse> HttpClient::Get(
-    std::string_view url,
-    std::chrono::milliseconds timeout,
-    int max_redirects,
-    const ProxySettings* proxy,
-    const IpFilter* ip_filter
-) {
+Result<HttpResponse> HttpClient::Get(std::string_view url, std::chrono::milliseconds timeout,
+                                     int max_redirects, const ProxySettings* proxy,
+                                     const IpFilter* ip_filter) {
     return Request("GET", url, {}, {}, timeout, max_redirects, proxy, ip_filter);
 }
 
-Result<HttpResponse> HttpClient::Request(
-    std::string_view method,
-    std::string_view url,
-    const std::vector<std::pair<std::string, std::string>>& extra_headers,
-    std::span<const std::byte> body,
-    std::chrono::milliseconds timeout,
-    int max_redirects,
-    const ProxySettings* proxy,
-    const IpFilter* ip_filter
-) {
+Result<HttpResponse>
+HttpClient::Request(std::string_view method, std::string_view url,
+                    const std::vector<std::pair<std::string, std::string>>& extra_headers,
+                    std::span<const std::byte> body, std::chrono::milliseconds timeout,
+                    int max_redirects, const ProxySettings* proxy, const IpFilter* ip_filter) {
     std::string current_url(url);
     for (int hop = 0; hop <= max_redirects; ++hop) {
         auto parsed = ParseUrl(current_url);
@@ -213,18 +201,15 @@ Result<HttpResponse> HttpClient::Request(
         if (proxy != nullptr && proxy->enabled) {
             if (ip_filter != nullptr) {
                 if (auto ip = IpAddress::Parse(parsed->host); ip && ip_filter->IsBlocked(*ip)) {
-                    return MakeError(ErrorCode::PermissionDenied, "Tracker IP blocked by IP filter");
+                    return MakeError(ErrorCode::PermissionDenied,
+                                     "Tracker IP blocked by IP filter");
                 }
             }
             const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
-                deadline - std::chrono::steady_clock::now()
-            );
-            auto proxied = Socks5ConnectBlocking(
-                *proxy,
-                parsed->host,
-                parsed->port,
-                rem.count() > 0 ? rem : std::chrono::milliseconds(1)
-            );
+                deadline - std::chrono::steady_clock::now());
+            auto proxied =
+                Socks5ConnectBlocking(*proxy, parsed->host, parsed->port,
+                                      rem.count() > 0 ? rem : std::chrono::milliseconds(1));
             if (!proxied) {
                 return std::unexpected(proxied.error());
             }
@@ -242,25 +227,30 @@ Result<HttpResponse> HttpClient::Request(
                 }
                 all_blocked = false;
                 auto sock = NativeSocket::CreateTcp(ep.ip.IsV6());
-                if (!sock) continue;
-                if (!sock->SetNonBlocking(true)) continue;
+                if (!sock)
+                    continue;
+                if (!sock->SetNonBlocking(true))
+                    continue;
                 auto conn = sock->Connect(ep);
-                if (!conn) continue;
+                if (!conn)
+                    continue;
                 if (*conn) {
                     connected_sock = std::move(*sock);
                     break;
                 }
                 auto poller = Poller::Create();
-                if (!poller || !poller->Add(sock->NativeHandle(), PollEvents::Write)) continue;
+                if (!poller || !poller->Add(sock->NativeHandle(), PollEvents::Write))
+                    continue;
 
                 const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    deadline - std::chrono::steady_clock::now()
-                );
-                if (rem.count() <= 0) break;
+                    deadline - std::chrono::steady_clock::now());
+                if (rem.count() <= 0)
+                    break;
                 auto ready = poller->Poll(rem);
                 if (ready && !ready->empty()) {
                     auto so_err = sock->GetSocketError();
-                    if (so_err && *so_err == 0 && !HasEvent((*ready)[0].events, PollEvents::Error)) {
+                    if (so_err && *so_err == 0 &&
+                        !HasEvent((*ready)[0].events, PollEvents::Error)) {
                         connected_sock = std::move(*sock);
                         break;
                     }
@@ -283,7 +273,8 @@ Result<HttpResponse> HttpClient::Request(
         NativeSocketHandle raw_handle = std::get<NativeSocket>(transport).NativeHandle();
 
         if (use_tls) {
-            auto tls = TlsClientStream::Create(std::move(std::get<NativeSocket>(transport)), parsed->host);
+            auto tls =
+                TlsClientStream::Create(std::move(std::get<NativeSocket>(transport)), parsed->host);
             if (!tls) {
                 return std::unexpected(tls.error());
             }
@@ -303,8 +294,7 @@ Result<HttpResponse> HttpClient::Request(
                     break;
                 }
                 const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    deadline - std::chrono::steady_clock::now()
-                );
+                    deadline - std::chrono::steady_clock::now());
                 if (rem.count() <= 0) {
                     return MakeError(ErrorCode::Timeout, "TLS handshake timeout");
                 }
@@ -322,17 +312,13 @@ Result<HttpResponse> HttpClient::Request(
             }
         }
 
-        std::string req_str = std::format(
-            "{} {} HTTP/1.1\r\n"
-            "Host: {}:{}\r\n"
-            "User-Agent: Harbour/0.1\r\n"
-            "Accept: */*\r\n"
-            "Connection: close\r\n",
-            method,
-            parsed->path_and_query,
-            parsed->host,
-            parsed->port
-        );
+        std::string req_str =
+            std::format("{} {} HTTP/1.1\r\n"
+                        "Host: {}:{}\r\n"
+                        "User-Agent: Harbour/0.1\r\n"
+                        "Accept: */*\r\n"
+                        "Connection: close\r\n",
+                        method, parsed->path_and_query, parsed->host, parsed->port);
         for (const auto& [k, v] : extra_headers) {
             req_str += std::format("{}: {}\r\n", k, v);
         }
@@ -350,17 +336,15 @@ Result<HttpResponse> HttpClient::Request(
         std::size_t sent_total = 0;
         while (sent_total < out_buf.size()) {
             const auto slice = std::span<const std::byte>(out_buf).subspan(sent_total);
-            auto res = use_tls
-                ? std::get<TlsClientStream>(transport).Send(slice)
-                : std::get<NativeSocket>(transport).Send(slice);
+            auto res = use_tls ? std::get<TlsClientStream>(transport).Send(slice)
+                               : std::get<NativeSocket>(transport).Send(slice);
             if (!res) {
                 return std::unexpected(res.error());
             }
             sent_total += res->bytes;
             if (res->would_block) {
                 const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    deadline - std::chrono::steady_clock::now()
-                );
+                    deadline - std::chrono::steady_clock::now());
                 if (rem.count() <= 0) {
                     return MakeError(ErrorCode::Timeout, "HTTP send timeout");
                 }
@@ -378,18 +362,14 @@ Result<HttpResponse> HttpClient::Request(
         bool eof = false;
 
         while (!eof && raw_resp.size() < kMaxHttpResponseBytes) {
-            auto rec = use_tls
-                ? std::get<TlsClientStream>(transport).Recv(chunk)
-                : std::get<NativeSocket>(transport).Recv(chunk);
+            auto rec = use_tls ? std::get<TlsClientStream>(transport).Recv(chunk)
+                               : std::get<NativeSocket>(transport).Recv(chunk);
             if (!rec) {
                 return std::unexpected(rec.error());
             }
             if (rec->bytes > 0) {
-                raw_resp.insert(
-                    raw_resp.end(),
-                    chunk.begin(),
-                    chunk.begin() + static_cast<std::ptrdiff_t>(rec->bytes)
-                );
+                raw_resp.insert(raw_resp.end(), chunk.begin(),
+                                chunk.begin() + static_cast<std::ptrdiff_t>(rec->bytes));
             }
             if (rec->closed) {
                 eof = true;
@@ -404,11 +384,9 @@ Result<HttpResponse> HttpClient::Request(
                         const auto cl_it = try_parse->headers.find("content-length");
                         if (cl_it != try_parse->headers.end()) {
                             std::size_t cl = 0;
-                            auto [p, ec] = std::from_chars(
-                                cl_it->second.data(),
-                                cl_it->second.data() + cl_it->second.size(),
-                                cl
-                            );
+                            auto [p, ec] =
+                                std::from_chars(cl_it->second.data(),
+                                                cl_it->second.data() + cl_it->second.size(), cl);
                             if (ec == std::errc{} && try_parse->body.size() >= cl) {
                                 break;
                             }
@@ -416,8 +394,7 @@ Result<HttpResponse> HttpClient::Request(
                     }
                 }
                 const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    deadline - std::chrono::steady_clock::now()
-                );
+                    deadline - std::chrono::steady_clock::now());
                 if (rem.count() <= 0) {
                     break;
                 }

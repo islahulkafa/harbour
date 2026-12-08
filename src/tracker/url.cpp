@@ -10,8 +10,8 @@ namespace harbour {
 namespace {
 
 [[nodiscard]] bool IsUnreserved(unsigned char c) noexcept {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-           c == '-' || c == '_' || c == '.' || c == '~';
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' ||
+           c == '_' || c == '.' || c == '~';
 }
 
 [[nodiscard]] std::string ToLowerAscii(std::string_view sv) {
@@ -78,7 +78,8 @@ Result<ParsedUrl> ParseUrl(std::string_view url) {
 
     if (!port_sv.empty()) {
         std::uint16_t port = 0;
-        const auto [ptr, ec] = std::from_chars(port_sv.data(), port_sv.data() + port_sv.size(), port);
+        const auto [ptr, ec] =
+            std::from_chars(port_sv.data(), port_sv.data() + port_sv.size(), port);
         if (ec != std::errc{} || ptr != port_sv.data() + port_sv.size() || port == 0U) {
             return MakeError(ErrorCode::ParseError, "Invalid port in URL");
         }

@@ -23,6 +23,12 @@ namespace harbour {
 
 enum class TextAlign { Left, Center, Right };
 
+struct DialogFonts {
+    const SkFont& header;
+    const SkFont& body;
+    const SkFont& small;
+};
+
 [[nodiscard]] inline SkColor ToSkColor(ColorRgba c, std::uint8_t override_alpha = 255) noexcept {
     const std::uint8_t a =
         override_alpha == 255 ? c.a : static_cast<std::uint8_t>((c.a * override_alpha) / 255);
@@ -74,6 +80,18 @@ void DrawSearchInput(SkCanvas* canvas, SkRect rect, const TextInputState& input,
 void DrawDialogFooter(SkCanvas* canvas, SkRect content, float footer_y,
                       const ThemePalette& palette);
 
+void DrawClassicDialogFooter(SkCanvas* canvas, float win_w, float win_h,
+                             const ThemePalette& palette, std::string_view error_text = {},
+                             const SkFont* error_font = nullptr, float error_max_x = 0.0F);
+
+void DrawInsetListFrame(SkCanvas* canvas, SkRect rect, const ThemePalette& palette);
+
+void DrawTreeViewBranches(SkCanvas* canvas, float base_x, float row_y, float row_h,
+                          std::uint16_t depth, std::uint32_t branch_mask, bool is_last_sibling,
+                          bool is_folder, bool expanded, const ThemePalette& palette);
+
+void DrawHarbourLogo(SkCanvas* canvas, SkRect rect, const ThemePalette& palette);
+
 void DrawTabBar(SkCanvas* canvas, SkRect rect, std::span<const std::string_view> labels,
                 std::size_t active_tab, std::optional<std::size_t> hovered_tab, const SkFont& font,
                 const ThemePalette& palette, std::optional<float> active_indicator_x = std::nullopt,
@@ -86,7 +104,8 @@ void DrawTabBar(SkCanvas* canvas, SkRect rect, std::span<const std::string_view>
                                                        float y) noexcept;
 
 void DrawCheckbox(SkCanvas* canvas, SkRect rect, bool checked, std::string_view label,
-                  const SkFont& font, const ThemePalette& palette, float check_t = -1.0F);
+                  const SkFont& font, const ThemePalette& palette, float check_t = -1.0F,
+                  bool indeterminate = false);
 
 void DrawProgressBar(SkCanvas* canvas, SkRect rect, double progress, ColorRgba fill_color,
                      const SkFont& font, const ThemePalette& palette, bool show_label = true);

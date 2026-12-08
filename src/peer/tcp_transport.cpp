@@ -23,9 +23,7 @@ Result<TcpTransport> TcpTransport::ConnectNonBlocking(const Endpoint& remote) {
     return TcpTransport(std::move(*sock), remote, *conn);
 }
 
-NativeSocketHandle TcpTransport::NativeHandle() const noexcept {
-    return socket_.NativeHandle();
-}
+NativeSocketHandle TcpTransport::NativeHandle() const noexcept { return socket_.NativeHandle(); }
 
 void TcpTransport::EnableEncryption(Rc4Cipher tx_cipher, Rc4Cipher rx_cipher) noexcept {
     tx_cipher_ = tx_cipher;
@@ -57,14 +55,10 @@ Result<IoTransfer> TcpTransport::Send(std::span<const std::byte> data) {
     if (encrypted_scratch_.size() < kMaxBuffered && !data.empty()) {
         accepted = std::min(data.size(), kMaxBuffered - encrypted_scratch_.size());
         const std::size_t old_size = encrypted_scratch_.size();
-        encrypted_scratch_.insert(
-            encrypted_scratch_.end(),
-            data.begin(),
-            data.begin() + static_cast<std::ptrdiff_t>(accepted)
-        );
+        encrypted_scratch_.insert(encrypted_scratch_.end(), data.begin(),
+                                  data.begin() + static_cast<std::ptrdiff_t>(accepted));
         tx_cipher_->ApplyInPlace(
-            std::span<std::byte>(encrypted_scratch_.data() + old_size, accepted)
-        );
+            std::span<std::byte>(encrypted_scratch_.data() + old_size, accepted));
     }
 
     bool would_block = false;
@@ -74,17 +68,17 @@ Result<IoTransfer> TcpTransport::Send(std::span<const std::byte> data) {
             return std::unexpected(res.error());
         }
         if (res->bytes > 0) {
-            encrypted_scratch_.erase(
-                encrypted_scratch_.begin(),
-                encrypted_scratch_.begin() + static_cast<std::ptrdiff_t>(res->bytes)
-            );
+            encrypted_scratch_.erase(encrypted_scratch_.begin(),
+                                     encrypted_scratch_.begin() +
+                                         static_cast<std::ptrdiff_t>(res->bytes));
         }
         if (res->would_block || res->bytes == 0U) {
             would_block = true;
             break;
         }
     }
-    return IoTransfer{.bytes = accepted, .would_block = would_block && accepted == 0U, .closed = false};
+    return IoTransfer{
+        .bytes = accepted, .would_block = would_block && accepted == 0U, .closed = false};
 }
 
 Result<IoTransfer> TcpTransport::Recv(std::span<std::byte> buffer) {

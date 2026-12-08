@@ -42,6 +42,7 @@ public:
 
     [[nodiscard]] Result<void> SetNonBlocking(bool enabled);
     [[nodiscard]] Result<void> SetReuseAddr(bool enabled);
+    [[nodiscard]] Result<void> SetIpv6Only(bool enabled);
     [[nodiscard]] Result<void> JoinMulticastV4(const IpAddress& group);
     [[nodiscard]] Result<void> Bind(const Endpoint& endpoint);
     [[nodiscard]] Result<void> Listen(int backlog = 128);
@@ -50,13 +51,10 @@ public:
 
     [[nodiscard]] Result<IoTransfer> Send(std::span<const std::byte> data);
     [[nodiscard]] Result<IoTransfer> Recv(std::span<std::byte> buffer);
-    [[nodiscard]] Result<std::size_t> SendTo(
-        std::span<const std::byte> data,
-        const Endpoint& destination
-    );
-    [[nodiscard]] Result<std::optional<std::pair<std::size_t, Endpoint>>> RecvFrom(
-        std::span<std::byte> buffer
-    );
+    [[nodiscard]] Result<std::size_t> SendTo(std::span<const std::byte> data,
+                                             const Endpoint& destination);
+    [[nodiscard]] Result<std::optional<std::pair<std::size_t, Endpoint>>>
+    RecvFrom(std::span<std::byte> buffer);
 
     [[nodiscard]] Result<Endpoint> LocalEndpoint() const;
     [[nodiscard]] Result<int> GetSocketError() const;

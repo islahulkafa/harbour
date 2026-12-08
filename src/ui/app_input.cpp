@@ -6,6 +6,9 @@
 
 #include <algorithm>
 #include <array>
+#include <ctime>
+#include <format>
+#include <fstream>
 #include <shellapi.h>
 
 namespace harbour {
@@ -265,10 +268,11 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
                     filter_by_ = static_cast<SearchFilterBy>(*hit);
                     table_scroll_.offset_y = 0.0F;
                 } else if (active_dropdown_.id == 2 && session_ && snapshot_ &&
-                           dropdown_file_torrent_id_.has_value()) {
+                           dropdown_file_torrent_id_.has_value() &&
+                           !dropdown_file_indices_.empty()) {
                     const TorrentId tid = *dropdown_file_torrent_id_;
                     for (const auto& t : snapshot_->torrents) {
-                        if (t.id == tid && dropdown_file_index_ < t.files.size()) {
+                        if (t.id == tid) {
                             std::vector<FilePriority> updated;
                             updated.reserve(t.files.size());
                             for (const auto& f : t.files) {
@@ -278,7 +282,11 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
                                 FilePriority::Skip, FilePriority::Normal, FilePriority::High,
                                 FilePriority::Low};
                             if (*hit < kPrios.size()) {
-                                updated[dropdown_file_index_] = kPrios[*hit];
+                                for (const std::size_t idx : dropdown_file_indices_) {
+                                    if (idx < updated.size()) {
+                                        updated[idx] = kPrios[*hit];
+                                    }
+                                }
                                 session_->SetFilePriorities(tid, std::move(updated));
                             }
                             break;
@@ -624,23 +632,30 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
 
     if (btn == MouseButton::Right && inspector_rect_.contains(x, y) &&
         inspector_tab_ == InspectorTab::Content) {
-        if (const TorrentSnapshot* sel = PrimarySelectedTorrent(snap); sel != nullptr) {
-            for (std::size_t i = 0; i < file_row_rects_.size() && i < sel->files.size(); ++i) {
-                if (file_row_rects_[i].contains(x, y)) {
-                    context_file_index_ = i;
-                    const float dpi = std::max(1.0F, window_.DpiScale());
-                    const float logical_w = static_cast<float>(backend_.Width()) / dpi;
-                    const float logical_h = static_cast<float>(backend_.Height()) / dpi;
-                    context_menu_items_ = {
-                        ContextMenuItem::Action("Rename File...", 410, IconId::FileText)};
-                    LayoutContextMenu(context_menu_items_, context_menu_rect_, x, y, logical_w,
-                                      logical_h, font_body_, 190.0F);
-                    context_menu_open_ = true;
-                    context_menu_reveal_.Snap(0.0F);
-                    context_menu_reveal_.SetTarget(1.0F);
-                    window_.RequestRedraw();
-                    return;
+        const auto& tree_rows = content_tree_.VisibleRows();
+        for (std::size_t i = 0; i < file_row_rects_.size() && i < tree_rows.size(); ++i) {
+            if (file_row_rects_[i].contains(x, y)) {
+                const float dpi = std::max(1.0F, window_.DpiScale());
+                const float logical_w = static_cast<float>(backend_.Width()) / dpi;
+                const float logical_h = static_cast<float>(backend_.Height()) / dpi;
+                context_menu_items_.clear();
+                if (!tree_rows[i].is_folder && tree_rows[i].file_index.has_value()) {
+                    context_file_index_ = *tree_rows[i].file_index;
+                    context_menu_items_.push_back(
+                        ContextMenuItem::Action("Rename File...", 410, IconId::FileText));
+                    context_menu_items_.push_back(ContextMenuItem::Separator());
                 }
+                context_menu_items_.push_back(
+                    ContextMenuItem::Action("Expand All", 411, IconId::ChevronDown));
+                context_menu_items_.push_back(
+                    ContextMenuItem::Action("Collapse All", 412, IconId::ChevronRight));
+                LayoutContextMenu(context_menu_items_, context_menu_rect_, x, y, logical_w,
+                                  logical_h, font_body_, 190.0F);
+                context_menu_open_ = true;
+                context_menu_reveal_.Snap(0.0F);
+                context_menu_reveal_.SetTarget(1.0F);
+                window_.RequestRedraw();
+                return;
             }
         }
     }
@@ -673,6 +688,125 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
     }
 
     if (btn == MouseButton::Left && inspector_rect_.contains(x, y)) {
+        if (inspector_tab_ == InspectorTab::Log) {
+            auto format_entries = [](std::span<const LogEntry* const> list) {
+                auto lvl_str = [](LogLevel lvl) -> std::string_view {
+                    switch (lvl) {
+                    case LogLevel::Info:
+                        return "INFO";
+                    case LogLevel::Warning:
+                        return "WARN";
+                    case LogLevel::Error:
+                        return "ERROR";
+                    }
+                    return "INFO";
+                };
+                auto cat_str = [](LogCategory c) -> std::string_view {
+                    switch (c) {
+                    case LogCategory::Session:
+                        return "Session";
+                    case LogCategory::Torrent:
+                        return "Torrent";
+                    case LogCategory::Tracker:
+                        return "Tracker";
+                    case LogCategory::Network:
+                        return "Network";
+                    case LogCategory::Automation:
+                        return "Automation";
+                    }
+                    return "Session";
+                };
+                std::string out;
+                for (const LogEntry* e : list) {
+                    const std::time_t tt = static_cast<std::time_t>(e->timestamp_sec);
+                    std::tm local_tm{};
+                    localtime_s(&local_tm, &tt);
+                    out += std::format("[{:02d}:{:02d}:{:02d}] [{}] [{}] {}\n", local_tm.tm_hour,
+                                       local_tm.tm_min, local_tm.tm_sec, lvl_str(e->level),
+                                       cat_str(e->category), e->message);
+                }
+                return out;
+            };
+
+            if (log_info_btn_.contains(x, y)) {
+                log_show_info_ = !log_show_info_;
+                inspector_scroll_.offset_y = 0.0F;
+                window_.RequestRedraw();
+                return;
+            }
+            if (log_warn_btn_.contains(x, y)) {
+                log_show_warn_ = !log_show_warn_;
+                inspector_scroll_.offset_y = 0.0F;
+                window_.RequestRedraw();
+                return;
+            }
+            if (log_error_btn_.contains(x, y)) {
+                log_show_error_ = !log_show_error_;
+                inspector_scroll_.offset_y = 0.0F;
+                window_.RequestRedraw();
+                return;
+            }
+            if (log_filter_rect_.contains(x, y)) {
+                search_input_.Blur();
+                log_filter_input_.Focus();
+                ResetCursorBlink();
+                window_.RequestRedraw();
+                return;
+            }
+            log_filter_input_.Blur();
+            if (log_clear_btn_.contains(x, y)) {
+                if (session_) {
+                    session_->ClearLog();
+                }
+                selected_log_seq_.reset();
+                inspector_scroll_.offset_y = 0.0F;
+                window_.RequestRedraw();
+                return;
+            }
+            if (log_copy_btn_.contains(x, y)) {
+                const auto entries = FilteredLogEntries();
+                std::vector<const LogEntry*> to_copy;
+                if (selected_log_seq_.has_value()) {
+                    for (const LogEntry* e : entries) {
+                        if (e->seq == *selected_log_seq_) {
+                            to_copy.push_back(e);
+                            break;
+                        }
+                    }
+                }
+                if (to_copy.empty()) {
+                    to_copy = entries;
+                }
+                Win32Window::SetClipboardText(window_.Hwnd(), format_entries(to_copy));
+                return;
+            }
+            if (log_save_btn_.contains(x, y)) {
+                if (auto path = Win32Window::SaveFileDialog(
+                        window_.Hwnd(), L"Save Execution Log", L"Log Files (*.log;*.txt)",
+                        L"*.log;*.txt", L"log", L"harbour.log")) {
+                    const auto entries = FilteredLogEntries();
+                    const std::string text = format_entries(entries);
+                    std::ofstream out(*path, std::ios::binary | std::ios::trunc);
+                    if (out) {
+                        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+                    }
+                }
+                return;
+            }
+            if (log_list_rect_.contains(x, y)) {
+                constexpr float kRowH = 22.0F;
+                const float rel_y = y - log_list_rect_.top() + inspector_scroll_.offset_y;
+                const auto idx = static_cast<std::size_t>(std::max(0.0F, rel_y) / kRowH);
+                const auto entries = FilteredLogEntries();
+                if (idx < entries.size()) {
+                    selected_log_seq_ = entries[idx]->seq;
+                } else {
+                    selected_log_seq_.reset();
+                }
+                window_.RequestRedraw();
+                return;
+            }
+        }
         if (const TorrentSnapshot* sel = PrimarySelectedTorrent(snap); sel != nullptr) {
             if (inspector_tab_ == InspectorTab::General &&
                 inspector_seq_checkbox_rect_.contains(x, y)) {
@@ -693,16 +827,38 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
                 return;
             }
             if (inspector_tab_ == InspectorTab::Content) {
-                for (std::size_t i = 0; i < sel->files.size(); ++i) {
+                const auto& tree_rows = content_tree_.VisibleRows();
+                for (std::size_t i = 0; i < tree_rows.size(); ++i) {
+                    const auto& row = tree_rows[i];
+                    if (i < file_chevron_rects_.size() && file_chevron_rects_[i].contains(x, y)) {
+                        content_tree_.ToggleExpand(row.node_id);
+                        window_.RequestRedraw();
+                        return;
+                    }
                     std::vector<FilePriority> updated;
                     updated.reserve(sel->files.size());
                     for (const auto& f : sel->files) {
                         updated.push_back(f.priority);
                     }
                     if (i < file_checkbox_rects_.size() && file_checkbox_rects_[i].contains(x, y)) {
-                        updated[i] = updated[i] == FilePriority::Skip ? FilePriority::Normal
-                                                                      : FilePriority::Skip;
-                        session_->SetFilePriorities(sel->id, std::move(updated));
+                        if (row.is_folder) {
+                            const FilePriority next_p = (row.check_state == TriState::Checked)
+                                                            ? FilePriority::Skip
+                                                            : FilePriority::Normal;
+                            for (const std::size_t fidx :
+                                 content_tree_.DescendantFileIndices(row.node_id)) {
+                                if (fidx < updated.size()) {
+                                    updated[fidx] = next_p;
+                                }
+                            }
+                            session_->SetFilePriorities(sel->id, std::move(updated));
+                        } else if (row.file_index.has_value() && *row.file_index < updated.size()) {
+                            updated[*row.file_index] =
+                                updated[*row.file_index] == FilePriority::Skip
+                                    ? FilePriority::Normal
+                                    : FilePriority::Skip;
+                            session_->SetFilePriorities(sel->id, std::move(updated));
+                        }
                         window_.RequestRedraw();
                         return;
                     }
@@ -710,16 +866,20 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
                         const float logical_w = static_cast<float>(backend_.Width()) / dpi;
                         const float logical_h = static_cast<float>(backend_.Height()) / dpi;
                         std::size_t sel_idx = 1;
-                        if (updated[i] == FilePriority::Skip)
+                        if (row.priority_summary == FolderPrioritySummary::Skip)
                             sel_idx = 0;
-                        else if (updated[i] == FilePriority::Normal)
+                        else if (row.priority_summary == FolderPrioritySummary::Normal)
                             sel_idx = 1;
-                        else if (updated[i] == FilePriority::High)
+                        else if (row.priority_summary == FolderPrioritySummary::High)
                             sel_idx = 2;
-                        else if (updated[i] == FilePriority::Low)
+                        else if (row.priority_summary == FolderPrioritySummary::Low)
                             sel_idx = 3;
                         dropdown_file_torrent_id_ = sel->id;
-                        dropdown_file_index_ = i;
+                        dropdown_file_indices_ =
+                            row.is_folder ? content_tree_.DescendantFileIndices(row.node_id)
+                                          : (row.file_index.has_value()
+                                                 ? std::vector<std::size_t>{*row.file_index}
+                                                 : std::vector<std::size_t>{});
                         active_dropdown_.id = 2;
                         active_dropdown_.selected_index = sel_idx;
                         active_dropdown_.options = {"Skip", "Normal", "High", "Low"};
@@ -775,6 +935,21 @@ void HarbourApp::OnKey(std::uint32_t vk, bool down, bool ctrl, bool shift, bool)
         OpenMagnetWindow();
     } else if (ctrl && vk == 'N') {
         OpenCreateTorrentWindow();
+    } else if (log_filter_input_.focused) {
+        ResetCursorBlink();
+        if (ctrl && vk == 'V') {
+            log_filter_input_.InsertText(get_clip());
+        } else if (ctrl && vk == 'A') {
+            log_filter_input_.SelectAll();
+        } else if (vk == VK_BACK) {
+            log_filter_input_.Backspace();
+        } else if (vk == VK_DELETE) {
+            log_filter_input_.DeleteForward();
+        } else if (vk == VK_LEFT) {
+            log_filter_input_.MoveLeft(shift);
+        } else if (vk == VK_RIGHT) {
+            log_filter_input_.MoveRight(shift);
+        }
     } else if (search_input_.focused &&
                !(vk == VK_DELETE && search_input_.text.empty() && !selected_ids_.empty())) {
         ResetCursorBlink();
@@ -872,7 +1047,11 @@ void HarbourApp::OnKey(std::uint32_t vk, bool down, bool ctrl, bool shift, bool)
 }
 
 void HarbourApp::OnChar(std::uint32_t codepoint) {
-    if (search_input_.focused) {
+    if (log_filter_input_.focused) {
+        log_filter_input_.InsertChar(codepoint);
+        ResetCursorBlink();
+        window_.RequestRedraw();
+    } else if (search_input_.focused) {
         search_input_.InsertChar(codepoint);
         ResetCursorBlink();
         window_.RequestRedraw();

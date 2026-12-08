@@ -40,7 +40,8 @@ TEST(ExtensionProtocolTest, ReassemblesMetadataAndRejectsHashMismatch) {
 
     // Force multi-piece (>= 2 pieces) test by using a 17 KiB raw info dict or testing piece slicing
     std::vector<std::byte> large_raw(20000, std::byte{'Z'});
-    // For real ParseInfoDictionary verification, test 1-piece valid info dict AND mismatch rejection:
+    // For real ParseInfoDictionary verification, test 1-piece valid info dict AND mismatch
+    // rejection:
     harbour::MetadataFetcher fetcher(expected_hash);
     fetcher.SetTotalSize(static_cast<std::uint32_t>(raw_info.size()));
     const auto reqs = fetcher.PickRequests(1, 2);
@@ -67,8 +68,7 @@ TEST(ExtensionProtocolTest, ComputesPexDeltasAndCapsAt50Peers) {
     for (std::uint16_t i = 1; i <= 60; ++i) {
         batch1.push_back(harbour::Endpoint{
             harbour::IpAddress(harbour::IpAddress::V4Bytes{10, 0, 0, static_cast<std::uint8_t>(i)}),
-            static_cast<std::uint16_t>(6881 + i)
-        });
+            static_cast<std::uint16_t>(6881 + i)});
     }
     const auto msg1 = state.BuildDeltaMessage(batch1);
     ASSERT_TRUE(msg1.has_value());
@@ -76,4 +76,55 @@ TEST(ExtensionProtocolTest, ComputesPexDeltasAndCapsAt50Peers) {
     ASSERT_TRUE(parsed1.has_value());
     EXPECT_EQ(parsed1->added.size(), 50U); // BEP 11 cap at 50 peers per delta
     EXPECT_TRUE(parsed1->dropped.empty());
+}
+
+TEST(ExtensionProtocolTest, EncodesAndParsesBep55HolepunchMessages) {
+    // Extended handshake only includes ut_holepunch when enable_holepunch && !is_private
+    const auto hs_on = harbour::EncodeExtendedHandshake(51413, 0, false, true, true);
+    const auto p_on = harbour::ParseExtendedHandshake(hs_on);
+    ASSERT_TRUE(p_on.has_value());
+    EXPECT_EQ(p_on->ut_holepunch_id, harbour::kLocalUtHolepunchId);
+
+    const auto hs_priv = harbour::EncodeExtendedHandshake(51413, 0, true, true, true);
+    const auto p_priv = harbour::ParseExtendedHandshake(hs_priv);
+    ASSERT_TRUE(p_priv.has_value());
+    EXPECT_FALSE(p_priv->ut_holepunch_id.has_value());
+
+    // IPv4 Rendezvous round-trip (12 bytes)
+    const harbour::HolepunchMessage v4_msg{
+        harbour::HolepunchMsgType::Rendezvous,
+        harbour::Endpoint{harbour::IpAddress(harbour::IpAddress::V4Bytes{203, 0, 113, 42}), 51413},
+        harbour::HolepunchError::None};
+    const auto v4_raw = harbour::EncodeHolepunchMessage(v4_msg);
+    ASSERT_EQ(v4_raw.size(), 12U);
+    const auto v4_parsed = harbour::ParseHolepunchMessage(v4_raw);
+    ASSERT_TRUE(v4_parsed.has_value());
+    EXPECT_EQ(v4_parsed->type, harbour::HolepunchMsgType::Rendezvous);
+    EXPECT_EQ(v4_parsed->endpoint, v4_msg.endpoint);
+    EXPECT_EQ(v4_parsed->error, harbour::HolepunchError::None);
+
+    // IPv6 Error round-trip (24 bytes) for each error code
+    for (auto err : {harbour::HolepunchError::NoSuchPeer, harbour::HolepunchError::NotConnected,
+                     harbour::HolepunchError::NoSupport, harbour::HolepunchError::NoSelf}) {
+        const harbour::HolepunchMessage v6_msg{
+            harbour::HolepunchMsgType::Error,
+            harbour::Endpoint{harbour::IpAddress::LoopbackV6(), 6881}, err};
+        const auto v6_raw = harbour::EncodeHolepunchMessage(v6_msg);
+        ASSERT_EQ(v6_raw.size(), 24U);
+        const auto v6_parsed = harbour::ParseHolepunchMessage(v6_raw);
+        ASSERT_TRUE(v6_parsed.has_value());
+        EXPECT_EQ(v6_parsed->type, harbour::HolepunchMsgType::Error);
+        EXPECT_EQ(v6_parsed->endpoint, v6_msg.endpoint);
+        EXPECT_EQ(v6_parsed->error, err);
+    }
+
+    // Reject truncated, oversized, invalid msg_type, and invalid addr_type
+    EXPECT_FALSE(harbour::ParseHolepunchMessage(std::span<const std::byte>(v4_raw).subspan(0, 11))
+                     .has_value());
+    auto bad_type = v4_raw;
+    bad_type[0] = std::byte{9};
+    EXPECT_FALSE(harbour::ParseHolepunchMessage(bad_type).has_value());
+    auto bad_addr = v4_raw;
+    bad_addr[1] = std::byte{2};
+    EXPECT_FALSE(harbour::ParseHolepunchMessage(bad_addr).has_value());
 }

@@ -19,13 +19,12 @@ public:
     void OnPeerBitfield(std::uint64_t peer_id, const std::vector<bool>& pieces);
     void OnPeerHave(std::uint64_t peer_id, std::uint32_t piece);
 
-    [[nodiscard]] std::optional<std::uint32_t> PickOfferForPeer(
-        std::uint64_t peer_id,
-        const std::vector<bool>& peer_pieces,
-        std::chrono::steady_clock::time_point now,
-        std::chrono::seconds stall_timeout = std::chrono::seconds(60)
-    );
-    [[nodiscard]] bool IsPieceAllowedForPeer(std::uint64_t peer_id, std::uint32_t piece) const noexcept;
+    [[nodiscard]] std::optional<std::uint32_t>
+    PickOfferForPeer(std::uint64_t peer_id, const std::vector<bool>& peer_pieces,
+                     std::chrono::steady_clock::time_point now,
+                     std::chrono::seconds stall_timeout = std::chrono::seconds(60));
+    [[nodiscard]] bool IsPieceAllowedForPeer(std::uint64_t peer_id,
+                                             std::uint32_t piece) const noexcept;
     [[nodiscard]] std::size_t ActiveOfferCount() const noexcept;
 
 private:

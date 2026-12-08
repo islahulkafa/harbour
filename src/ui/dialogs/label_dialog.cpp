@@ -63,63 +63,66 @@ void LabelDialog::OpenRename(std::string initial_name, std::uint32_t torrent_id,
     open_ = true;
 }
 
-void LabelDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const SkFont& body_font,
+void LabelDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFonts& fonts,
                        const ThemePalette& palette, bool cursor_visible) {
     if (!open_ || canvas == nullptr) {
         return;
     }
     canvas->clear(ToSkColor(palette.bg_surface));
-    const SkRect content = SkRect::MakeLTRB(20.0F, 16.0F, std::max(40.0F, win_w - 20.0F),
-                                            std::max(40.0F, win_h - 16.0F));
+    const SkRect body = ToSkRect(ComputeDialogBodyRect(win_w, win_h));
 
-    float y = content.top();
+    std::string_view group_title = "Tag Details";
     std::string_view prompt_label = "Tag name";
-    if (mode_ == LabelDialogMode::Category)
+    if (mode_ == LabelDialogMode::Category) {
+        group_title = "Category Details";
         prompt_label = "Category name";
-    else if (mode_ == LabelDialogMode::RenameTorrent)
+    } else if (mode_ == LabelDialogMode::RenameTorrent) {
+        group_title = "Rename Torrent";
         prompt_label = "Torrent name";
-    else if (mode_ == LabelDialogMode::RenameFile)
+    } else if (mode_ == LabelDialogMode::RenameFile) {
+        group_title = "Rename File";
         prompt_label = "File path";
-    DrawTextBox(canvas, prompt_label, body_font, palette.text_secondary,
-                SkRect::MakeXYWH(content.left(), y, content.width(), 16.0F));
-    y += 20.0F;
-    name_rect_ = SkRect::MakeXYWH(content.left(), y, content.width(), 32.0F);
-    DrawSearchInput(canvas, name_rect_, name_input_, body_font, palette, cursor_visible);
-    y += 40.0F;
+    }
+
+    DrawGroupBox(canvas, body, group_title, fonts.body, palette);
+    const float inner_x = body.left() + DialogMetrics::kGroupPad;
+    const float inner_w = std::max(40.0F, body.width() - 2.0F * DialogMetrics::kGroupPad);
+    float y = body.top() + DialogMetrics::kGroupTopOffset;
+
+    DrawTextBox(canvas, prompt_label, fonts.small, palette.text_secondary,
+                SkRect::MakeXYWH(inner_x, y, inner_w, 16.0F));
+    y += 18.0F;
+    name_rect_ = SkRect::MakeXYWH(inner_x, y, inner_w, DialogMetrics::kInputH);
+    DrawSearchInput(canvas, name_rect_, name_input_, fonts.body, palette, cursor_visible);
+    y += DialogMetrics::kInputH + 8.0F;
 
     if (is_category_) {
-        DrawTextBox(canvas, "Save folder (optional)", body_font, palette.text_secondary,
-                    SkRect::MakeXYWH(content.left(), y, content.width(), 16.0F));
-        y += 20.0F;
-        path_rect_ = SkRect::MakeXYWH(content.left(), y, content.width() - 96.0F, 32.0F);
-        browse_btn_ = SkRect::MakeXYWH(path_rect_.right() + 8.0F, y, 88.0F, 32.0F);
-        DrawSearchInput(canvas, path_rect_, path_input_, body_font, palette, cursor_visible);
-        DrawToolbarButton(canvas, browse_btn_, "Browse", body_font, palette,
+        DrawTextBox(canvas, "Save folder (optional)", fonts.small, palette.text_secondary,
+                    SkRect::MakeXYWH(inner_x, y, inner_w, 16.0F));
+        y += 18.0F;
+        path_rect_ = SkRect::MakeXYWH(inner_x, y, inner_w - 86.0F, DialogMetrics::kInputH);
+        browse_btn_ = SkRect::MakeXYWH(path_rect_.right() + 6.0F, y, 80.0F, DialogMetrics::kInputH);
+        DrawSearchInput(canvas, path_rect_, path_input_, fonts.body, palette, cursor_visible);
+        DrawToolbarButton(canvas, browse_btn_, "Browse", fonts.body, palette,
                           browse_btn_.contains(mouse_x_, mouse_y_), false, true);
     } else {
         path_rect_ = SkRect::MakeEmpty();
         browse_btn_ = SkRect::MakeEmpty();
     }
 
-    ok_btn_ = SkRect::MakeXYWH(content.right() - 96.0F, content.bottom() - 32.0F, 96.0F, 32.0F);
-    cancel_btn_ = SkRect::MakeXYWH(ok_btn_.left() - 104.0F, content.bottom() - 32.0F, 96.0F, 32.0F);
+    const auto [cancel_r, ok_r] = ComputeDialogFooterButtons(win_w, win_h, 92.0F, 88.0F);
+    cancel_btn_ = ToSkRect(cancel_r);
+    ok_btn_ = ToSkRect(ok_r);
+    DrawClassicDialogFooter(canvas, win_w, win_h, palette, error_text_, &fonts.small,
+                            cancel_btn_.left() - 8.0F);
 
-    DrawDialogFooter(canvas, content, ok_btn_.top() - 12.0F, palette);
-
-    if (!error_text_.empty()) {
-        DrawTextBox(canvas, error_text_, body_font, palette.status_error,
-                    SkRect::MakeLTRB(content.left(), ok_btn_.top(), cancel_btn_.left() - 8.0F,
-                                     ok_btn_.bottom()),
-                    TextAlign::Left, true);
-    }
-
-    DrawToolbarButton(canvas, cancel_btn_, "Cancel", body_font, palette,
+    DrawToolbarButton(canvas, cancel_btn_, "Cancel", fonts.body, palette,
                       cancel_btn_.contains(mouse_x_, mouse_y_), false, true);
     DrawToolbarButton(
         canvas, ok_btn_,
         (mode_ == LabelDialogMode::RenameTorrent || mode_ == LabelDialogMode::RenameFile) ? "Rename"
                                                                                           : "Add",
-        body_font, palette, ok_btn_.contains(mouse_x_, mouse_y_), false, true, true);
+        fonts.body, palette, ok_btn_.contains(mouse_x_, mouse_y_), false, true, true);
 }
 
 bool LabelDialog::OnMouseMove(float x, float y) {
@@ -218,13 +221,8 @@ bool LabelDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
         return true;
     }
     if (vk == VK_TAB && is_category_) {
-        if (name_input_.focused) {
-            name_input_.Blur();
-            path_input_.Focus(true);
-        } else {
-            path_input_.Blur();
-            name_input_.Focus(true);
-        }
+        std::array<TextInputState*, 2> fields{&name_input_, &path_input_};
+        CycleTextInputFocus(fields, shift);
         return true;
     }
     TextInputState* active =

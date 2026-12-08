@@ -1,5 +1,6 @@
 ﻿#include "ui/dialogs/remove_torrent_dialog.hpp"
 
+#include "include/core/SkRRect.h"
 #include "ui/widgets/widgets.hpp"
 
 #include <algorithm>
@@ -30,38 +31,52 @@ void RemoveTorrentDialog::Open(std::vector<TorrentId> ids, std::string summary_n
 
 void RemoveTorrentDialog::Close() noexcept { open_ = false; }
 
-void RemoveTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const SkFont& body_font,
+void RemoveTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFonts& fonts,
                                const ThemePalette& palette) {
     if (!open_ || canvas == nullptr) {
         return;
     }
 
     canvas->clear(ToSkColor(palette.bg_surface));
-    const SkRect content = SkRect::MakeLTRB(20.0F, 20.0F, std::max(40.0F, win_w - 20.0F),
-                                            std::max(40.0F, win_h - 20.0F));
+    const SkRect body = ToSkRect(ComputeDialogBodyRect(win_w, win_h));
 
-    DrawTextBox(canvas, prompt_text_, body_font, palette.text_primary,
-                SkRect::MakeXYWH(content.left(), content.top(), content.width(), 22.0F),
-                TextAlign::Left, true);
+    const float icon_sz = 32.0F;
+    const SkRect icon_tile = SkRect::MakeXYWH(body.left() + 4.0F, body.top() + 8.0F, 40.0F, 40.0F);
+    SkPaint tile_bg;
+    tile_bg.setAntiAlias(true);
+    const ColorRgba badge_color = delete_files_ ? palette.status_error : palette.status_warning;
+    tile_bg.setColor(ToSkColor(badge_color, 34));
+    canvas->drawRRect(SkRRect::MakeRectXY(icon_tile, 4.0F, 4.0F), tile_bg);
+    DrawIcon(canvas, IconId::AlertTriangle,
+             SkRect::MakeXYWH(icon_tile.centerX() - icon_sz * 0.5F + 4.0F,
+                              icon_tile.centerY() - icon_sz * 0.5F + 4.0F, 24.0F, 24.0F),
+             badge_color, 1.8F);
 
-    checkbox_rect_ =
-        SkRect::MakeXYWH(content.left(), content.top() + 34.0F, content.width(), 24.0F);
+    const float text_x = icon_tile.right() + 14.0F;
+    const float text_w = std::max(80.0F, body.right() - text_x);
+    DrawTextBox(canvas, prompt_text_, fonts.header, palette.text_primary,
+                SkRect::MakeXYWH(text_x, body.top() + 6.0F, text_w, 22.0F), TextAlign::Left, true);
+
+    const std::string_view sub_msg =
+        delete_files_ ? "Selected files on disk will be permanently deleted."
+                      : "Torrents will be removed from Harbour; files stay on disk.";
+    DrawTextBox(canvas, sub_msg, fonts.small,
+                delete_files_ ? palette.status_error : palette.text_secondary,
+                SkRect::MakeXYWH(text_x, body.top() + 30.0F, text_w, 18.0F), TextAlign::Left, true);
+
+    checkbox_rect_ = SkRect::MakeXYWH(text_x, body.top() + 58.0F, text_w, 24.0F);
     check_anim_.SetTarget(delete_files_ ? 1.0F : 0.0F);
     DrawCheckbox(canvas, checkbox_rect_, delete_files_, "Also delete downloaded files on disk",
-                 body_font, palette, check_anim_.current);
+                 fonts.body, palette, check_anim_.current);
 
-    const float footer_h = 32.0F;
-    const float btn_w = 96.0F;
-    remove_btn_ =
-        SkRect::MakeXYWH(content.right() - btn_w, content.bottom() - footer_h, btn_w, footer_h);
-    cancel_btn_ = SkRect::MakeXYWH(remove_btn_.left() - btn_w - 8.0F, content.bottom() - footer_h,
-                                   btn_w, footer_h);
+    const auto [cancel_r, remove_r] = ComputeDialogFooterButtons(win_w, win_h, 92.0F, 88.0F);
+    cancel_btn_ = ToSkRect(cancel_r);
+    remove_btn_ = ToSkRect(remove_r);
+    DrawClassicDialogFooter(canvas, win_w, win_h, palette);
 
-    DrawDialogFooter(canvas, content, remove_btn_.top() - 12.0F, palette);
-
-    DrawToolbarButton(canvas, cancel_btn_, "Cancel", body_font, palette,
+    DrawToolbarButton(canvas, cancel_btn_, "Cancel", fonts.body, palette,
                       cancel_btn_.contains(mouse_x_, mouse_y_), false, true, false);
-    DrawToolbarButton(canvas, remove_btn_, "Remove", body_font, palette,
+    DrawToolbarButton(canvas, remove_btn_, "Remove", fonts.body, palette,
                       remove_btn_.contains(mouse_x_, mouse_y_), false, true, false, true);
 }
 

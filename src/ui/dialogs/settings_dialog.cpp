@@ -22,8 +22,6 @@ namespace {
 
 constexpr std::array<std::string_view, 6> kSettingsTabs{"General",    "Connection", "Speed",
                                                         "Automation", "Queue",      "Privacy"};
-constexpr float kRailW = 76.0F;
-constexpr float kRailRowH = 76.0F;
 
 [[nodiscard]] std::string FormatMinuteHhMm(std::uint16_t min_of_day) {
     const std::uint16_t clamped = std::min<std::uint16_t>(min_of_day, 1439U);
@@ -136,7 +134,7 @@ void SettingsDialog::BlurAllInputs() noexcept {
     seed_time_input_.Blur();
 }
 
-void SettingsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const SkFont& body_font,
+void SettingsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFonts& fonts,
                           const ThemePalette& palette, bool cursor_visible) {
     if (!open_ || canvas == nullptr) {
         return;
@@ -146,11 +144,9 @@ void SettingsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const SkFo
     tooltip_zones_.clear();
 
     canvas->clear(ToSkColor(palette.bg_surface));
-    const SkRect full = SkRect::MakeLTRB(12.0F, 12.0F, std::max(240.0F, win_w - 12.0F),
-                                         std::max(120.0F, win_h - 12.0F));
-    const float footer_top = full.bottom() - 40.0F;
+    const SkRect body = ToSkRect(ComputeDialogBodyRect(win_w, win_h));
 
-    tab_bar_rect_ = SkRect::MakeLTRB(full.left(), full.top(), full.left() + kRailW, footer_top);
+    tab_bar_rect_ = SkRect::MakeLTRB(body.left(), body.top(), body.left() + kRailW, body.bottom());
     SkPaint rail_bg;
     rail_bg.setColor(ToSkColor(palette.bg_canvas));
     canvas->drawRect(tab_bar_rect_, rail_bg);
@@ -161,9 +157,6 @@ void SettingsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const SkFo
     const std::array<ColorRgba, 6> kRailColors{palette.icon_blue,   palette.icon_teal,
                                                palette.icon_green,  palette.icon_orange,
                                                palette.icon_purple, palette.icon_red};
-
-    SkFont rail_font = body_font;
-    rail_font.setSize(11.5F);
 
     const std::size_t tab_idx = static_cast<std::size_t>(active_tab_);
     for (std::size_t i = 0; i < kSettingsTabs.size(); ++i) {
@@ -177,13 +170,13 @@ void SettingsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const SkFo
             rbg.setColor(ToSkColor(active ? palette.bg_selected : palette.bg_elevated));
             canvas->drawRect(row, rbg);
         }
-        const SkRect ico = SkRect::MakeXYWH(row.centerX() - 12.0F, row.top() + 12.0F, 24.0F, 24.0F);
+        const SkRect ico = SkRect::MakeXYWH(row.centerX() - 10.0F, row.top() + 11.0F, 20.0F, 20.0F);
         DrawIcon(canvas, kRailIcons[i], ico, active ? palette.text_on_accent : kRailColors[i],
-                 1.8F);
+                 1.7F);
         DrawTextBox(
-            canvas, kSettingsTabs[i], rail_font,
+            canvas, kSettingsTabs[i], fonts.small,
             active ? palette.text_on_accent : palette.text_primary,
-            SkRect::MakeXYWH(row.left() + 2.0F, ico.bottom() + 6.0F, row.width() - 4.0F, 18.0F),
+            SkRect::MakeXYWH(row.left() + 2.0F, ico.bottom() + 5.0F, row.width() - 4.0F, 16.0F),
             TextAlign::Center, true);
         static constexpr std::array<std::string_view, 6> kRailTips{
             "General â€” Download folders, theme, and tray",
@@ -199,30 +192,32 @@ void SettingsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const SkFo
     SkPaint rail_border;
     rail_border.setStyle(SkPaint::kStroke_Style);
     rail_border.setStrokeWidth(1.0F);
-    rail_border.setColor(ToSkColor(palette.border_strong));
+    rail_border.setColor(ToSkColor(palette.border_subtle));
     canvas->drawRect(tab_bar_rect_.makeInset(0.5F, 0.5F), rail_border);
 
     const SkRect panel_box =
-        SkRect::MakeLTRB(tab_bar_rect_.right() + 10.0F, full.top(), full.right(), footer_top);
-    const SkRect content = SkRect::MakeLTRB(panel_box.left() + 12.0F, panel_box.top() + 24.0F,
+        SkRect::MakeLTRB(tab_bar_rect_.right() + 10.0F, body.top(), body.right(), body.bottom());
+    const SkRect content = SkRect::MakeLTRB(panel_box.left() + 12.0F, panel_box.top() + 20.0F,
                                             panel_box.right() - 12.0F, panel_box.bottom() - 8.0F);
 
-    DrawActiveTab(canvas, panel_box, content, body_font, palette, cursor_visible);
+    DrawActiveTab(canvas, panel_box, content, fonts, palette, cursor_visible);
 
-    ok_btn_ = SkRect::MakeXYWH(full.right() - 96.0F, full.bottom() - 30.0F, 96.0F, 28.0F);
-    cancel_btn_ = SkRect::MakeXYWH(ok_btn_.left() - 104.0F, full.bottom() - 30.0F, 96.0F, 28.0F);
-    DrawToolbarButton(canvas, cancel_btn_, "Cancel", body_font, palette,
+    DrawClassicDialogFooter(canvas, win_w, win_h, palette);
+    const auto [cancel_r, ok_r] = ComputeDialogFooterButtons(win_w, win_h);
+    cancel_btn_ = ToSkRect(cancel_r);
+    ok_btn_ = ToSkRect(ok_r);
+    DrawToolbarButton(canvas, cancel_btn_, "Cancel", fonts.body, palette,
                       cancel_btn_.contains(mouse_x_, mouse_y_), false, true);
-    DrawToolbarButton(canvas, ok_btn_, "Save", body_font, palette,
+    DrawToolbarButton(canvas, ok_btn_, "Save", fonts.body, palette,
                       ok_btn_.contains(mouse_x_, mouse_y_), false, true, true);
 
     if (dropdown_.open) {
-        DrawDropdownPopup(canvas, dropdown_, mouse_x_, mouse_y_, body_font, palette);
+        DrawDropdownPopup(canvas, dropdown_, mouse_x_, mouse_y_, fonts.body, palette);
     } else if (hovered_tooltip_.has_value()) {
         const auto elapsed = std::chrono::steady_clock::now() - tooltip_hover_since_;
         if (elapsed >= std::chrono::milliseconds(400)) {
             DrawTooltip(canvas, ToSkRect(hovered_tooltip_->rect), win_w_, win_h_,
-                        hovered_tooltip_->text, body_font, palette, 1.0F);
+                        hovered_tooltip_->text, fonts.small, palette, 1.0F);
         }
     }
 }

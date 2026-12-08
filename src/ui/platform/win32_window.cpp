@@ -60,6 +60,105 @@ constexpr DWORD kDwmUseImmersiveDarkMode = 20;
     return out;
 }
 
+[[nodiscard]] bool PointInQuad(float px, float py, float x0, float y0, float x1, float y1, float x2,
+                               float y2, float x3, float y3) noexcept {
+    auto cross = [](float ax, float ay, float bx, float by, float cx, float cy) noexcept {
+        return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    };
+    const float c0 = cross(x0, y0, x1, y1, px, py);
+    const float c1 = cross(x1, y1, x2, y2, px, py);
+    const float c2 = cross(x2, y2, x3, y3, px, py);
+    const float c3 = cross(x3, y3, x0, y0, px, py);
+    return (c0 >= 0.0F && c1 >= 0.0F && c2 >= 0.0F && c3 >= 0.0F) ||
+           (c0 <= 0.0F && c1 <= 0.0F && c2 <= 0.0F && c3 <= 0.0F);
+}
+
+[[nodiscard]] HICON CreateHarbourHicon(int size) noexcept {
+    BITMAPV5HEADER bi{};
+    bi.bV5Size = sizeof(bi);
+    bi.bV5Width = size;
+    bi.bV5Height = -size;
+    bi.bV5Planes = 1;
+    bi.bV5BitCount = 32;
+    bi.bV5Compression = BI_BITFIELDS;
+    bi.bV5RedMask = 0x00FF0000;
+    bi.bV5GreenMask = 0x0000FF00;
+    bi.bV5BlueMask = 0x000000FF;
+    bi.bV5AlphaMask = 0xFF000000;
+
+    void* bits = nullptr;
+    HDC hdc = GetDC(nullptr);
+    HBITMAP color_bmp = CreateDIBSection(hdc, reinterpret_cast<BITMAPINFO*>(&bi), DIB_RGB_COLORS,
+                                         &bits, nullptr, 0);
+    ReleaseDC(nullptr, hdc);
+    if (color_bmp == nullptr || bits == nullptr) {
+        return nullptr;
+    }
+
+    auto* pixels = static_cast<std::uint32_t*>(bits);
+    const float fsz = static_cast<float>(size);
+
+    for (int py = 0; py < size; ++py) {
+        for (int px = 0; px < size; ++px) {
+            std::uint32_t sum_a = 0;
+            std::uint32_t sum_r = 0;
+            std::uint32_t sum_g = 0;
+            std::uint32_t sum_b = 0;
+            for (int sy = 0; sy < 4; ++sy) {
+                for (int sx = 0; sx < 4; ++sx) {
+                    const float x =
+                        static_cast<float>(px) + (static_cast<float>(sx) + 0.5F) * 0.25F;
+                    const float y =
+                        static_cast<float>(py) + (static_cast<float>(sy) + 0.5F) * 0.25F;
+                    const float gx = (x / fsz) * 24.0F;
+                    const float gy = (y / fsz) * 24.0F;
+
+                    const bool in_left =
+                        (gx >= 2.0F && gx <= 7.0F && gy >= 2.0F && gy <= 19.0F) ||
+                        (gx >= 7.0F && gx <= 11.0F && gy >= 6.0F && gy <= 11.0F) ||
+                        (gx >= 11.0F && gx <= 14.0F && gy >= 6.0F && gy <= 11.0F &&
+                         PointInQuad(gx, gy, 11.0F, 6.0F, 14.0F, 6.0F, 14.0F, 8.0F, 11.0F, 11.0F));
+                    const bool in_right =
+                        (gx >= 17.0F && gx <= 22.0F && gy >= 5.0F && gy <= 22.0F) ||
+                        (gx >= 13.0F && gx <= 17.0F && gy >= 13.0F && gy <= 18.0F) ||
+                        (gx >= 10.0F && gx <= 13.0F && gy >= 13.0F && gy <= 18.0F &&
+                         PointInQuad(gx, gy, 10.0F, 16.0F, 13.0F, 13.0F, 13.0F, 18.0F, 10.0F,
+                                     18.0F));
+
+                    if (in_left) {
+                        sum_a += 255U;
+                        sum_r += 0x1BU;
+                        sum_g += 0x5EU;
+                        sum_b += 0x8AU;
+                    } else if (in_right) {
+                        sum_a += 255U;
+                        sum_r += 0x32U;
+                        sum_g += 0x8CU;
+                        sum_b += 0xC1U;
+                    }
+                }
+            }
+            const std::uint32_t a = sum_a / 16U;
+            const std::uint32_t r = sum_r / 16U;
+            const std::uint32_t g = sum_g / 16U;
+            const std::uint32_t b = sum_b / 16U;
+            pixels[py * size + px] = (a << 24U) | (r << 16U) | (g << 8U) | b;
+        }
+    }
+
+    HBITMAP mask_bmp = CreateBitmap(size, size, 1, 1, nullptr);
+    ICONINFO ii{};
+    ii.fIcon = TRUE;
+    ii.hbmMask = mask_bmp;
+    ii.hbmColor = color_bmp;
+    HICON icon = CreateIconIndirect(&ii);
+    DeleteObject(color_bmp);
+    if (mask_bmp != nullptr) {
+        DeleteObject(mask_bmp);
+    }
+    return icon;
+}
+
 } // namespace
 
 Win32Window::~Win32Window() noexcept { Destroy(); }
@@ -86,8 +185,10 @@ bool Win32Window::Create(const std::wstring& title, int width, int height, Win32
     wc.lpfnWndProc = &Win32Window::WindowProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    wc.hIconSm = LoadIconW(nullptr, IDI_APPLICATION);
+    static HICON app_icon_lg = CreateHarbourHicon(GetSystemMetrics(SM_CXICON));
+    static HICON app_icon_sm = CreateHarbourHicon(GetSystemMetrics(SM_CXSMICON));
+    wc.hIcon = app_icon_lg != nullptr ? app_icon_lg : LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIconSm = app_icon_sm != nullptr ? app_icon_sm : LoadIconW(nullptr, IDI_APPLICATION);
     wc.lpszClassName = kWindowClassName;
     RegisterClassExW(&wc);
 
@@ -264,18 +365,21 @@ void Win32Window::SetCursorShape(CursorShape shape) noexcept {
 WindowPlacementState Win32Window::GetPlacementState() const noexcept {
     WindowPlacementState out;
     if (hwnd_ == nullptr) {
-        return out;
+        return has_last_placement_ ? last_placement_ : out;
     }
     WINDOWPLACEMENT wp{};
     wp.length = sizeof(wp);
     if (!GetWindowPlacement(hwnd_, &wp)) {
-        return out;
+        return has_last_placement_ ? last_placement_ : out;
     }
     out.x = wp.rcNormalPosition.left;
     out.y = wp.rcNormalPosition.top;
     out.width = std::max(640L, wp.rcNormalPosition.right - wp.rcNormalPosition.left);
     out.height = std::max(420L, wp.rcNormalPosition.bottom - wp.rcNormalPosition.top);
-    out.maximized = (wp.showCmd == SW_SHOWMAXIMIZED);
+    out.maximized = (wp.showCmd == SW_SHOWMAXIMIZED) ||
+                    (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED) != 0);
+    last_placement_ = out;
+    has_last_placement_ = true;
     return out;
 }
 
@@ -314,7 +418,10 @@ void Win32Window::MinimizeToTray() noexcept {
 void Win32Window::ShowAndRestore() noexcept {
     if (hwnd_ != nullptr) {
         ShowWindow(hwnd_, SW_SHOW);
-        ShowWindow(hwnd_, SW_RESTORE);
+        if (IsIconic(hwnd_)) {
+            ShowWindow(hwnd_, SW_RESTORE);
+        }
+        BringWindowToTop(hwnd_);
         SetForegroundWindow(hwnd_);
         minimized_ = false;
         RequestRedraw();
@@ -371,16 +478,26 @@ std::optional<std::filesystem::path> Win32Window::OpenTorrentFileDialog(HWND own
     return result;
 }
 
-std::optional<std::filesystem::path>
-Win32Window::SaveTorrentFileDialog(HWND owner, const std::wstring& default_name) {
+std::optional<std::filesystem::path> Win32Window::SaveFileDialog(HWND owner, const wchar_t* title,
+                                                                 const wchar_t* filter_name,
+                                                                 const wchar_t* filter_spec,
+                                                                 const wchar_t* default_ext,
+                                                                 const std::wstring& default_name) {
     ComPtr<IFileSaveDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_ALL, IID_IFileSaveDialog,
                                 dialog.PutVoid()))) {
         return std::nullopt;
     }
-    const COMDLG_FILTERSPEC spec[] = {{L"Torrent Files (*.torrent)", L"*.torrent"}};
-    dialog->SetFileTypes(1, spec);
-    dialog->SetDefaultExtension(L"torrent");
+    if (title != nullptr) {
+        dialog->SetTitle(title);
+    }
+    if (filter_name != nullptr && filter_spec != nullptr) {
+        const COMDLG_FILTERSPEC spec[] = {{filter_name, filter_spec}};
+        dialog->SetFileTypes(1, spec);
+    }
+    if (default_ext != nullptr) {
+        dialog->SetDefaultExtension(default_ext);
+    }
     if (!default_name.empty()) {
         dialog->SetFileName(default_name.c_str());
     }
@@ -402,6 +519,12 @@ Win32Window::SaveTorrentFileDialog(HWND owner, const std::wstring& default_name)
     std::filesystem::path result(raw_path);
     CoTaskMemFree(raw_path);
     return result;
+}
+
+std::optional<std::filesystem::path>
+Win32Window::SaveTorrentFileDialog(HWND owner, const std::wstring& default_name) {
+    return SaveFileDialog(owner, L"Save Torrent File", L"Torrent Files (*.torrent)", L"*.torrent",
+                          L"torrent", default_name);
 }
 
 std::optional<std::filesystem::path> Win32Window::BrowseFolderDialog(HWND owner) {
@@ -515,8 +638,20 @@ LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         client_width_ = static_cast<int>(LOWORD(lparam));
         client_height_ = static_cast<int>(HIWORD(lparam));
         minimized_ = (wparam == SIZE_MINIMIZED) || client_width_ == 0 || client_height_ == 0;
+        if (is_main_window_) {
+            (void)GetPlacementState();
+        }
         if (callbacks_.on_resize) {
             callbacks_.on_resize(client_width_, client_height_, minimized_);
+        }
+        return 0;
+    }
+    case WM_EXITSIZEMOVE: {
+        if (is_main_window_) {
+            (void)GetPlacementState();
+            if (callbacks_.on_resize) {
+                callbacks_.on_resize(client_width_, client_height_, minimized_);
+            }
         }
         return 0;
     }
@@ -706,6 +841,9 @@ LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         return 0;
     }
     case WM_DESTROY: {
+        if (is_main_window_) {
+            (void)GetPlacementState();
+        }
         RemoveTrayIcon();
         hwnd_ = nullptr;
         auto on_destroyed = std::move(callbacks_.on_destroyed);
@@ -733,7 +871,8 @@ void Win32Window::AddTrayIcon() noexcept {
     nid.uID = kTrayIconId;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = kWmTrayCallback;
-    nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    static HICON tray_icon = CreateHarbourHicon(GetSystemMetrics(SM_CXSMICON));
+    nid.hIcon = tray_icon != nullptr ? tray_icon : LoadIconW(nullptr, IDI_APPLICATION);
     wcsncpy_s(nid.szTip, L"Harbour", _TRUNCATE);
     if (Shell_NotifyIconW(NIM_ADD, &nid)) {
         tray_added_ = true;

@@ -243,10 +243,12 @@ void DrawClassicTabButton(SkCanvas* canvas, SkRect rect, std::string_view label,
     }
     const ColorRgba bg =
         active ? palette.bg_surface : (hovered ? palette.bg_elevated : palette.bg_canvas);
-    const SkRect fill_rect = (bottom_attached && active)
-                                 ? SkRect::MakeLTRB(rect.left() + 0.5F, rect.top() - 1.0F,
-                                                    rect.right() - 0.5F, rect.bottom())
-                                 : rect;
+    const SkRect fill_rect =
+        active ? (bottom_attached ? SkRect::MakeLTRB(rect.left() + 0.5F, rect.top() - 1.0F,
+                                                     rect.right() - 0.5F, rect.bottom())
+                                  : SkRect::MakeLTRB(rect.left() + 0.5F, rect.top(),
+                                                     rect.right() - 0.5F, rect.bottom() + 1.0F))
+               : rect;
     SkPaint fill;
     fill.setColor(ToSkColor(bg));
     canvas->drawRect(fill_rect, fill);
@@ -526,6 +528,49 @@ void DrawDialogFooter(SkCanvas* canvas, SkRect content, float footer_y,
     canvas->drawLine(content.left() - 20.0F, footer_y, content.right() + 20.0F, footer_y, sep);
 }
 
+void DrawClassicDialogFooter(SkCanvas* canvas, float win_w, float win_h,
+                             const ThemePalette& palette, std::string_view error_text,
+                             const SkFont* error_font, float error_max_x) {
+    if (canvas == nullptr) {
+        return;
+    }
+    const float top = std::max(0.0F, win_h - DialogMetrics::kFooterH);
+    SkPaint bg;
+    bg.setColor(ToSkColor(palette.bg_sidebar));
+    canvas->drawRect(SkRect::MakeLTRB(0.0F, top, win_w, win_h), bg);
+
+    SkPaint sep;
+    sep.setColor(ToSkColor(palette.border_subtle));
+    sep.setStrokeWidth(1.0F);
+    canvas->drawLine(0.0F, top + 0.5F, win_w, top + 0.5F, sep);
+
+    if (!error_text.empty() && error_font != nullptr) {
+        const float max_x = (error_max_x > DialogMetrics::kMargin + 16.0F)
+                                ? error_max_x
+                                : std::max(DialogMetrics::kMargin + 16.0F, win_w - 200.0F);
+        DrawTextBox(canvas, error_text, *error_font, palette.status_error,
+                    SkRect::MakeLTRB(DialogMetrics::kMargin, top, max_x, win_h), TextAlign::Left,
+                    true);
+    }
+}
+
+void DrawInsetListFrame(SkCanvas* canvas, SkRect rect, const ThemePalette& palette) {
+    if (canvas == nullptr || rect.width() <= 2.0F || rect.height() <= 2.0F) {
+        return;
+    }
+    const SkRRect frame = SkRRect::MakeRectXY(rect, 2.0F, 2.0F);
+    SkPaint bg;
+    bg.setColor(ToSkColor(palette.bg_canvas));
+    canvas->drawRRect(frame, bg);
+
+    SkPaint border;
+    border.setAntiAlias(true);
+    border.setStyle(SkPaint::kStroke_Style);
+    border.setStrokeWidth(1.0F);
+    border.setColor(ToSkColor(palette.border_strong));
+    canvas->drawRRect(SkRRect::MakeRectXY(rect.makeInset(0.5F, 0.5F), 2.0F, 2.0F), border);
+}
+
 void DrawTabBar(SkCanvas* canvas, SkRect rect, std::span<const std::string_view> labels,
                 std::size_t active_tab, std::optional<std::size_t> hovered_tab, const SkFont& font,
                 const ThemePalette& palette, std::optional<float> active_indicator_x,
@@ -613,11 +658,14 @@ std::optional<std::size_t> HitTestTabBar(SkRect rect, std::size_t tab_count, flo
 }
 
 void DrawCheckbox(SkCanvas* canvas, SkRect rect, bool checked, std::string_view label,
-                  const SkFont& font, const ThemePalette& palette, float check_t) {
+                  const SkFont& font, const ThemePalette& palette, float check_t,
+                  bool indeterminate) {
     if (canvas == nullptr) {
         return;
     }
-    const float t = check_t >= 0.0F ? std::clamp(check_t, 0.0F, 1.0F) : (checked ? 1.0F : 0.0F);
+    const float t = indeterminate ? 1.0F
+                                  : (check_t >= 0.0F ? std::clamp(check_t, 0.0F, 1.0F)
+                                                     : (checked ? 1.0F : 0.0F));
     const float box_size = 14.0F;
     const float box_y = rect.y() + (rect.height() - box_size) * 0.5F;
     const SkRect box = SkRect::MakeXYWH(rect.x(), box_y, box_size, box_size);
@@ -640,7 +688,14 @@ void DrawCheckbox(SkCanvas* canvas, SkRect rect, bool checked, std::string_view 
         canvas->drawRRect(SkRRect::MakeRectXY(br, 2.0F, 2.0F), border_paint);
     }
 
-    if (t > 0.01F) {
+    if (indeterminate) {
+        SkPaint dash;
+        dash.setAntiAlias(true);
+        dash.setColor(ToSkColor(palette.text_on_accent));
+        canvas->drawRect(
+            SkRect::MakeXYWH(box.left() + 3.0F, box.centerY() - 1.0F, box.width() - 6.0F, 2.0F),
+            dash);
+    } else if (t > 0.01F) {
         SkPathBuilder pb;
         pb.moveTo(box.left() + 3.0F, box.centerY() + 0.5F);
         pb.lineTo(box.left() + 5.8F, box.bottom() - 3.5F);
@@ -855,6 +910,107 @@ void DrawContextMenu(SkCanvas* canvas, SkRect menu_rect, std::span<const Context
     if (use_layer) {
         canvas->restore();
     }
+}
+
+void DrawTreeViewBranches(SkCanvas* canvas, float base_x, float row_y, float row_h,
+                          std::uint16_t depth, std::uint32_t branch_mask, bool is_last_sibling,
+                          bool is_folder, bool expanded, const ThemePalette& palette) {
+    if (canvas == nullptr) {
+        return;
+    }
+    constexpr float kStep = 16.0F;
+    const float mid_y = std::floor(row_y + row_h * 0.5F) + 0.5F;
+
+    SkPaint line_paint;
+    line_paint.setColor(ToSkColor(palette.border_subtle));
+    line_paint.setStrokeWidth(1.0F);
+
+    for (std::uint16_t d = 0; d < depth && d < 32U; ++d) {
+        const float lx = std::floor(base_x + static_cast<float>(d) * kStep + 7.0F) + 0.5F;
+        if ((branch_mask & (1U << d)) != 0U) {
+            canvas->drawLine(lx, row_y, lx, row_y + row_h, line_paint);
+        }
+    }
+
+    const float cur_x = std::floor(base_x + static_cast<float>(depth) * kStep + 7.0F) + 0.5F;
+    if (depth > 0U) {
+        const float bot_y = is_last_sibling ? mid_y : (row_y + row_h);
+        canvas->drawLine(cur_x, row_y, cur_x, bot_y, line_paint);
+        canvas->drawLine(cur_x, mid_y, cur_x + 8.0F, mid_y, line_paint);
+    }
+
+    if (is_folder) {
+        const SkRect box = SkRect::MakeXYWH(cur_x - 4.5F, mid_y - 4.5F, 9.0F, 9.0F);
+        SkPaint fill;
+        fill.setColor(ToSkColor(palette.bg_canvas));
+        canvas->drawRect(box, fill);
+
+        SkPaint border;
+        border.setStyle(SkPaint::kStroke_Style);
+        border.setStrokeWidth(1.0F);
+        border.setColor(ToSkColor(palette.border_strong));
+        canvas->drawRect(box, border);
+
+        SkPaint glyph;
+        glyph.setColor(ToSkColor(palette.text_primary));
+        glyph.setStrokeWidth(1.0F);
+        canvas->drawLine(box.left() + 2.0F, mid_y, box.right() - 2.0F, mid_y, glyph);
+        if (!expanded) {
+            canvas->drawLine(cur_x, box.top() + 2.0F, cur_x, box.bottom() - 2.0F, glyph);
+        }
+    }
+}
+
+void DrawHarbourLogo(SkCanvas* canvas, SkRect rect, const ThemePalette& palette) {
+    if (canvas == nullptr || rect.isEmpty()) {
+        return;
+    }
+    const bool is_dark = palette.bg_surface.r < 128;
+    const SkColor left_col =
+        is_dark ? SkColorSetARGB(255, 0xDC, 0xE6, 0xEE) : SkColorSetARGB(255, 0x12, 0x2C, 0x3A);
+    const SkColor right_col =
+        is_dark ? SkColorSetARGB(255, 0x3A, 0x9A, 0xD9) : SkColorSetARGB(255, 0x1E, 0x6F, 0x9F);
+
+    const float side = std::min(rect.width(), rect.height());
+    const float x0 = rect.left() + (rect.width() - side) * 0.5F;
+    const float y0 = rect.top() + (rect.height() - side) * 0.5F;
+    auto pt = [&](float gx, float gy) {
+        return SkPoint::Make(x0 + (gx / 24.0F) * side, y0 + (gy / 24.0F) * side);
+    };
+
+    SkPaint left_paint;
+    left_paint.setAntiAlias(true);
+    left_paint.setColor(left_col);
+
+    SkPaint right_paint;
+    right_paint.setAntiAlias(true);
+    right_paint.setColor(right_col);
+
+    SkPathBuilder left_pb;
+    left_pb.moveTo(pt(2.0F, 2.0F));
+    left_pb.lineTo(pt(7.0F, 2.0F));
+    left_pb.lineTo(pt(7.0F, 6.0F));
+    left_pb.lineTo(pt(14.0F, 6.0F));
+    left_pb.lineTo(pt(14.0F, 8.0F));
+    left_pb.lineTo(pt(11.0F, 11.0F));
+    left_pb.lineTo(pt(7.0F, 11.0F));
+    left_pb.lineTo(pt(7.0F, 19.0F));
+    left_pb.lineTo(pt(2.0F, 19.0F));
+    left_pb.close();
+    canvas->drawPath(left_pb.detach(), left_paint);
+
+    SkPathBuilder right_pb;
+    right_pb.moveTo(pt(22.0F, 22.0F));
+    right_pb.lineTo(pt(17.0F, 22.0F));
+    right_pb.lineTo(pt(17.0F, 18.0F));
+    right_pb.lineTo(pt(10.0F, 18.0F));
+    right_pb.lineTo(pt(10.0F, 16.0F));
+    right_pb.lineTo(pt(13.0F, 13.0F));
+    right_pb.lineTo(pt(17.0F, 13.0F));
+    right_pb.lineTo(pt(17.0F, 5.0F));
+    right_pb.lineTo(pt(22.0F, 5.0F));
+    right_pb.close();
+    canvas->drawPath(right_pb.detach(), right_paint);
 }
 
 } // namespace harbour

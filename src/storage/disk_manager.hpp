@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -83,27 +84,29 @@ struct DiskRenameFileResult {
     std::optional<Error> error;
 };
 
-using DiskCompletion = std::variant<
-    DiskWriteResult,
-    DiskReadResult,
-    DiskVerifyResult,
-    DiskCheckResult,
-    DiskFlushResult,
-    DiskMoveResult,
-    DiskFinalizeResult,
-    DiskRenameFileResult,
-    DiskBlockHashesResult
->;
+struct DiskStats {
+    std::uint64_t cache_hits{0};
+    std::uint64_t cache_misses{0};
+    std::uint64_t read_ahead_blocks{0};
+    std::uint64_t write_syscalls{0};
+    std::uint64_t coalesced_blocks_written{0};
+    std::uint64_t zero_readback_verifies{0};
+    std::uint64_t disk_readback_verifies{0};
+    std::uint64_t read_syscalls{0};
+    std::size_t cache_bytes_used{0};
+};
+
+using DiskCompletion =
+    std::variant<DiskWriteResult, DiskReadResult, DiskVerifyResult, DiskCheckResult,
+                 DiskFlushResult, DiskMoveResult, DiskFinalizeResult, DiskRenameFileResult,
+                 DiskBlockHashesResult>;
 
 class DiskManager {
 public:
     using WakeCallback = std::function<void()>;
 
-    DiskManager(
-        std::size_t io_threads,
-        std::size_t cache_bytes_per_torrent,
-        WakeCallback wake_callback
-    );
+    DiskManager(std::size_t io_threads, std::size_t cache_bytes_per_torrent,
+                WakeCallback wake_callback);
     ~DiskManager() noexcept;
 
     DiskManager(const DiskManager&) = delete;
@@ -111,48 +114,32 @@ public:
     DiskManager(DiskManager&&) = delete;
     DiskManager& operator=(DiskManager&&) = delete;
 
-    [[nodiscard]] Result<void> RegisterTorrent(
-        TorrentId id,
-        TorrentMeta meta,
-        std::filesystem::path save_path,
-        std::vector<FilePriority> priorities,
-        bool use_incomplete_ext = false
-    );
+    [[nodiscard]] Result<void> RegisterTorrent(TorrentId id, TorrentMeta meta,
+                                               std::filesystem::path save_path,
+                                               std::vector<FilePriority> priorities,
+                                               bool use_incomplete_ext = false);
     void UpdatePriorities(TorrentId id, std::vector<FilePriority> priorities);
-    void AsyncUpdatePieceLayers(
-        TorrentId id,
-        std::map<Sha256Hash, std::vector<Sha256Hash>> layers
-    );
+    void AsyncUpdatePieceLayers(TorrentId id, std::map<Sha256Hash, std::vector<Sha256Hash>> layers);
     void UnregisterTorrent(TorrentId id);
     void ClearPieceCache(TorrentId id, std::uint32_t piece);
 
-    void AsyncWriteBlock(
-        TorrentId id,
-        std::uint32_t piece,
-        std::uint32_t offset,
-        std::vector<std::byte> data
-    );
-    void AsyncReadBlock(
-        TorrentId id,
-        std::uint32_t piece,
-        std::uint32_t offset,
-        std::uint32_t length,
-        std::uint64_t request_tag = 0
-    );
+    void AsyncWriteBlock(TorrentId id, std::uint32_t piece, std::uint32_t offset,
+                         std::vector<std::byte> data);
+    void AsyncReadBlock(TorrentId id, std::uint32_t piece, std::uint32_t offset,
+                        std::uint32_t length, std::uint64_t request_tag = 0);
     void AsyncVerifyPiece(TorrentId id, std::uint32_t piece);
-    void AsyncComputePieceBlockHashes(
-        TorrentId id,
-        std::uint32_t piece,
-        std::uint64_t request_tag = 0
-    );
+    void AsyncComputePieceBlockHashes(TorrentId id, std::uint32_t piece,
+                                      std::uint64_t request_tag = 0);
     void AsyncCheckExistingData(TorrentId id);
     void AsyncFlushTorrent(TorrentId id);
     void AsyncFinalizeFile(TorrentId id, std::size_t file_index);
     void AsyncFinalizeTorrent(TorrentId id);
     void AsyncMoveTorrent(TorrentId id, std::filesystem::path new_save_path);
-    void AsyncRenameFile(TorrentId id, std::size_t file_index, std::filesystem::path new_relative_path);
+    void AsyncRenameFile(TorrentId id, std::size_t file_index,
+                         std::filesystem::path new_relative_path);
 
     [[nodiscard]] std::vector<DiskCompletion> PopCompletions();
+    [[nodiscard]] DiskStats GetStats() const noexcept;
 
 private:
     struct TorrentStorage {
@@ -165,57 +152,48 @@ private:
         std::vector<std::optional<NativeFile>> files;
         std::optional<NativeFile> parts_file;
 
-        TorrentStorage(
-            TorrentMeta meta,
-            std::filesystem::path path,
-            std::vector<FilePriority> prios,
-            std::size_t cache_limit,
-            bool incomplete_ext
-        )
-            : mapper(std::move(meta)),
-              save_path(std::move(path)),
-              priorities(std::move(prios)),
+        TorrentStorage(TorrentMeta meta, std::filesystem::path path,
+                       std::vector<FilePriority> prios, std::size_t cache_limit,
+                       bool incomplete_ext)
+            : mapper(std::move(meta)), save_path(std::move(path)), priorities(std::move(prios)),
               use_incomplete_ext(incomplete_ext),
-              file_finalized(mapper.Meta().files.size(), !incomplete_ext),
-              cache(cache_limit),
+              file_finalized(mapper.Meta().files.size(), !incomplete_ext), cache(cache_limit),
               files(mapper.Meta().files.size()) {}
     };
 
-    [[nodiscard]] std::filesystem::path ResolvePhysicalPath(
-        TorrentStorage& st,
-        std::size_t file_index,
-        bool for_write
-    ) const;
+    [[nodiscard]] std::filesystem::path
+    ResolvePhysicalPath(TorrentStorage& st, std::size_t file_index, bool for_write) const;
     [[nodiscard]] Result<void> FinalizeFileLocked(TorrentStorage& st, std::size_t file_index);
 
-    [[nodiscard]] Result<void> WriteRangeToStorage(
-        TorrentStorage& st,
-        std::uint32_t piece,
-        std::uint32_t offset,
-        std::span<const std::byte> data
-    );
-    [[nodiscard]] Result<std::vector<std::byte>> ReadRangeFromStorage(
-        TorrentStorage& st,
-        std::uint32_t piece,
-        std::uint32_t offset,
-        std::uint32_t length,
-        bool read_only_existing
-    );
-    [[nodiscard]] Result<std::vector<std::byte>> AssemblePiece(
-        TorrentStorage& st,
-        std::uint32_t piece,
-        bool read_only_existing
-    );
+    [[nodiscard]] Result<void> WriteRangeToStorage(TorrentStorage& st, std::uint32_t piece,
+                                                   std::uint32_t offset,
+                                                   std::span<const std::byte> data);
+    [[nodiscard]] Result<void> FlushBlocksCoalesced(TorrentStorage& st,
+                                                    std::vector<CachedBlock> blocks);
+    [[nodiscard]] Result<std::vector<std::byte>>
+    ReadRangeFromStorage(TorrentStorage& st, std::uint32_t piece, std::uint32_t offset,
+                         std::uint32_t length, bool read_only_existing);
+    [[nodiscard]] Result<std::vector<std::byte>>
+    AssemblePiece(TorrentStorage& st, std::uint32_t piece, bool read_only_existing);
 
     void PushCompletion(DiskCompletion completion);
 
     std::size_t cache_bytes_per_torrent_;
     WakeCallback wake_callback_;
-    std::mutex registry_mutex_;
+    mutable std::mutex registry_mutex_;
     std::unordered_map<TorrentId, std::shared_ptr<TorrentStorage>> torrents_;
     std::mutex completion_mutex_;
     std::vector<DiskCompletion> completions_;
-    // Single serialized I/O thread guarantees write->verify->flush ordering while staying off reactor
+    std::atomic<std::uint64_t> cache_hits_{0};
+    std::atomic<std::uint64_t> cache_misses_{0};
+    std::atomic<std::uint64_t> read_ahead_blocks_{0};
+    std::atomic<std::uint64_t> write_syscalls_{0};
+    std::atomic<std::uint64_t> coalesced_blocks_written_{0};
+    std::atomic<std::uint64_t> zero_readback_verifies_{0};
+    std::atomic<std::uint64_t> disk_readback_verifies_{0};
+    std::atomic<std::uint64_t> read_syscalls_{0};
+    // Single serialized I/O thread guarantees write->verify->flush ordering while staying off
+    // reactor
     ThreadPool pool_;
 };
 

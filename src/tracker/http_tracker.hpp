@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -17,12 +18,7 @@
 
 namespace harbour {
 
-enum class TrackerEvent {
-    None,
-    Started,
-    Stopped,
-    Completed
-};
+enum class TrackerEvent { None, Started, Stopped, Completed };
 
 struct TrackerAnnounceRequest {
     InfoHash info_hash{};
@@ -44,21 +40,34 @@ struct TrackerResponse {
     std::string failure_reason;
 };
 
-[[nodiscard]] std::string BuildHttpAnnounceUrl(
-    std::string_view base_url,
-    const TrackerAnnounceRequest& req
-);
+struct TrackerScrapeStats {
+    std::uint32_t seeders{0};
+    std::uint32_t leechers{0};
+    std::uint32_t completed{0};
+};
 
-[[nodiscard]] Result<TrackerResponse> ParseHttpTrackerResponse(
-    std::span<const std::byte> bencode_body
-);
+[[nodiscard]] std::string BuildHttpAnnounceUrl(std::string_view base_url,
+                                               const TrackerAnnounceRequest& req);
 
-[[nodiscard]] Result<TrackerResponse> AnnounceHttpTracker(
-    std::string_view url,
-    const TrackerAnnounceRequest& req,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
-    const ProxySettings* proxy = nullptr,
-    const IpFilter* ip_filter = nullptr
-);
+[[nodiscard]] std::optional<std::string> DeriveHttpScrapeUrl(std::string_view announce_url);
+
+[[nodiscard]] std::optional<std::string> BuildHttpScrapeUrl(std::string_view announce_url,
+                                                            const InfoHash& info_hash);
+
+[[nodiscard]] Result<TrackerResponse>
+ParseHttpTrackerResponse(std::span<const std::byte> bencode_body);
+
+[[nodiscard]] Result<TrackerScrapeStats>
+ParseHttpScrapeResponse(std::span<const std::byte> bencode_body, const InfoHash& info_hash);
+
+[[nodiscard]] Result<TrackerResponse>
+AnnounceHttpTracker(std::string_view url, const TrackerAnnounceRequest& req,
+                    std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
+                    const ProxySettings* proxy = nullptr, const IpFilter* ip_filter = nullptr);
+
+[[nodiscard]] Result<TrackerScrapeStats>
+ScrapeHttpTracker(std::string_view announce_url, const InfoHash& info_hash,
+                  std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
+                  const ProxySettings* proxy = nullptr, const IpFilter* ip_filter = nullptr);
 
 } // namespace harbour

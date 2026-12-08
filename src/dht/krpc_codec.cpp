@@ -25,7 +25,8 @@ namespace {
     std::string out;
     out.reserve(nodes.size() * 26U);
     for (const auto& n : nodes) {
-        if (!n.ep.ip.IsV4()) continue;
+        if (!n.ep.ip.IsV4())
+            continue;
         out.append(reinterpret_cast<const char*>(n.id.data()), 20U);
         const auto& v4 = n.ep.ip.AsV4();
         out.push_back(static_cast<char>(v4[0]));
@@ -38,20 +39,47 @@ namespace {
     return out;
 }
 
+[[nodiscard]] std::string EncodeCompactNodes6(std::span<const DhtNodeInfo> nodes) {
+    std::string out;
+    out.reserve(nodes.size() * 38U);
+    for (const auto& n : nodes) {
+        if (!n.ep.ip.IsV6())
+            continue;
+        out.append(reinterpret_cast<const char*>(n.id.data()), 20U);
+        const auto& v6 = n.ep.ip.AsV6();
+        out.append(reinterpret_cast<const char*>(v6.data()), 16U);
+        out.push_back(static_cast<char>((n.ep.port >> 8U) & 0xFFU));
+        out.push_back(static_cast<char>(n.ep.port & 0xFFU));
+    }
+    return out;
+}
+
 void DecodeCompactNodes(std::string_view raw, std::vector<DhtNodeInfo>& out) {
     for (std::size_t i = 0; i + 26U <= raw.size(); i += 26U) {
         DhtNodeInfo info;
         std::memcpy(info.id.data(), raw.data() + i, 20U);
         IpAddress::V4Bytes ip{
-            static_cast<std::uint8_t>(raw[i + 20U]),
-            static_cast<std::uint8_t>(raw[i + 21U]),
-            static_cast<std::uint8_t>(raw[i + 22U]),
-            static_cast<std::uint8_t>(raw[i + 23U])
-        };
+            static_cast<std::uint8_t>(raw[i + 20U]), static_cast<std::uint8_t>(raw[i + 21U]),
+            static_cast<std::uint8_t>(raw[i + 22U]), static_cast<std::uint8_t>(raw[i + 23U])};
         const auto port = static_cast<std::uint16_t>(
             (static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 24U])) << 8U) |
-            static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 25U]))
-        );
+            static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 25U])));
+        if (port != 0U) {
+            info.ep = Endpoint{IpAddress(ip), port};
+            out.push_back(info);
+        }
+    }
+}
+
+void DecodeCompactNodes6(std::string_view raw, std::vector<DhtNodeInfo>& out) {
+    for (std::size_t i = 0; i + 38U <= raw.size(); i += 38U) {
+        DhtNodeInfo info;
+        std::memcpy(info.id.data(), raw.data() + i, 20U);
+        IpAddress::V6Bytes ip{};
+        std::memcpy(ip.data(), raw.data() + i + 20U, 16U);
+        const auto port = static_cast<std::uint16_t>(
+            (static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 36U])) << 8U) |
+            static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 37U])));
         if (port != 0U) {
             info.ep = Endpoint{IpAddress(ip), port};
             out.push_back(info);
@@ -72,14 +100,15 @@ std::vector<std::byte> KrpcCodec::BuildPingQuery(std::string_view tx_id, const N
     return EncodeBencode(BencodeValue{std::move(root)});
 }
 
-std::vector<std::byte> KrpcCodec::BuildFindNodeQuery(
-    std::string_view tx_id,
-    const NodeId& self_id,
-    const NodeId& target
-) {
+std::vector<std::byte> KrpcCodec::BuildFindNodeQuery(std::string_view tx_id, const NodeId& self_id,
+                                                     const NodeId& target) {
     BencodeDict a;
     a.emplace("id", BencodeValue{IdToStr(self_id)});
     a.emplace("target", BencodeValue{IdToStr(target)});
+    BencodeList want;
+    want.emplace_back(std::string("n4"));
+    want.emplace_back(std::string("n6"));
+    a.emplace("want", BencodeValue{std::move(want)});
     BencodeDict root;
     root.emplace("t", BencodeValue{std::string(tx_id)});
     root.emplace("y", BencodeValue{std::string("q")});
@@ -88,14 +117,15 @@ std::vector<std::byte> KrpcCodec::BuildFindNodeQuery(
     return EncodeBencode(BencodeValue{std::move(root)});
 }
 
-std::vector<std::byte> KrpcCodec::BuildGetPeersQuery(
-    std::string_view tx_id,
-    const NodeId& self_id,
-    const NodeId& info_hash
-) {
+std::vector<std::byte> KrpcCodec::BuildGetPeersQuery(std::string_view tx_id, const NodeId& self_id,
+                                                     const NodeId& info_hash) {
     BencodeDict a;
     a.emplace("id", BencodeValue{IdToStr(self_id)});
     a.emplace("info_hash", BencodeValue{IdToStr(info_hash)});
+    BencodeList want;
+    want.emplace_back(std::string("n4"));
+    want.emplace_back(std::string("n6"));
+    a.emplace("want", BencodeValue{std::move(want)});
     BencodeDict root;
     root.emplace("t", BencodeValue{std::string(tx_id)});
     root.emplace("y", BencodeValue{std::string("q")});
@@ -104,17 +134,18 @@ std::vector<std::byte> KrpcCodec::BuildGetPeersQuery(
     return EncodeBencode(BencodeValue{std::move(root)});
 }
 
-std::vector<std::byte> KrpcCodec::BuildAnnouncePeerQuery(
-    std::string_view tx_id,
-    const NodeId& self_id,
-    const NodeId& info_hash,
-    std::uint16_t port,
-    std::string_view token,
-    bool implied_port
-) {
+std::vector<std::byte> KrpcCodec::BuildAnnouncePeerQuery(std::string_view tx_id,
+                                                         const NodeId& self_id,
+                                                         const NodeId& info_hash,
+                                                         std::uint16_t port, std::string_view token,
+                                                         bool implied_port) {
     BencodeDict a;
     a.emplace("id", BencodeValue{IdToStr(self_id)});
     a.emplace("info_hash", BencodeValue{IdToStr(info_hash)});
+    BencodeList want;
+    want.emplace_back(std::string("n4"));
+    want.emplace_back(std::string("n6"));
+    a.emplace("want", BencodeValue{std::move(want)});
     a.emplace("port", BencodeValue{static_cast<std::int64_t>(port)});
     a.emplace("token", BencodeValue{std::string(token)});
     if (implied_port) {
@@ -128,10 +159,7 @@ std::vector<std::byte> KrpcCodec::BuildAnnouncePeerQuery(
     return EncodeBencode(BencodeValue{std::move(root)});
 }
 
-std::vector<std::byte> KrpcCodec::BuildPingResponse(
-    std::string_view tx_id,
-    const NodeId& self_id
-) {
+std::vector<std::byte> KrpcCodec::BuildPingResponse(std::string_view tx_id, const NodeId& self_id) {
     BencodeDict r;
     r.emplace("id", BencodeValue{IdToStr(self_id)});
     BencodeDict root;
@@ -141,14 +169,19 @@ std::vector<std::byte> KrpcCodec::BuildPingResponse(
     return EncodeBencode(BencodeValue{std::move(root)});
 }
 
-std::vector<std::byte> KrpcCodec::BuildFindNodeResponse(
-    std::string_view tx_id,
-    const NodeId& self_id,
-    std::span<const DhtNodeInfo> nodes
-) {
+std::vector<std::byte> KrpcCodec::BuildFindNodeResponse(std::string_view tx_id,
+                                                        const NodeId& self_id,
+                                                        std::span<const DhtNodeInfo> nodes) {
     BencodeDict r;
     r.emplace("id", BencodeValue{IdToStr(self_id)});
-    r.emplace("nodes", BencodeValue{EncodeCompactNodes(nodes)});
+    const auto n4 = EncodeCompactNodes(nodes);
+    const auto n6 = EncodeCompactNodes6(nodes);
+    if (!n4.empty() || n6.empty()) {
+        r.emplace("nodes", BencodeValue{n4});
+    }
+    if (!n6.empty()) {
+        r.emplace("nodes6", BencodeValue{n6});
+    }
     BencodeDict root;
     root.emplace("t", BencodeValue{std::string(tx_id)});
     root.emplace("y", BencodeValue{std::string("r")});
@@ -156,34 +189,47 @@ std::vector<std::byte> KrpcCodec::BuildFindNodeResponse(
     return EncodeBencode(BencodeValue{std::move(root)});
 }
 
-std::vector<std::byte> KrpcCodec::BuildGetPeersResponse(
-    std::string_view tx_id,
-    const NodeId& self_id,
-    std::string_view token,
-    std::span<const Endpoint> peers,
-    std::span<const DhtNodeInfo> nodes
-) {
+std::vector<std::byte> KrpcCodec::BuildGetPeersResponse(std::string_view tx_id,
+                                                        const NodeId& self_id,
+                                                        std::string_view token,
+                                                        std::span<const Endpoint> peers,
+                                                        std::span<const DhtNodeInfo> nodes) {
     BencodeDict r;
     r.emplace("id", BencodeValue{IdToStr(self_id)});
     r.emplace("token", BencodeValue{std::string(token)});
     if (!peers.empty()) {
         BencodeList vals;
         for (const auto& ep : peers) {
-            if (!ep.ip.IsV4()) continue;
-            std::string compact(6, '\0');
-            const auto& v4 = ep.ip.AsV4();
-            compact[0] = static_cast<char>(v4[0]);
-            compact[1] = static_cast<char>(v4[1]);
-            compact[2] = static_cast<char>(v4[2]);
-            compact[3] = static_cast<char>(v4[3]);
-            compact[4] = static_cast<char>((ep.port >> 8U) & 0xFFU);
-            compact[5] = static_cast<char>(ep.port & 0xFFU);
-            vals.emplace_back(std::move(compact));
+            if (ep.ip.IsV4()) {
+                std::string compact(6, '\0');
+                const auto& v4 = ep.ip.AsV4();
+                compact[0] = static_cast<char>(v4[0]);
+                compact[1] = static_cast<char>(v4[1]);
+                compact[2] = static_cast<char>(v4[2]);
+                compact[3] = static_cast<char>(v4[3]);
+                compact[4] = static_cast<char>((ep.port >> 8U) & 0xFFU);
+                compact[5] = static_cast<char>(ep.port & 0xFFU);
+                vals.emplace_back(std::move(compact));
+            } else {
+                std::string compact(18, '\0');
+                const auto& v6 = ep.ip.AsV6();
+                std::memcpy(compact.data(), v6.data(), 16U);
+                compact[16] = static_cast<char>((ep.port >> 8U) & 0xFFU);
+                compact[17] = static_cast<char>(ep.port & 0xFFU);
+                vals.emplace_back(std::move(compact));
+            }
         }
         r.emplace("values", BencodeValue{std::move(vals)});
     }
     if (!nodes.empty() || peers.empty()) {
-        r.emplace("nodes", BencodeValue{EncodeCompactNodes(nodes)});
+        const auto n4 = EncodeCompactNodes(nodes);
+        const auto n6 = EncodeCompactNodes6(nodes);
+        if (!n4.empty() || (n6.empty() && peers.empty())) {
+            r.emplace("nodes", BencodeValue{n4});
+        }
+        if (!n6.empty()) {
+            r.emplace("nodes6", BencodeValue{n6});
+        }
     }
     BencodeDict root;
     root.emplace("t", BencodeValue{std::string(tx_id)});
@@ -192,11 +238,8 @@ std::vector<std::byte> KrpcCodec::BuildGetPeersResponse(
     return EncodeBencode(BencodeValue{std::move(root)});
 }
 
-std::vector<std::byte> KrpcCodec::BuildErrorResponse(
-    std::string_view tx_id,
-    std::int64_t code,
-    std::string_view msg
-) {
+std::vector<std::byte> KrpcCodec::BuildErrorResponse(std::string_view tx_id, std::int64_t code,
+                                                     std::string_view msg) {
     BencodeList err;
     err.emplace_back(code);
     err.emplace_back(std::string(msg));
@@ -219,8 +262,8 @@ Result<KrpcMessage> KrpcCodec::Parse(std::span<const std::byte> data) {
 
     const auto t_it = root->find("t");
     const auto y_it = root->find("y");
-    if (t_it == root->end() || !t_it->second.IsBytes() ||
-        y_it == root->end() || !y_it->second.IsBytes()) {
+    if (t_it == root->end() || !t_it->second.IsBytes() || y_it == root->end() ||
+        !y_it->second.IsBytes()) {
         return MakeError(ErrorCode::ParseError, "KRPC packet missing 't' or 'y'");
     }
 
@@ -232,8 +275,8 @@ Result<KrpcMessage> KrpcCodec::Parse(std::span<const std::byte> data) {
         msg.type = KrpcType::Query;
         const auto q_it = root->find("q");
         const auto a_it = root->find("a");
-        if (q_it == root->end() || !q_it->second.IsBytes() ||
-            a_it == root->end() || !a_it->second.IsDict()) {
+        if (q_it == root->end() || !q_it->second.IsBytes() || a_it == root->end() ||
+            !a_it->second.IsDict()) {
             return MakeError(ErrorCode::ParseError, "KRPC query missing 'q' or 'a'");
         }
         msg.method = *q_it->second.AsBytes();
@@ -245,7 +288,8 @@ Result<KrpcMessage> KrpcCodec::Parse(std::span<const std::byte> data) {
         (void)ReadId(a, "info_hash", msg.target_or_info_hash);
         if (const auto it = a.find("port"); it != a.end() && it->second.IsInt()) {
             const auto p = *it->second.AsInt();
-            if (p > 0 && p <= 65535) msg.announce_port = static_cast<std::uint16_t>(p);
+            if (p > 0 && p <= 65535)
+                msg.announce_port = static_cast<std::uint16_t>(p);
         }
         if (const auto it = a.find("implied_port"); it != a.end() && it->second.IsInt()) {
             msg.implied_port = (*it->second.AsInt() != 0);
@@ -272,22 +316,33 @@ Result<KrpcMessage> KrpcCodec::Parse(std::span<const std::byte> data) {
         if (const auto it = r.find("nodes"); it != r.end() && it->second.IsBytes()) {
             DecodeCompactNodes(*it->second.AsBytes(), msg.nodes);
         }
+        if (const auto it = r.find("nodes6"); it != r.end() && it->second.IsBytes()) {
+            DecodeCompactNodes6(*it->second.AsBytes(), msg.nodes);
+        }
         if (const auto it = r.find("values"); it != r.end() && it->second.IsList()) {
             for (const auto& v : *it->second.AsList()) {
                 const auto* s = v.AsBytes();
-                if (s == nullptr || s->size() != 6U) continue;
-                IpAddress::V4Bytes ip{
-                    static_cast<std::uint8_t>((*s)[0]),
-                    static_cast<std::uint8_t>((*s)[1]),
-                    static_cast<std::uint8_t>((*s)[2]),
-                    static_cast<std::uint8_t>((*s)[3])
-                };
-                const auto port = static_cast<std::uint16_t>(
-                    (static_cast<std::uint16_t>(static_cast<std::uint8_t>((*s)[4])) << 8U) |
-                    static_cast<std::uint16_t>(static_cast<std::uint8_t>((*s)[5]))
-                );
-                if (port != 0U) {
-                    msg.peers.push_back(Endpoint{IpAddress(ip), port});
+                if (s == nullptr)
+                    continue;
+                if (s->size() == 6U) {
+                    IpAddress::V4Bytes ip{
+                        static_cast<std::uint8_t>((*s)[0]), static_cast<std::uint8_t>((*s)[1]),
+                        static_cast<std::uint8_t>((*s)[2]), static_cast<std::uint8_t>((*s)[3])};
+                    const auto port = static_cast<std::uint16_t>(
+                        (static_cast<std::uint16_t>(static_cast<std::uint8_t>((*s)[4])) << 8U) |
+                        static_cast<std::uint16_t>(static_cast<std::uint8_t>((*s)[5])));
+                    if (port != 0U) {
+                        msg.peers.push_back(Endpoint{IpAddress(ip), port});
+                    }
+                } else if (s->size() == 18U) {
+                    IpAddress::V6Bytes ip{};
+                    std::memcpy(ip.data(), s->data(), 16U);
+                    const auto port = static_cast<std::uint16_t>(
+                        (static_cast<std::uint16_t>(static_cast<std::uint8_t>((*s)[16])) << 8U) |
+                        static_cast<std::uint16_t>(static_cast<std::uint8_t>((*s)[17])));
+                    if (port != 0U) {
+                        msg.peers.push_back(Endpoint{IpAddress(ip), port});
+                    }
                 }
             }
         }

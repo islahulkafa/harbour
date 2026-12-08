@@ -6,6 +6,7 @@
 #include "bencode/bencode.hpp"
 #include "session/settings.hpp"
 #include "ui/layout/animation.hpp"
+#include "ui/layout/file_tree.hpp"
 #include "ui/layout/ipc_codec.hpp"
 #include "ui/layout/table_model.hpp"
 #include "ui/layout/theme.hpp"
@@ -413,4 +414,133 @@ TEST(UiDropdownTest, PositionsBelowOrFlipsAboveAndHitTestsItems) {
     dd.Close();
     EXPECT_FALSE(dd.open);
     EXPECT_TRUE(dd.item_rects.empty());
+}
+
+TEST(UiDialogMetricsTest, ComputesConsistentBodyAndFooterButtonRects) {
+    const auto body = harbour::ComputeDialogBodyRect(560.0F, 450.0F);
+    EXPECT_FLOAT_EQ(body.x, harbour::DialogMetrics::kMargin);
+    EXPECT_FLOAT_EQ(body.y, harbour::DialogMetrics::kMargin);
+    EXPECT_FLOAT_EQ(body.w, 560.0F - 2.0F * harbour::DialogMetrics::kMargin);
+    EXPECT_FLOAT_EQ(body.h, 450.0F - harbour::DialogMetrics::kMargin -
+                                harbour::DialogMetrics::kFooterH - 8.0F);
+
+    const auto [cancel_btn, primary_btn] =
+        harbour::ComputeDialogFooterButtons(560.0F, 450.0F, 92.0F, 88.0F);
+    EXPECT_FLOAT_EQ(primary_btn.w, 92.0F);
+    EXPECT_FLOAT_EQ(cancel_btn.w, 88.0F);
+    EXPECT_FLOAT_EQ(primary_btn.h, harbour::DialogMetrics::kButtonH);
+    EXPECT_FLOAT_EQ(primary_btn.x + primary_btn.w, 560.0F - harbour::DialogMetrics::kMargin);
+    EXPECT_FLOAT_EQ(cancel_btn.x + cancel_btn.w + 8.0F, primary_btn.x);
+}
+
+TEST(UiDialogMetricsTest, CyclesTextInputFocusForwardAndBackward) {
+    harbour::TextInputState a;
+    harbour::TextInputState b;
+    harbour::TextInputState c;
+    a.SetText("alpha");
+    b.SetText("beta");
+    c.SetText("gamma");
+    a.Focus(false);
+    std::array<harbour::TextInputState*, 3> fields{&a, &b, &c};
+
+    EXPECT_TRUE(harbour::CycleTextInputFocus(fields, false));
+    EXPECT_FALSE(a.focused);
+    EXPECT_TRUE(b.focused);
+    EXPECT_FALSE(c.focused);
+
+    EXPECT_TRUE(harbour::CycleTextInputFocus(fields, true));
+    EXPECT_TRUE(a.focused);
+    EXPECT_FALSE(b.focused);
+
+    EXPECT_TRUE(harbour::CycleTextInputFocus(fields, true));
+    EXPECT_TRUE(c.focused);
+    EXPECT_FALSE(a.focused);
+}
+
+TEST(UiFileTreeTest, SingleFileTorrentStaysFlatWithoutFolderWrapper) {
+    harbour::FileTreeModel tree;
+    const std::array<harbour::FileTreeEntryInput, 1> files{{
+        {"ubuntu-24.04.iso", 1024ULL, 512ULL, harbour::FilePriority::Normal},
+    }};
+    tree.Rebuild(files);
+    const auto& rows = tree.VisibleRows();
+    ASSERT_EQ(rows.size(), 1U);
+    EXPECT_FALSE(rows[0].is_folder);
+    EXPECT_EQ(rows[0].depth, 0U);
+    EXPECT_EQ(rows[0].name, "ubuntu-24.04.iso");
+    EXPECT_EQ(rows[0].file_index, 0U);
+    EXPECT_EQ(rows[0].check_state, harbour::TriState::Checked);
+    EXPECT_EQ(rows[0].priority_summary, harbour::FolderPrioritySummary::Normal);
+}
+
+TEST(UiFileTreeTest, BuildsHierarchyAggregatesRollupsAndPreservesCollapse) {
+    harbour::FileTreeModel tree;
+    const std::array<harbour::FileTreeEntryInput, 4> files{{
+        {"a/file1.bin", 100ULL, 50ULL, harbour::FilePriority::High},
+        {"a\\sub\\file2.bin", 200ULL, 200ULL, harbour::FilePriority::Skip},
+        {"ab/file3.bin", 400ULL, 100ULL, harbour::FilePriority::Normal},
+        {"readme.txt", 50ULL, 50ULL, harbour::FilePriority::Normal},
+    }};
+    tree.Rebuild(files);
+    const auto& rows = tree.VisibleRows();
+    // Order: folder 'a' (depth 0), folder 'sub' (depth 1), file2 (depth 2), file1 (depth 1),
+    // folder 'ab' (depth 0), file3 (depth 1), readme.txt (depth 0) -> 7 rows
+    ASSERT_EQ(rows.size(), 7U);
+    EXPECT_TRUE(rows[0].is_folder);
+    EXPECT_EQ(rows[0].name, "a");
+    EXPECT_EQ(rows[0].total_bytes, 300ULL);
+    EXPECT_EQ(rows[0].completed_bytes, 250ULL);
+    EXPECT_EQ(rows[0].check_state, harbour::TriState::Indeterminate);
+    EXPECT_EQ(rows[0].priority_summary, harbour::FolderPrioritySummary::Mixed);
+    EXPECT_FALSE(rows[0].is_last_sibling);
+    EXPECT_TRUE(rows[6].is_last_sibling);
+    EXPECT_EQ(rows[1].branch_mask, 1U); // 'a' has sibling folders/files below it
+    EXPECT_EQ(rows[5].branch_mask, 1U); // 'ab' has 'readme.txt' below it
+
+    // Sibling prefix 'ab' is separate from 'a'
+    EXPECT_TRUE(rows[4].is_folder);
+    EXPECT_EQ(rows[4].name, "ab");
+    EXPECT_EQ(rows[4].total_bytes, 400ULL);
+
+    const auto a_desc = tree.DescendantFileIndices(rows[0].node_id);
+    ASSERT_EQ(a_desc.size(), 2U);
+
+    // Collapse 'a' and verify rebuild preserves collapsed state
+    tree.ToggleExpand(rows[0].node_id);
+    EXPECT_EQ(tree.VisibleRows().size(), 4U);
+    tree.Rebuild(files);
+    ASSERT_EQ(tree.VisibleRows().size(), 4U);
+    EXPECT_FALSE(tree.VisibleRows()[0].expanded);
+
+    tree.ExpandAll();
+    EXPECT_EQ(tree.VisibleRows().size(), 7U);
+}
+
+TEST(UiLayoutTest, FormatsDiskStatsAndSelectionSummaryAndBatchOptions) {
+    EXPECT_EQ(harbour::FormatDiskCacheMetric(0, 0, 0), "Cache: -");
+    EXPECT_EQ(harbour::FormatDiskCacheMetric(9, 1, 2ULL * 1024ULL * 1024ULL),
+              "Cache: 90% (2.00 MiB)");
+
+    EXPECT_TRUE(harbour::FormatSelectionSummary(0, 1024).empty());
+    EXPECT_TRUE(harbour::FormatSelectionSummary(1, 1024).empty());
+    EXPECT_EQ(harbour::FormatSelectionSummary(3, 3ULL * 1024ULL * 1024ULL),
+              "3 selected (3.00 MiB)");
+
+    const std::array<std::string_view, 3> links{
+        {"magnet:?xt=urn:btih:111", "", "magnet:?xt=urn:btih:222"}};
+    EXPECT_EQ(harbour::JoinSelectedStrings(links),
+              "magnet:?xt=urn:btih:111\r\nmagnet:?xt=urn:btih:222");
+
+    // Uniform values stay populated; mixed values become std::nullopt
+    const std::array<harbour::BatchTorrentOptionValues, 2> mixed{{
+        {512000ULL, 102400ULL, 2.0, -1},
+        {512000ULL, 204800ULL, 1.5, -1},
+    }};
+    const auto batch = harbour::ComputeBatchTorrentOptionsInit(mixed);
+    ASSERT_TRUE(batch.download_limit_bps.has_value());
+    EXPECT_EQ(*batch.download_limit_bps, 512000ULL);
+    EXPECT_FALSE(batch.upload_limit_bps.has_value());
+    EXPECT_FALSE(batch.seed_ratio_override.has_value());
+    ASSERT_TRUE(batch.seed_time_override_minutes.has_value());
+    EXPECT_EQ(*batch.seed_time_override_minutes, -1);
 }

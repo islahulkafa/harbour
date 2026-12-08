@@ -23,11 +23,8 @@ struct ChokeDecisions {
 
 class Choker {
 public:
-    [[nodiscard]] ChokeDecisions Evaluate(
-        std::span<const ChokerPeerSnapshot> peers,
-        bool is_seeding,
-        std::size_t max_unchoked = 4
-    );
+    [[nodiscard]] ChokeDecisions Evaluate(std::span<const ChokerPeerSnapshot> peers,
+                                          bool is_seeding, std::size_t max_unchoked = 4);
 
 private:
     std::size_t round_{0};

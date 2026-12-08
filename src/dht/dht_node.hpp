@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -21,36 +22,41 @@
 
 namespace harbour {
 
+struct DhtPersistedState {
+    NodeId self_id{};
+    std::vector<DhtNodeInfo> nodes;
+};
+
 class DhtNode {
 public:
     using PeerCallback = std::function<void(const InfoHash&, std::span<const Endpoint>)>;
     using SendCallback = std::function<bool(std::span<const std::byte>, const Endpoint&)>;
 
-    [[nodiscard]] static Result<std::unique_ptr<DhtNode>> Create(
-        const Endpoint& bind_ep,
-        PeerCallback on_peers
-    );
-    [[nodiscard]] static std::unique_ptr<DhtNode> CreateShared(
-        const Endpoint& local_ep,
-        SendCallback send_fn,
-        PeerCallback on_peers
-    );
+    [[nodiscard]] static Result<std::unique_ptr<DhtNode>>
+    Create(const Endpoint& bind_ep, PeerCallback on_peers,
+           std::optional<NodeId> self_id = std::nullopt);
+    [[nodiscard]] static std::unique_ptr<DhtNode>
+    CreateShared(const Endpoint& local_ep, SendCallback send_fn, PeerCallback on_peers,
+                 std::optional<NodeId> self_id = std::nullopt);
 
     [[nodiscard]] NativeSocketHandle NativeHandle() const noexcept {
         return socket_.NativeHandle();
     }
     [[nodiscard]] Endpoint LocalEndpoint() const noexcept { return local_ep_; }
+    [[nodiscard]] const NodeId& SelfId() const noexcept { return table_.SelfId(); }
     [[nodiscard]] std::size_t RoutingTableSize() const noexcept { return table_.Size(); }
+
+    void LoadSeedNodes(std::span<const DhtNodeInfo> nodes);
+    [[nodiscard]] std::vector<DhtNodeInfo> ExportContacts(std::size_t max_nodes = 256U) const;
+    [[nodiscard]] std::vector<std::byte>
+    EncodeState(std::span<const DhtNodeInfo> extra_nodes = {}) const;
+    [[nodiscard]] static Result<DhtPersistedState> DecodeState(std::span<const std::byte> data);
 
     void BootstrapDefaults();
     void BootstrapFrom(std::span<const Endpoint> seeds);
     void Ping(const Endpoint& ep);
-    void StartGetPeersLookup(
-        const InfoHash& info_hash,
-        std::uint16_t announce_port = 0,
-        bool announce_when_found = false,
-        PeerCallback override_cb = {}
-    );
+    void StartGetPeersLookup(const InfoHash& info_hash, std::uint16_t announce_port = 0,
+                             bool announce_when_found = false, PeerCallback override_cb = {});
 
     void OnReadable();
     void HandleDatagram(std::span<const std::byte> data, const Endpoint& from);
@@ -71,29 +77,25 @@ private:
         InfoHash info_hash{};
         std::uint16_t announce_port{0};
         bool announce{false};
+        bool is_bootstrap{false};
+        std::size_t in_flight{0};
         PeerCallback callback;
         std::set<Endpoint> queried_eps;
         std::vector<DhtNodeInfo> candidates;
         std::chrono::steady_clock::time_point started_at;
     };
 
-    DhtNode(
-        NativeSocket socket,
-        Endpoint local_ep,
-        NodeId self_id,
-        PeerCallback on_peers,
-        SendCallback send_fn = {}
-    );
+    DhtNode(NativeSocket socket, Endpoint local_ep, NodeId self_id, PeerCallback on_peers,
+            SendCallback send_fn = {});
     bool SendPacket(std::span<const std::byte> data, const Endpoint& ep);
 
     [[nodiscard]] std::string NextTxId();
-    [[nodiscard]] std::string ComputeToken(
-        const IpAddress& ip,
-        const std::array<std::byte, 16>& secret
-    ) const;
+    [[nodiscard]] std::string ComputeToken(const IpAddress& ip,
+                                           const std::array<std::byte, 16>& secret) const;
     [[nodiscard]] bool VerifyToken(const IpAddress& ip, std::string_view token) const;
     void HandleQuery(const KrpcMessage& msg, const Endpoint& from);
     void HandleResponse(const KrpcMessage& msg, const Endpoint& from);
+    void StartFindNodeLookup(const NodeId& target, std::span<const Endpoint> extra_seeds = {});
     void AdvanceLookup(LookupState& lookup);
 
     NativeSocket socket_;
@@ -107,6 +109,7 @@ private:
     std::array<std::byte, 16> secret_cur_{};
     std::array<std::byte, 16> secret_prev_{};
     std::chrono::steady_clock::time_point last_secret_rotate_{std::chrono::steady_clock::now()};
+    std::chrono::steady_clock::time_point last_bucket_refresh_{std::chrono::steady_clock::now()};
 
     std::unordered_map<std::string, PendingQuery> pending_queries_;
     std::unordered_map<std::uint64_t, LookupState> active_lookups_;

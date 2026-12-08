@@ -8,9 +8,7 @@ namespace harbour {
 SuperSeeder::SuperSeeder(std::uint32_t piece_count)
     : piece_count_(piece_count), availability_(piece_count, 0U) {}
 
-void SuperSeeder::OnPeerConnected(std::uint64_t peer_id) {
-    allowed_pieces_.try_emplace(peer_id);
-}
+void SuperSeeder::OnPeerConnected(std::uint64_t peer_id) { allowed_pieces_.try_emplace(peer_id); }
 
 void SuperSeeder::OnPeerDisconnected(std::uint64_t peer_id) {
     pending_offers_.erase(peer_id);
@@ -43,12 +41,10 @@ void SuperSeeder::OnPeerHave(std::uint64_t peer_id, std::uint32_t piece) {
     }
 }
 
-std::optional<std::uint32_t> SuperSeeder::PickOfferForPeer(
-    std::uint64_t peer_id,
-    const std::vector<bool>& peer_pieces,
-    std::chrono::steady_clock::time_point now,
-    std::chrono::seconds stall_timeout
-) {
+std::optional<std::uint32_t>
+SuperSeeder::PickOfferForPeer(std::uint64_t peer_id, const std::vector<bool>& peer_pieces,
+                              std::chrono::steady_clock::time_point now,
+                              std::chrono::seconds stall_timeout) {
     if (piece_count_ == 0U) {
         return std::nullopt;
     }
@@ -110,11 +106,8 @@ std::optional<std::uint32_t> SuperSeeder::PickOfferForPeer(
         return std::nullopt;
     }
 
-    pending_offers_[peer_id] = PendingOffer{
-        .piece = *best_piece,
-        .offered_at = now,
-        .redistributed = false
-    };
+    pending_offers_[peer_id] =
+        PendingOffer{.piece = *best_piece, .offered_at = now, .redistributed = false};
     allowed_pieces_[peer_id].insert(*best_piece);
     return best_piece;
 }
@@ -127,8 +120,6 @@ bool SuperSeeder::IsPieceAllowedForPeer(std::uint64_t peer_id, std::uint32_t pie
     return it->second.contains(piece);
 }
 
-std::size_t SuperSeeder::ActiveOfferCount() const noexcept {
-    return pending_offers_.size();
-}
+std::size_t SuperSeeder::ActiveOfferCount() const noexcept { return pending_offers_.size(); }
 
 } // namespace harbour

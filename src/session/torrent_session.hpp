@@ -21,6 +21,7 @@
 #include "peer/peer_connection.hpp"
 #include "platform/endpoint.hpp"
 #include "platform/poller.hpp"
+#include "session/session_log.hpp"
 #include "session/settings.hpp"
 #include "session/snapshot.hpp"
 #include "storage/disk_manager.hpp"
@@ -58,6 +59,8 @@ public:
     [[nodiscard]] Result<std::vector<std::byte>> ExportTorrentBytes() const;
     void ForceRecheck();
     void ForceReannounce(std::uint16_t listen_port);
+    void RequestTrackerScrape();
+    void MaybeAutoScrape(std::chrono::steady_clock::time_point now);
     void MoveStorage(std::filesystem::path new_save_path);
     void DeletePayloadFiles() const;
     void SetCategory(std::string category) { category_ = std::move(category); }
@@ -79,6 +82,10 @@ public:
     void SetCompletionCallback(std::function<void(CompletionNotice)> cb) noexcept {
         on_completed_ = std::move(cb);
     }
+    void SetLogCallback(std::function<void(LogLevel, LogCategory, std::string)> cb) noexcept {
+        on_log_ = std::move(cb);
+    }
+    bool RequestHolepunch(const Endpoint& relay_ep, const Endpoint& target_ep);
     void SetTrackers(std::vector<std::vector<std::string>> tiers);
     void SetWebSeeds(std::vector<std::string> urls);
     void AddManualPeer(const Endpoint& ep);
@@ -96,11 +103,15 @@ public:
     void OnSocketReady(NativeSocketHandle handle, PollEvents events, std::uint16_t listen_port);
     void OnDiskCompletion(const DiskCompletion& comp);
     void OnTrackerResult(const TrackerAnnounceResult& res);
+    void OnTrackerScrape(const TrackerScrapeResult& res);
     void OnTick(std::chrono::steady_clock::time_point now, std::uint16_t listen_port,
-                RateLimiter& global_dl_limiter, RateLimiter& global_ul_limiter);
+                RateLimiter& global_dl_limiter, RateLimiter& global_ul_limiter,
+                std::size_t* global_half_open_budget = nullptr);
 
     [[nodiscard]] bool OwnsSocket(NativeSocketHandle handle) const noexcept;
+    [[nodiscard]] std::size_t HalfOpenCount() const noexcept;
     [[nodiscard]] TorrentId Id() const noexcept { return id_; }
+    [[nodiscard]] const std::string& Name() const noexcept { return display_name_; }
     [[nodiscard]] const InfoHash& Hash() const noexcept { return info_hash_; }
     [[nodiscard]] std::optional<InfoHash> SecondarySwarmHash() const noexcept;
     [[nodiscard]] bool HasV2() const noexcept {
@@ -110,6 +121,10 @@ public:
                         std::optional<Sha256Hash> v2_hash) noexcept {
         info_hash_v1_ = v1_hash;
         info_hash_v2_ = v2_hash;
+    }
+    void SetMetadataPreviewOnly(bool enabled) noexcept { metadata_preview_only_ = enabled; }
+    [[nodiscard]] const std::optional<TorrentMeta>& PreviewMeta() const noexcept {
+        return preview_meta_;
     }
     [[nodiscard]] TorrentState State() const noexcept { return state_; }
     [[nodiscard]] bool IsPrivate() const noexcept { return meta_.has_value() && meta_->is_private; }
@@ -122,7 +137,7 @@ public:
     void ShutdownAllPeers();
 
 private:
-    void StartOutgoingConnections();
+    void StartOutgoingConnections(std::size_t* global_half_open_budget = nullptr);
     void PumpVirtualTransports(std::chrono::steady_clock::time_point now,
                                std::uint16_t listen_port);
     void PumpWebSeeds(std::chrono::steady_clock::time_point now);
@@ -146,7 +161,14 @@ private:
     void FlushAndUpdatePeer(PeerConnection& peer);
     void RemovePeer(std::uint64_t peer_id);
     void RequestTrackerAnnounce(TrackerEvent event, std::uint16_t listen_port);
+    void SyncTrackersFromTiers();
+    void PumpPerTrackerAnnounces(std::chrono::steady_clock::time_point now,
+                                 std::uint16_t listen_port);
     [[nodiscard]] std::uint64_t ComputeLeftBytes() const noexcept;
+    [[nodiscard]] bool CanUseHolepunch() const noexcept;
+    [[nodiscard]] static bool MatchesEndpoint(const PeerConnection& p, const Endpoint& ep) noexcept;
+    [[nodiscard]] static Endpoint PeerReachableEndpoint(const PeerConnection& p) noexcept;
+    void EmitLog(LogLevel level, LogCategory category, std::string message) const;
 
     TorrentId id_;
     InfoHash info_hash_;
@@ -197,12 +219,16 @@ private:
     bool uses_incomplete_ext_{false};
     bool pending_finalize_{false};
     bool completion_notified_{false};
+    bool metadata_preview_only_{false};
+    std::optional<TorrentMeta> preview_meta_;
     std::function<void(CompletionNotice)> on_completed_;
+    std::function<void(LogLevel, LogCategory, std::string)> on_log_;
 
     std::unordered_map<std::uint64_t, std::unique_ptr<PeerConnection>> peers_;
     std::unordered_map<NativeSocketHandle, std::uint64_t> handle_to_peer_;
     std::deque<Endpoint> candidate_peers_;
-    std::set<Endpoint> known_candidates_;
+    std::map<Endpoint, std::chrono::steady_clock::time_point> candidate_cooldowns_;
+    std::map<Endpoint, std::chrono::steady_clock::time_point> holepunch_cooldowns_;
     std::set<Endpoint> utp_failed_endpoints_;
     std::set<Endpoint> mse_failed_endpoints_;
     std::uint64_t next_peer_id_{1};
@@ -225,11 +251,21 @@ private:
         std::uint32_t failures{0};
     };
 
+    struct TrackerRuntimeState {
+        std::chrono::steady_clock::time_point next_announce{std::chrono::steady_clock::now()};
+        std::uint32_t interval_sec{1800};
+        std::uint32_t failure_count{0};
+        bool in_flight{false};
+    };
+
     std::vector<TrackerSnapshot> tracker_statuses_;
+    std::unordered_map<std::string, TrackerRuntimeState> tracker_runtime_;
     std::vector<WebSeedEntry> web_seeds_;
     bool announced_started_{false};
     bool announced_completed_{false};
     std::chrono::steady_clock::time_point next_announce_{std::chrono::steady_clock::now()};
+    std::chrono::steady_clock::time_point next_scrape_{std::chrono::steady_clock::now() +
+                                                       std::chrono::seconds(2)};
     std::chrono::steady_clock::time_point next_choke_{std::chrono::steady_clock::now()};
     std::chrono::steady_clock::time_point next_pex_{std::chrono::steady_clock::now() +
                                                     std::chrono::seconds(60)};

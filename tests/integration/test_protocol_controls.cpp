@@ -28,7 +28,8 @@ std::vector<std::byte> MakeBytes(std::size_t len, std::uint8_t seed) {
 
 std::vector<std::byte> ReadFileAll(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) return {};
+    if (!in)
+        return {};
     const auto sz = static_cast<std::size_t>(in.tellg());
     in.seekg(0);
     std::vector<std::byte> buf(sz);
@@ -88,12 +89,14 @@ TEST(ProtocolControlsIntegrationTest, DownloadsMultiFileTorrentViaBep19WebSeed) 
             std::string req;
             std::array<char, 2048> buf{};
             auto r = sock.Recv(std::as_writable_bytes(std::span<char>(buf)));
-            if (!r || r->bytes == 0U) continue;
+            if (!r || r->bytes == 0U)
+                continue;
             req.assign(buf.data(), r->bytes);
 
             const std::size_t sp1 = req.find(' ');
             const std::size_t sp2 = req.find(' ', sp1 + 1U);
-            if (sp1 == std::string::npos || sp2 == std::string::npos) continue;
+            if (sp1 == std::string::npos || sp2 == std::string::npos)
+                continue;
             const std::string target = req.substr(sp1 + 1U, sp2 - sp1 - 1U);
             const std::vector<std::byte>& file_data =
                 (target.find("part1.bin") != std::string::npos) ? f1 : f2;
@@ -113,16 +116,14 @@ TEST(ProtocolControlsIntegrationTest, DownloadsMultiFileTorrentViaBep19WebSeed) 
             }
             r_end = std::min(r_end, file_data.size() - 1U);
             const std::size_t len = (r_end >= r_start) ? (r_end - r_start + 1U) : 0U;
-            const std::string hdr = is_range
-                ? std::format(
-                      "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\n"
-                      "Content-Length: {}\r\nConnection: close\r\n\r\n",
-                      r_start, r_end, file_data.size(), len
-                  )
-                : std::format(
-                      "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                      file_data.size()
-                  );
+            const std::string hdr =
+                is_range ? std::format(
+                               "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\n"
+                               "Content-Length: {}\r\nConnection: close\r\n\r\n",
+                               r_start, r_end, file_data.size(), len)
+                         : std::format(
+                               "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                               file_data.size());
             (void)sock.Send(std::as_bytes(std::span<const char>(hdr)));
             if (len > 0U) {
                 (void)sock.Send(std::span<const std::byte>(file_data.data() + r_start, len));
@@ -163,6 +164,109 @@ TEST(ProtocolControlsIntegrationTest, DownloadsMultiFileTorrentViaBep19WebSeed) 
     std::filesystem::remove_all(root);
 }
 
+TEST(ProtocolControlsIntegrationTest, ScrapesHttpTrackerForPausedTorrent) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_it_scrape";
+    const auto payload_dir = root / "payload";
+    const auto state_dir = root / "state";
+    const auto dl_dir = root / "dl";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(payload_dir);
+    std::filesystem::create_directories(state_dir);
+    std::filesystem::create_directories(dl_dir);
+
+    {
+        std::ofstream out(payload_dir / "sample.bin", std::ios::binary);
+        const std::vector<std::byte> payload(16384U, std::byte{0x5A});
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
+    }
+
+    auto listener = harbour::NativeSocket::CreateTcp(false);
+    ASSERT_TRUE(listener.has_value());
+    ASSERT_TRUE(listener->Bind(harbour::Endpoint{harbour::IpAddress::LoopbackV4(), 0}).has_value());
+    ASSERT_TRUE(listener->Listen(4).has_value());
+    const auto ep = listener->LocalEndpoint();
+    ASSERT_TRUE(ep.has_value());
+
+    harbour::TorrentCreateOptions opts;
+    opts.source_path = payload_dir / "sample.bin";
+    opts.version = harbour::TorrentVersion::V1;
+    opts.piece_length = 16384U;
+    opts.tracker_tiers = {{std::format("http://127.0.0.1:{}/announce", ep->port)}};
+    auto torrent_bytes = harbour::CreateTorrentBytes(opts);
+    ASSERT_TRUE(torrent_bytes.has_value());
+    auto meta = harbour::ParseTorrentBytes(*torrent_bytes);
+    ASSERT_TRUE(meta.has_value());
+
+    const std::string ih_str(reinterpret_cast<const char*>(meta->info_hash.data()),
+                             meta->info_hash.size());
+    const std::string scrape_body =
+        "d5:filesd20:" + ih_str + "d8:completei23e10:downloadedi77e10:incompletei9eeee";
+    const std::string raw_http =
+        "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(scrape_body.size()) + "\r\n\r\n" +
+        scrape_body;
+
+    std::atomic<bool> scrape_served{false};
+    std::jthread server([&listener, &raw_http, &scrape_served](std::stop_token st) {
+        while (!st.stop_requested()) {
+            auto acc = listener->Accept();
+            if (!acc || !acc->has_value()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+            std::array<std::byte, 1024> req_buf{};
+            auto rd = (*acc)->first.Recv(req_buf);
+            if (rd && rd->bytes > 0U) {
+                const std::string req_text(reinterpret_cast<const char*>(req_buf.data()),
+                                           rd->bytes);
+                if (req_text.find("GET /scrape?") != std::string::npos) {
+                    (void)(*acc)->first.Send(std::as_bytes(std::span<const char>(raw_http)));
+                    scrape_served.store(true);
+                    return;
+                }
+            }
+        }
+    });
+
+    harbour::SessionSettings cfg;
+    cfg.listen_port = 0;
+    cfg.state_dir = state_dir;
+    cfg.download_dir = dl_dir;
+    cfg.enable_dht = false;
+    cfg.enable_lsd = false;
+    cfg.enable_port_mapping = false;
+    harbour::Session sess(cfg);
+    ASSERT_TRUE(sess.Start().has_value());
+
+    auto tid = sess.AddTorrentBytes(*torrent_bytes, dl_dir);
+    ASSERT_TRUE(tid.has_value());
+    sess.PauseTorrent(*tid);
+    sess.ForceScrape(*tid);
+
+    bool observed = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto snap = sess.GetSnapshot();
+        if (!snap->torrents.empty() && snap->torrents[0].has_swarm_counts) {
+            EXPECT_EQ(snap->torrents[0].total_seeders, 23U);
+            EXPECT_EQ(snap->torrents[0].total_leechers, 9U);
+            ASSERT_EQ(snap->torrents[0].trackers.size(), 1U);
+            EXPECT_TRUE(snap->torrents[0].trackers[0].has_scrape);
+            EXPECT_EQ(snap->torrents[0].trackers[0].completed, 77U);
+            observed = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    server.request_stop();
+    (void)listener->Close();
+    sess.Stop();
+
+    EXPECT_TRUE(scrape_served.load());
+    EXPECT_TRUE(observed);
+    std::filesystem::remove_all(root);
+}
+
 TEST(ProtocolControlsIntegrationTest, EnforcesPerTorrentRateLimitManualPeerAndPersistentBan) {
     const auto root = std::filesystem::temp_directory_path() / "harbour_controls_integ";
     const auto seed_dir = root / "seed";
@@ -176,7 +280,8 @@ TEST(ProtocolControlsIntegrationTest, EnforcesPerTorrentRateLimitManualPeerAndPe
     const auto payload = MakeBytes(96000U, 17);
     {
         std::ofstream out(seed_dir / "limited.bin", std::ios::binary);
-        out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
     }
 
     harbour::TorrentCreateOptions copts;

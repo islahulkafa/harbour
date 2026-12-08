@@ -25,24 +25,18 @@ struct HttpResponse {
 
 class HttpClient {
 public:
-    [[nodiscard]] static Result<HttpResponse> Get(
-        std::string_view url,
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
-        int max_redirects = 3,
-        const ProxySettings* proxy = nullptr,
-        const IpFilter* ip_filter = nullptr
-    );
+    [[nodiscard]] static Result<HttpResponse>
+    Get(std::string_view url, std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
+        int max_redirects = 3, const ProxySettings* proxy = nullptr,
+        const IpFilter* ip_filter = nullptr);
 
-    [[nodiscard]] static Result<HttpResponse> Request(
-        std::string_view method,
-        std::string_view url,
-        const std::vector<std::pair<std::string, std::string>>& extra_headers,
-        std::span<const std::byte> body,
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
-        int max_redirects = 3,
-        const ProxySettings* proxy = nullptr,
-        const IpFilter* ip_filter = nullptr
-    );
+    [[nodiscard]] static Result<HttpResponse>
+    Request(std::string_view method, std::string_view url,
+            const std::vector<std::pair<std::string, std::string>>& extra_headers,
+            std::span<const std::byte> body,
+            std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
+            int max_redirects = 3, const ProxySettings* proxy = nullptr,
+            const IpFilter* ip_filter = nullptr);
 };
 
 } // namespace harbour

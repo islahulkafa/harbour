@@ -12,31 +12,14 @@ namespace {
 
 constexpr std::uint32_t kMaxMetadataBytes = 16U * 1024U * 1024U;
 
-void AppendCompactV4List(std::span<const Endpoint> eps, std::string& out) {
-    for (const auto& ep : eps) {
-        if (!ep.ip.IsV4()) continue;
-        const auto& v4 = ep.ip.AsV4();
-        out.push_back(static_cast<char>(v4[0]));
-        out.push_back(static_cast<char>(v4[1]));
-        out.push_back(static_cast<char>(v4[2]));
-        out.push_back(static_cast<char>(v4[3]));
-        out.push_back(static_cast<char>((ep.port >> 8U) & 0xFFU));
-        out.push_back(static_cast<char>(ep.port & 0xFFU));
-    }
-}
-
 void ParseCompactV4List(std::string_view raw, std::vector<Endpoint>& out) {
     for (std::size_t i = 0; i + 6U <= raw.size(); i += 6U) {
         IpAddress::V4Bytes ip{
-            static_cast<std::uint8_t>(raw[i]),
-            static_cast<std::uint8_t>(raw[i + 1U]),
-            static_cast<std::uint8_t>(raw[i + 2U]),
-            static_cast<std::uint8_t>(raw[i + 3U])
-        };
+            static_cast<std::uint8_t>(raw[i]), static_cast<std::uint8_t>(raw[i + 1U]),
+            static_cast<std::uint8_t>(raw[i + 2U]), static_cast<std::uint8_t>(raw[i + 3U])};
         const auto port = static_cast<std::uint16_t>(
             (static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 4U])) << 8U) |
-            static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 5U]))
-        );
+            static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 5U])));
         if (port != 0U) {
             out.push_back(Endpoint{IpAddress(ip), port});
         }
@@ -49,8 +32,7 @@ void ParseCompactV6List(std::string_view raw, std::vector<Endpoint>& out) {
         std::memcpy(ip.data(), raw.data() + i, 16U);
         const auto port = static_cast<std::uint16_t>(
             (static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 16U])) << 8U) |
-            static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 17U]))
-        );
+            static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 17U])));
         if (port != 0U) {
             out.push_back(Endpoint{IpAddress(ip), port});
         }
@@ -59,16 +41,16 @@ void ParseCompactV6List(std::string_view raw, std::vector<Endpoint>& out) {
 
 } // namespace
 
-std::vector<std::byte> EncodeExtendedHandshake(
-    std::uint16_t listen_port,
-    std::uint32_t metadata_size,
-    bool is_private,
-    bool enable_pex
-) {
+std::vector<std::byte> EncodeExtendedHandshake(std::uint16_t listen_port,
+                                               std::uint32_t metadata_size, bool is_private,
+                                               bool enable_pex, bool enable_holepunch) {
     BencodeDict m;
     m.emplace("ut_metadata", BencodeValue{static_cast<std::int64_t>(kLocalUtMetadataId)});
     if (!is_private && enable_pex) {
         m.emplace("ut_pex", BencodeValue{static_cast<std::int64_t>(kLocalUtPexId)});
+    }
+    if (!is_private && enable_holepunch) {
+        m.emplace("ut_holepunch", BencodeValue{static_cast<std::int64_t>(kLocalUtHolepunchId)});
     }
 
     BencodeDict root;
@@ -98,11 +80,18 @@ Result<ExtendedHandshake> ParseExtendedHandshake(std::span<const std::byte> payl
         if (const auto* m = mit->second.AsDict()) {
             if (const auto it = m->find("ut_metadata"); it != m->end() && it->second.IsInt()) {
                 const auto v = *it->second.AsInt();
-                if (v > 0 && v <= 255) hs.ut_metadata_id = static_cast<std::uint8_t>(v);
+                if (v > 0 && v <= 255)
+                    hs.ut_metadata_id = static_cast<std::uint8_t>(v);
             }
             if (const auto it = m->find("ut_pex"); it != m->end() && it->second.IsInt()) {
                 const auto v = *it->second.AsInt();
-                if (v > 0 && v <= 255) hs.ut_pex_id = static_cast<std::uint8_t>(v);
+                if (v > 0 && v <= 255)
+                    hs.ut_pex_id = static_cast<std::uint8_t>(v);
+            }
+            if (const auto it = m->find("ut_holepunch"); it != m->end() && it->second.IsInt()) {
+                const auto v = *it->second.AsInt();
+                if (v > 0 && v <= 255)
+                    hs.ut_holepunch_id = static_cast<std::uint8_t>(v);
             }
         }
     }
@@ -114,7 +103,8 @@ Result<ExtendedHandshake> ParseExtendedHandshake(std::span<const std::byte> payl
     }
     if (const auto it = dict->find("p"); it != dict->end() && it->second.IsInt()) {
         const auto p = *it->second.AsInt();
-        if (p > 0 && p <= 65535) hs.listen_port = static_cast<std::uint16_t>(p);
+        if (p > 0 && p <= 65535)
+            hs.listen_port = static_cast<std::uint16_t>(p);
     }
     if (const auto it = dict->find("v"); it != dict->end() && it->second.IsBytes()) {
         hs.client_version = *it->second.AsBytes();
@@ -129,11 +119,8 @@ std::vector<std::byte> EncodeMetadataRequest(std::uint32_t piece) {
     return EncodeBencode(BencodeValue{std::move(dict)});
 }
 
-std::vector<std::byte> EncodeMetadataData(
-    std::uint32_t piece,
-    std::uint32_t total_size,
-    std::span<const std::byte> slice
-) {
+std::vector<std::byte> EncodeMetadataData(std::uint32_t piece, std::uint32_t total_size,
+                                          std::span<const std::byte> slice) {
     BencodeDict dict;
     dict.emplace("msg_type", BencodeValue{std::int64_t{1}});
     dict.emplace("piece", BencodeValue{static_cast<std::int64_t>(piece)});
@@ -162,8 +149,8 @@ Result<MetadataMessage> ParseMetadataMessage(std::span<const std::byte> payload)
 
     const auto mt_it = dict->find("msg_type");
     const auto pc_it = dict->find("piece");
-    if (mt_it == dict->end() || !mt_it->second.IsInt() ||
-        pc_it == dict->end() || !pc_it->second.IsInt()) {
+    if (mt_it == dict->end() || !mt_it->second.IsInt() || pc_it == dict->end() ||
+        !pc_it->second.IsInt()) {
         return MakeError(ErrorCode::ParseError, "Metadata message missing msg_type or piece");
     }
     const std::int64_t mt = *mt_it->second.AsInt();
@@ -175,7 +162,8 @@ Result<MetadataMessage> ParseMetadataMessage(std::span<const std::byte> payload)
     MetadataMessage msg;
     msg.type = static_cast<MetadataMsgType>(mt);
     msg.piece = static_cast<std::uint32_t>(pc);
-    if (const auto ts_it = dict->find("total_size"); ts_it != dict->end() && ts_it->second.IsInt()) {
+    if (const auto ts_it = dict->find("total_size");
+        ts_it != dict->end() && ts_it->second.IsInt()) {
         const auto ts = *ts_it->second.AsInt();
         if (ts >= 0 && ts <= static_cast<std::int64_t>(kMaxMetadataBytes)) {
             msg.total_size = static_cast<std::uint32_t>(ts);
@@ -186,12 +174,9 @@ Result<MetadataMessage> ParseMetadataMessage(std::span<const std::byte> payload)
     return msg;
 }
 
-MetadataFetcher::MetadataFetcher(
-    std::optional<InfoHash> expected_v1,
-    std::optional<Sha256Hash> expected_v2
-)
-    : expected_v1_(expected_v1),
-      expected_v2_(expected_v2) {}
+MetadataFetcher::MetadataFetcher(std::optional<InfoHash> expected_v1,
+                                 std::optional<Sha256Hash> expected_v2)
+    : expected_v1_(expected_v1), expected_v2_(expected_v2) {}
 
 void MetadataFetcher::SetTotalSize(std::uint32_t total_size) {
     if (total_size == 0U || total_size > kMaxMetadataBytes || total_size_ == total_size) {
@@ -207,15 +192,15 @@ void MetadataFetcher::ResetPieces() {
     received_count_ = 0U;
 }
 
-std::vector<std::uint32_t> MetadataFetcher::PickRequests(
-    std::uint64_t peer_id,
-    std::size_t max_requests
-) {
+std::vector<std::uint32_t>
+MetadataFetcher::PickRequests(std::uint64_t peer_id, std::size_t max_requests,
+                              std::chrono::steady_clock::time_point now) {
     std::vector<std::uint32_t> reqs;
     for (std::uint32_t i = 0; i < pieces_.size() && reqs.size() < max_requests; ++i) {
         if (pieces_[i].state == SlotState::Free) {
             pieces_[i].state = SlotState::Requested;
             pieces_[i].peer_id = peer_id;
+            pieces_[i].requested_at = now;
             reqs.push_back(i);
         }
     }
@@ -227,21 +212,42 @@ void MetadataFetcher::CancelPeer(std::uint64_t peer_id) {
         if (slot.state == SlotState::Requested && slot.peer_id == peer_id) {
             slot.state = SlotState::Free;
             slot.peer_id = 0;
+            slot.requested_at = {};
         }
     }
 }
 
-Result<std::optional<TorrentMeta>> MetadataFetcher::OnPieceData(
-    std::uint32_t piece,
-    std::span<const std::byte> slice
-) {
+void MetadataFetcher::OnPieceReject(std::uint32_t piece, std::uint64_t peer_id) {
+    if (piece >= pieces_.size()) {
+        return;
+    }
+    auto& slot = pieces_[piece];
+    if (slot.state == SlotState::Requested && slot.peer_id == peer_id) {
+        slot.state = SlotState::Free;
+        slot.peer_id = 0;
+        slot.requested_at = {};
+    }
+}
+
+void MetadataFetcher::ExpireStaleRequests(std::chrono::steady_clock::time_point now,
+                                          std::chrono::seconds timeout) {
+    for (auto& slot : pieces_) {
+        if (slot.state == SlotState::Requested && now - slot.requested_at >= timeout) {
+            slot.state = SlotState::Free;
+            slot.peer_id = 0;
+            slot.requested_at = {};
+        }
+    }
+}
+
+Result<std::optional<TorrentMeta>> MetadataFetcher::OnPieceData(std::uint32_t piece,
+                                                                std::span<const std::byte> slice) {
     if (piece >= pieces_.size() || total_size_ == 0U) {
         return MakeError(ErrorCode::OutOfRange, "Metadata piece out of range");
     }
-    const std::uint32_t expected_len =
-        (piece + 1U == pieces_.size())
-            ? (total_size_ - piece * kMetadataPieceSize)
-            : kMetadataPieceSize;
+    const std::uint32_t expected_len = (piece + 1U == pieces_.size())
+                                           ? (total_size_ - piece * kMetadataPieceSize)
+                                           : kMetadataPieceSize;
     if (slice.size() != expected_len) {
         return MakeError(ErrorCode::ProtocolError, "Metadata piece size mismatch");
     }
@@ -280,9 +286,8 @@ Result<std::optional<TorrentMeta>> MetadataFetcher::OnPieceData(
     return std::optional<TorrentMeta>{std::move(*parsed)};
 }
 
-std::optional<std::vector<std::byte>> PexState::BuildDeltaMessage(
-    std::span<const Endpoint> current_peers
-) {
+std::optional<std::vector<std::byte>>
+PexState::BuildDeltaMessage(std::span<const Endpoint> current_peers) {
     std::set<Endpoint> current(current_peers.begin(), current_peers.end());
     std::vector<Endpoint> added;
     std::vector<Endpoint> dropped;
@@ -310,15 +315,51 @@ std::optional<std::vector<std::byte>> PexState::BuildDeltaMessage(
     }
 
     std::string added_raw;
-    std::string added_flags(added.size(), '\0');
-    AppendCompactV4List(added, added_raw);
+    std::string added6_raw;
+    std::size_t v4_count = 0U;
+    std::size_t v6_count = 0U;
+    for (const auto& ep : added) {
+        if (ep.ip.IsV4()) {
+            ++v4_count;
+            const auto& v4 = ep.ip.AsV4();
+            added_raw.append(reinterpret_cast<const char*>(v4.data()), 4U);
+            added_raw.push_back(static_cast<char>((ep.port >> 8U) & 0xFFU));
+            added_raw.push_back(static_cast<char>(ep.port & 0xFFU));
+        } else {
+            ++v6_count;
+            const auto& v6 = ep.ip.AsV6();
+            added6_raw.append(reinterpret_cast<const char*>(v6.data()), 16U);
+            added6_raw.push_back(static_cast<char>((ep.port >> 8U) & 0xFFU));
+            added6_raw.push_back(static_cast<char>(ep.port & 0xFFU));
+        }
+    }
     std::string dropped_raw;
-    AppendCompactV4List(dropped, dropped_raw);
+    std::string dropped6_raw;
+    for (const auto& ep : dropped) {
+        if (ep.ip.IsV4()) {
+            const auto& v4 = ep.ip.AsV4();
+            dropped_raw.append(reinterpret_cast<const char*>(v4.data()), 4U);
+            dropped_raw.push_back(static_cast<char>((ep.port >> 8U) & 0xFFU));
+            dropped_raw.push_back(static_cast<char>(ep.port & 0xFFU));
+        } else {
+            const auto& v6 = ep.ip.AsV6();
+            dropped6_raw.append(reinterpret_cast<const char*>(v6.data()), 16U);
+            dropped6_raw.push_back(static_cast<char>((ep.port >> 8U) & 0xFFU));
+            dropped6_raw.push_back(static_cast<char>(ep.port & 0xFFU));
+        }
+    }
 
     BencodeDict dict;
     dict.emplace("added", BencodeValue{std::move(added_raw)});
-    dict.emplace("added.f", BencodeValue{std::move(added_flags)});
+    dict.emplace("added.f", BencodeValue{std::string(v4_count, '\0')});
     dict.emplace("dropped", BencodeValue{std::move(dropped_raw)});
+    if (!added6_raw.empty()) {
+        dict.emplace("added6", BencodeValue{std::move(added6_raw)});
+        dict.emplace("added6.f", BencodeValue{std::string(v6_count, '\0')});
+    }
+    if (!dropped6_raw.empty()) {
+        dict.emplace("dropped6", BencodeValue{std::move(dropped6_raw)});
+    }
     return EncodeBencode(BencodeValue{std::move(dict)});
 }
 
@@ -345,6 +386,86 @@ Result<PexMessage> ParsePexMessage(std::span<const std::byte> payload) {
     if (const auto it = dict->find("dropped6"); it != dict->end() && it->second.IsBytes()) {
         ParseCompactV6List(*it->second.AsBytes(), msg.dropped);
     }
+    return msg;
+}
+
+std::vector<std::byte> EncodeHolepunchMessage(const HolepunchMessage& msg) {
+    const bool is_v4 = msg.endpoint.ip.IsV4();
+    const std::size_t addr_len = is_v4 ? 4U : 16U;
+    std::vector<std::byte> out;
+    out.reserve(2U + addr_len + 2U + 4U);
+    out.push_back(static_cast<std::byte>(msg.type));
+    out.push_back(static_cast<std::byte>(is_v4 ? 0U : 1U));
+    if (is_v4) {
+        const auto& v4 = msg.endpoint.ip.AsV4();
+        for (std::uint8_t b : v4) {
+            out.push_back(static_cast<std::byte>(b));
+        }
+    } else {
+        const auto& v6 = msg.endpoint.ip.AsV6();
+        for (std::uint8_t b : v6) {
+            out.push_back(static_cast<std::byte>(b));
+        }
+    }
+    out.push_back(static_cast<std::byte>((msg.endpoint.port >> 8U) & 0xFFU));
+    out.push_back(static_cast<std::byte>(msg.endpoint.port & 0xFFU));
+    const auto err = static_cast<std::uint32_t>(msg.error);
+    out.push_back(static_cast<std::byte>((err >> 24U) & 0xFFU));
+    out.push_back(static_cast<std::byte>((err >> 16U) & 0xFFU));
+    out.push_back(static_cast<std::byte>((err >> 8U) & 0xFFU));
+    out.push_back(static_cast<std::byte>(err & 0xFFU));
+    return out;
+}
+
+Result<HolepunchMessage> ParseHolepunchMessage(std::span<const std::byte> payload) {
+    if (payload.size() < 2U) {
+        return MakeError(ErrorCode::ParseError, "Holepunch message too short");
+    }
+    const auto raw_type = std::to_integer<std::uint8_t>(payload[0]);
+    if (raw_type > 2U) {
+        return MakeError(ErrorCode::ProtocolError, "Invalid holepunch message type");
+    }
+    const auto addr_type = std::to_integer<std::uint8_t>(payload[1]);
+    if (addr_type > 1U) {
+        return MakeError(ErrorCode::ProtocolError, "Invalid holepunch address type");
+    }
+    const std::size_t addr_len = (addr_type == 0U) ? 4U : 16U;
+    const std::size_t expected_len = 2U + addr_len + 2U + 4U;
+    if (payload.size() != expected_len) {
+        return MakeError(ErrorCode::ParseError, "Holepunch message length mismatch");
+    }
+
+    IpAddress ip;
+    if (addr_type == 0U) {
+        IpAddress::V4Bytes v4{};
+        for (std::size_t i = 0; i < 4U; ++i) {
+            v4[i] = std::to_integer<std::uint8_t>(payload[2U + i]);
+        }
+        ip = IpAddress(v4);
+    } else {
+        IpAddress::V6Bytes v6{};
+        for (std::size_t i = 0; i < 16U; ++i) {
+            v6[i] = std::to_integer<std::uint8_t>(payload[2U + i]);
+        }
+        ip = IpAddress(v6);
+    }
+
+    const std::size_t port_off = 2U + addr_len;
+    const auto port = static_cast<std::uint16_t>(
+        (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(payload[port_off])) << 8U) |
+        static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(payload[port_off + 1U])));
+
+    const std::size_t err_off = port_off + 2U;
+    const auto err_raw =
+        (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(payload[err_off])) << 24U) |
+        (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(payload[err_off + 1U])) << 16U) |
+        (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(payload[err_off + 2U])) << 8U) |
+        static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(payload[err_off + 3U]));
+
+    HolepunchMessage msg;
+    msg.type = static_cast<HolepunchMsgType>(raw_type);
+    msg.endpoint = Endpoint{ip, port};
+    msg.error = static_cast<HolepunchError>(err_raw);
     return msg;
 }
 

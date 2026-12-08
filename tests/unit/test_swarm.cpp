@@ -24,7 +24,9 @@ harbour::TorrentMeta MakeTestMeta(std::uint32_t piece_count, std::uint32_t piece
     info.emplace("pieces", harbour::BencodeValue{std::move(hashes)});
     harbour::BencodeDict root;
     root.emplace("info", harbour::BencodeValue{std::move(info)});
-    return harbour::ParseTorrentBytes(harbour::EncodeBencode(harbour::BencodeValue{std::move(root)})).value();
+    return harbour::ParseTorrentBytes(
+               harbour::EncodeBencode(harbour::BencodeValue{std::move(root)}))
+        .value();
 }
 
 } // namespace
@@ -79,10 +81,30 @@ TEST(PiecePickerTest, PicksRarestFirstThenEntersEndgameAndCancelsDuplicates) {
 TEST(ChokerTest, UnchokesTopUploadersAndRotatesOptimisticPeer) {
     harbour::Choker choker;
     std::vector<harbour::ChokerPeerSnapshot> peers{
-        {.id = 1, .peer_interested = true, .currently_choked = true, .snubbed = false, .download_bps = 500.0, .upload_bps = 0.0},
-        {.id = 2, .peer_interested = true, .currently_choked = true, .snubbed = false, .download_bps = 1000.0, .upload_bps = 0.0},
-        {.id = 3, .peer_interested = true, .currently_choked = true, .snubbed = true, .download_bps = 9000.0, .upload_bps = 0.0}, // snubbed!
-        {.id = 4, .peer_interested = true, .currently_choked = true, .snubbed = false, .download_bps = 100.0, .upload_bps = 0.0},
+        {.id = 1,
+         .peer_interested = true,
+         .currently_choked = true,
+         .snubbed = false,
+         .download_bps = 500.0,
+         .upload_bps = 0.0},
+        {.id = 2,
+         .peer_interested = true,
+         .currently_choked = true,
+         .snubbed = false,
+         .download_bps = 1000.0,
+         .upload_bps = 0.0},
+        {.id = 3,
+         .peer_interested = true,
+         .currently_choked = true,
+         .snubbed = true,
+         .download_bps = 9000.0,
+         .upload_bps = 0.0}, // snubbed!
+        {.id = 4,
+         .peer_interested = true,
+         .currently_choked = true,
+         .snubbed = false,
+         .download_bps = 100.0,
+         .upload_bps = 0.0},
     };
 
     const auto d1 = choker.Evaluate(peers, false, 2);
@@ -104,4 +126,28 @@ TEST(RateLimiterTest, EnforcesTokenBucketBudgetAndUnlimitedZero) {
 
     limited.Refill(t0 + std::chrono::milliseconds(500));
     EXPECT_EQ(limited.TryConsume(600), 500U);
+}
+
+TEST(PiecePickerTest, CancelSingleBlockReleasesOnlyTimedOutBlock) {
+    harbour::TorrentMeta meta{};
+    meta.name = "two_piece";
+    meta.piece_length = 32768;
+    meta.total_length = 65536;
+    meta.files.push_back({"two_piece.bin", 65536, 0, false, std::nullopt});
+    meta.piece_hashes.resize(2);
+
+    harbour::PiecePicker picker(
+        meta, std::vector<bool>(2, false),
+        std::vector<harbour::FilePriority>(1, harbour::FilePriority::Normal));
+    const std::vector<bool> peer_have{true, false};
+    picker.AddPeerBitfield(peer_have);
+
+    const auto picked1 = picker.PickNextBlocks(1, peer_have, 2);
+    ASSERT_EQ(picked1.size(), 2U);
+
+    // Cancel only block 0; block 1 stays owned by peer 1, while peer 2 can pick block 0.
+    picker.CancelBlockRequest(picked1[0], 1);
+    const auto picked2 = picker.PickNextBlocks(2, peer_have, 2);
+    ASSERT_EQ(picked2.size(), 1U);
+    EXPECT_EQ(picked2[0].offset, picked1[0].offset);
 }

@@ -20,7 +20,9 @@ public:
     UtpTransport& operator=(UtpTransport&& other) noexcept;
 
     [[nodiscard]] TransportKind Kind() const noexcept override { return TransportKind::Utp; }
-    [[nodiscard]] NativeSocketHandle NativeHandle() const noexcept override { return kInvalidSocket; }
+    [[nodiscard]] NativeSocketHandle NativeHandle() const noexcept override {
+        return kInvalidSocket;
+    }
     [[nodiscard]] Endpoint RemoteEndpoint() const noexcept override { return remote_; }
     [[nodiscard]] bool IsConnected() const noexcept override;
     [[nodiscard]] bool IsEncrypted() const noexcept override { return tx_cipher_.has_value(); }

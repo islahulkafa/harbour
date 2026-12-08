@@ -23,12 +23,7 @@ TorrentSession::TorrentSession(TorrentId id, InfoHash info_hash, std::string dis
       display_name_(std::move(display_name)), save_path_(std::move(save_path)),
       tracker_tiers_(std::move(tracker_tiers)), local_peer_id_(local_peer_id), settings_(&settings),
       disk_(&disk), trackers_(&trackers), poller_(&poller), dl_limiter_(0), ul_limiter_(0) {
-    for (const auto& tier : tracker_tiers_) {
-        for (const auto& url : tier) {
-            tracker_statuses_.push_back(TrackerSnapshot{url, "Pending", 0U, 0U});
-        }
-    }
-    trackers_->RegisterTorrent(id_, tracker_tiers_);
+    SyncTrackersFromTiers();
 }
 
 void TorrentSession::InitializeWithMeta(TorrentMeta meta, std::vector<FilePriority> priorities,
@@ -36,13 +31,6 @@ void TorrentSession::InitializeWithMeta(TorrentMeta meta, std::vector<FilePriori
     display_name_ = meta.name;
     if (!meta.tracker_tiers.empty() && tracker_tiers_.empty()) {
         tracker_tiers_ = meta.tracker_tiers;
-        tracker_statuses_.clear();
-        for (const auto& tier : tracker_tiers_) {
-            for (const auto& url : tier) {
-                tracker_statuses_.push_back(TrackerSnapshot{url, "Pending", 0U, 0U});
-            }
-        }
-        trackers_->RegisterTorrent(id_, tracker_tiers_);
     }
 
     if (priorities.empty()) {
@@ -104,6 +92,7 @@ void TorrentSession::InitializeWithMeta(TorrentMeta meta, std::vector<FilePriori
     }
 
     meta_ = std::move(meta);
+    SyncTrackersFromTiers();
     info_hash_v1_ = meta_->info_hash_v1;
     info_hash_v2_ = meta_->info_hash_v2;
     metadata_fetcher_.reset();
@@ -265,13 +254,7 @@ void TorrentSession::SetSeedingOverrides(double ratio, std::int32_t time_minutes
 
 void TorrentSession::SetTrackers(std::vector<std::vector<std::string>> tiers) {
     tracker_tiers_ = std::move(tiers);
-    tracker_statuses_.clear();
-    for (const auto& tier : tracker_tiers_) {
-        for (const auto& url : tier) {
-            tracker_statuses_.push_back(TrackerSnapshot{url, "Pending", 0U, 0U});
-        }
-    }
-    trackers_->RegisterTorrent(id_, tracker_tiers_);
+    SyncTrackersFromTiers();
     next_announce_ = std::chrono::steady_clock::now();
 }
 
@@ -309,7 +292,8 @@ void TorrentSession::AddManualPeer(const Endpoint& ep) {
         }
         return;
     }
-    known_candidates_.insert(ep);
+    candidate_cooldowns_.insert_or_assign(ep, std::chrono::steady_clock::now() +
+                                                  std::chrono::seconds(60));
     candidate_peers_.push_front(ep);
     StartOutgoingConnections();
 }
@@ -484,7 +468,8 @@ void TorrentSession::MoveStorage(std::filesystem::path new_save_path) {
 }
 
 void TorrentSession::OnTick(std::chrono::steady_clock::time_point now, std::uint16_t listen_port,
-                            RateLimiter& global_dl_limiter, RateLimiter& global_ul_limiter) {
+                            RateLimiter& global_dl_limiter, RateLimiter& global_ul_limiter,
+                            std::size_t* global_half_open_budget) {
     global_dl_limiter_ = &global_dl_limiter;
     global_ul_limiter_ = &global_ul_limiter;
     dl_limiter_.Refill(now);
@@ -533,6 +518,7 @@ void TorrentSession::OnTick(std::chrono::steady_clock::time_point now, std::uint
     }
 
     std::vector<std::uint64_t> timed_out_peers;
+    bool any_block_cancelled = false;
     for (auto& [pid, peer] : peers_) {
         const auto idle = now - peer->last_rx_time;
         if (peer->State() == PeerState::MseHandshaking && idle >= std::chrono::seconds(2)) {
@@ -544,12 +530,57 @@ void TorrentSession::OnTick(std::chrono::steady_clock::time_point now, std::uint
             timed_out_peers.push_back(pid);
             continue;
         }
+        if (peer->State() == PeerState::Active && idle >= std::chrono::seconds(120)) {
+            timed_out_peers.push_back(pid);
+            continue;
+        }
+        if (picker_ && !peer->outbound_requests.empty()) {
+            bool peer_had_timeout = false;
+            std::erase_if(peer->outbound_requests, [&](const PeerConnection::OutboundRequest& req) {
+                if (now - req.sent_at >= std::chrono::seconds(20)) {
+                    peer->QueueMessage(
+                        WireCancel{req.block.piece, req.block.offset, req.block.length});
+                    picker_->CancelBlockRequest(req.block, pid);
+                    peer_had_timeout = true;
+                    any_block_cancelled = true;
+                    return true;
+                }
+                return false;
+            });
+            if (peer_had_timeout) {
+                peer->snubbed = true;
+            }
+        }
         if (peer->NativeHandle() != kInvalidSocket) {
             (void)poller_->Update(peer->NativeHandle(), peer->DesiredPollEvents());
         }
     }
     for (std::uint64_t pid : timed_out_peers) {
         RemovePeer(pid);
+    }
+    if (any_block_cancelled) {
+        for (auto& [_, peer] : peers_) {
+            if (peer->State() == PeerState::Active) {
+                FillPipeline(*peer);
+                FlushAndUpdatePeer(*peer);
+            }
+        }
+    }
+    if (state_ == TorrentState::FetchingMetadata && metadata_fetcher_ &&
+        metadata_fetcher_->HasSize()) {
+        metadata_fetcher_->ExpireStaleRequests(now, std::chrono::seconds(10));
+        for (auto& [_, peer] : peers_) {
+            if (peer->State() == PeerState::Active && peer->peer_ut_metadata_id.has_value()) {
+                const auto reqs = metadata_fetcher_->PickRequests(peer->Id(), 4U, now);
+                for (std::uint32_t idx : reqs) {
+                    peer->QueueMessage(
+                        WireExtended{*peer->peer_ut_metadata_id, EncodeMetadataRequest(idx)});
+                }
+                if (!reqs.empty()) {
+                    FlushAndUpdatePeer(*peer);
+                }
+            }
+        }
     }
     for (auto& req : pending_layer_reqs_) {
         if (req.in_flight && now - req.sent_at >= std::chrono::seconds(5)) {
@@ -569,20 +600,26 @@ void TorrentSession::OnTick(std::chrono::steady_clock::time_point now, std::uint
         }
     }
 
-    if (now >= next_announce_ && state_ != TorrentState::Checking) {
-        TrackerEvent ev = TrackerEvent::None;
+    if (state_ != TorrentState::Checking) {
         if (!announced_started_) {
-            ev = TrackerEvent::Started;
             announced_started_ = true;
+            RequestTrackerAnnounce(TrackerEvent::Started, listen_port);
+            next_announce_ = now + std::chrono::seconds(announce_interval_sec_);
         } else if (state_ == TorrentState::Seeding && !announced_completed_) {
-            ev = TrackerEvent::Completed;
             announced_completed_ = true;
+            RequestTrackerAnnounce(TrackerEvent::Completed, listen_port);
+            next_announce_ = now + std::chrono::seconds(announce_interval_sec_);
+        } else if (IsPrivate()) {
+            if (now >= next_announce_) {
+                RequestTrackerAnnounce(TrackerEvent::None, listen_port);
+                next_announce_ = now + std::chrono::seconds(announce_interval_sec_);
+            }
+        } else {
+            PumpPerTrackerAnnounces(now, listen_port);
         }
-        RequestTrackerAnnounce(ev, listen_port);
-        next_announce_ = now + std::chrono::seconds(announce_interval_sec_);
     }
 
-    StartOutgoingConnections();
+    StartOutgoingConnections(global_half_open_budget);
     PumpVirtualTransports(now, listen_port);
     PumpWebSeeds(now);
 
@@ -812,6 +849,13 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
     snap.queue_position = queue_position_;
     snap.seeding_seconds = seeding_seconds_;
     snap.trackers = tracker_statuses_;
+    for (const auto& tr : tracker_statuses_) {
+        if (tr.has_scrape || tr.status == "Working") {
+            snap.has_swarm_counts = true;
+            snap.total_seeders = std::max(snap.total_seeders, tr.seeders);
+            snap.total_leechers = std::max(snap.total_leechers, tr.leechers);
+        }
+    }
     for (const auto& ws : web_seeds_) {
         snap.web_seeds.push_back(WebSeedSnapshot{.url = ws.url,
                                                  .status = ws.status,

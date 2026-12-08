@@ -29,12 +29,7 @@ struct DhtContact {
 
 class RoutingTable {
 public:
-    enum class InsertOutcome {
-        Inserted,
-        Updated,
-        Ignored,
-        NeedPingEvict
-    };
+    enum class InsertOutcome { Inserted, Updated, Ignored, NeedPingEvict };
 
     struct InsertResult {
         InsertOutcome outcome{InsertOutcome::Ignored};
@@ -43,14 +38,17 @@ public:
 
     explicit RoutingTable(NodeId self_id) noexcept;
 
-    [[nodiscard]] InsertResult InsertOrUpdate(
-        const NodeId& id,
-        const Endpoint& ep,
-        std::chrono::steady_clock::time_point now
-    );
+    [[nodiscard]] InsertResult InsertOrUpdate(const NodeId& id, const Endpoint& ep,
+                                              std::chrono::steady_clock::time_point now);
     void MarkFailed(const NodeId& id);
     void Evict(const NodeId& id);
-    [[nodiscard]] std::vector<DhtContact> FindClosest(const NodeId& target, std::size_t k = 8) const;
+    [[nodiscard]] std::vector<DhtContact> FindClosest(const NodeId& target,
+                                                      std::size_t k = 8) const;
+    [[nodiscard]] std::vector<DhtContact> ExportGoodNodes(std::chrono::steady_clock::time_point now,
+                                                          std::size_t max_nodes = 256U) const;
+    [[nodiscard]] std::vector<std::size_t>
+    StaleBucketIndices(std::chrono::steady_clock::time_point now) const;
+    [[nodiscard]] NodeId RandomIdInBucket(std::size_t bucket_index) const noexcept;
     [[nodiscard]] std::size_t Size() const noexcept;
     [[nodiscard]] const NodeId& SelfId() const noexcept { return self_id_; }
 
@@ -62,6 +60,7 @@ private:
 
     NodeId self_id_;
     std::array<std::vector<DhtContact>, kBucketCount> buckets_;
+    std::array<std::chrono::steady_clock::time_point, kBucketCount> bucket_last_changed_{};
 };
 
 } // namespace harbour

@@ -58,6 +58,7 @@ add_library(harbour_core STATIC
     swarm/choker.cpp
     swarm/rate_limiter.cpp
     session/settings.cpp
+    session/session_log.cpp
     session/automation.cpp
     session/lsd_service.cpp
     session/port_mapper.cpp
@@ -97,6 +98,7 @@ add_library(harbour_ui_layout STATIC
     ui/layout/ui_state.cpp
     ui/layout/yoga_node.cpp
     ui/layout/widget_state.cpp
+    ui/layout/file_tree.cpp
 )
 target_compile_features(harbour_ui_layout PUBLIC cxx_std_23)
 target_include_directories(harbour_ui_layout PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

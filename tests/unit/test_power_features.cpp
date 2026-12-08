@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "bencode/bencode.hpp"
+#include "session/session_log.hpp"
 #include "storage/disk_manager.hpp"
 #include "storage/piece_mapper.hpp"
 #include "swarm/piece_picker.hpp"
@@ -31,7 +32,9 @@ harbour::TorrentMeta MakeSingleFileMeta(std::uint32_t piece_count, std::uint32_t
     info.emplace("pieces", harbour::BencodeValue{std::move(hashes)});
     harbour::BencodeDict root;
     root.emplace("info", harbour::BencodeValue{std::move(info)});
-    return harbour::ParseTorrentBytes(harbour::EncodeBencode(harbour::BencodeValue{std::move(root)})).value();
+    return harbour::ParseTorrentBytes(
+               harbour::EncodeBencode(harbour::BencodeValue{std::move(root)}))
+        .value();
 }
 
 harbour::DiskRenameFileResult WaitRenameCompletion(harbour::DiskManager& disk) {
@@ -46,8 +49,10 @@ harbour::DiskRenameFileResult WaitRenameCompletion(harbour::DiskManager& disk) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     return harbour::DiskRenameFileResult{
-        0, 0, {}, harbour::MakeError(harbour::ErrorCode::Timeout, "Timed out waiting for rename").error()
-    };
+        0,
+        0,
+        {},
+        harbour::MakeError(harbour::ErrorCode::Timeout, "Timed out waiting for rename").error()};
 }
 
 } // namespace
@@ -114,8 +119,8 @@ TEST(SuperSeederTest, ExpiresStalledOfferAfterTimeout) {
     const auto offer = ss.PickOfferForPeer(1, empty_bf, t0, std::chrono::seconds(60));
     ASSERT_TRUE(offer.has_value());
     EXPECT_FALSE(
-        ss.PickOfferForPeer(1, empty_bf, t0 + std::chrono::seconds(10), std::chrono::seconds(60)).has_value()
-    );
+        ss.PickOfferForPeer(1, empty_bf, t0 + std::chrono::seconds(10), std::chrono::seconds(60))
+            .has_value());
 
     // After 61s stalled offer expires and peer can receive an offer again.
     const auto reoffer =
@@ -229,4 +234,33 @@ TEST(DiskRenameTest, RenamesFileOnDiskAndRejectsTraversal) {
 
     disk.UnregisterTorrent(1);
     std::filesystem::remove_all(root);
+}
+
+TEST(SessionLogTest, RingBufferEvictsOldestAndTracksGeneration) {
+    harbour::SessionLog log(4);
+    const std::uint64_t initial_gen = log.Generation();
+
+    for (int i = 1; i <= 6; ++i) {
+        log.Append(harbour::LogLevel::Info, harbour::LogCategory::Session,
+                   "msg-" + std::to_string(i));
+    }
+
+    EXPECT_EQ(log.Generation(), initial_gen + 6U);
+    const auto entries = log.Entries();
+    ASSERT_EQ(entries.size(), 4U);
+    EXPECT_EQ(entries[0].seq, 3U);
+    EXPECT_EQ(entries[0].message, "msg-3");
+    EXPECT_EQ(entries[3].seq, 6U);
+    EXPECT_EQ(entries[3].message, "msg-6");
+
+    log.Clear();
+    EXPECT_TRUE(log.Entries().empty());
+    EXPECT_EQ(log.Generation(), initial_gen + 7U);
+
+    log.Append(harbour::LogLevel::Warning, harbour::LogCategory::Tracker, "after-clear");
+    const auto after = log.Entries();
+    ASSERT_EQ(after.size(), 1U);
+    EXPECT_EQ(after[0].seq, 7U);
+    EXPECT_EQ(after[0].level, harbour::LogLevel::Warning);
+    EXPECT_EQ(after[0].category, harbour::LogCategory::Tracker);
 }

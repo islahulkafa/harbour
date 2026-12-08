@@ -85,6 +85,11 @@ bool SingleInstanceGuard::AcquireOrForward(std::span<const std::string> args) no
         Sleep(50);
     }
     if (target != nullptr) {
+        DWORD target_pid = 0;
+        GetWindowThreadProcessId(target, &target_pid);
+        if (target_pid != 0) {
+            AllowSetForegroundWindow(target_pid);
+        }
         const std::string payload = EncodeIpcArgs(args);
         COPYDATASTRUCT cds{};
         cds.dwData = kHarbourIpcCopyDataMagic;

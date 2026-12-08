@@ -29,6 +29,7 @@
 #include "session/automation.hpp"
 #include "session/lsd_service.hpp"
 #include "session/port_mapper.hpp"
+#include "session/session_log.hpp"
 #include "session/settings.hpp"
 #include "session/snapshot.hpp"
 #include "session/torrent_session.hpp"
@@ -66,9 +67,15 @@ public:
                                                    std::filesystem::path save_path = {},
                                                    std::vector<FilePriority> priorities = {},
                                                    std::string category = {});
+    [[nodiscard]] Result<TorrentId> AddTorrentMeta(TorrentMeta meta,
+                                                   std::filesystem::path save_path = {},
+                                                   std::vector<FilePriority> priorities = {},
+                                                   std::string category = {});
     [[nodiscard]] Result<TorrentId> AddMagnet(std::string_view magnet_uri,
                                               std::filesystem::path save_path = {},
                                               std::string category = {});
+    void StartMagnetMetadataPreview(std::string magnet_uri);
+    void CancelMagnetMetadataPreview();
 
     void PauseTorrent(TorrentId id);
     void ResumeTorrent(TorrentId id);
@@ -83,6 +90,7 @@ public:
     [[nodiscard]] Result<std::vector<std::byte>> ExportTorrentBytes(TorrentId id);
     void ForceRecheck(TorrentId id);
     void ForceReannounce(TorrentId id);
+    void ForceScrape(TorrentId id);
     void MoveStorage(TorrentId id, std::filesystem::path new_save_path);
     void SetTorrentCategory(TorrentId id, std::string category);
     void AddTorrentTag(TorrentId id, std::string tag);
@@ -96,10 +104,12 @@ public:
     void SetTorrentTrackers(TorrentId id, std::vector<std::vector<std::string>> tiers);
     void SetTorrentWebSeeds(TorrentId id, std::vector<std::string> urls);
     void AddTorrentPeer(TorrentId id, Endpoint ep);
+    void RequestHolepunch(TorrentId id, Endpoint relay, Endpoint target);
     void BanPeerIp(std::string ip_str);
     void ClearBannedPeers();
     void SetAltSpeedEnabled(bool enabled);
     void SetTorrentSeedingOverrides(TorrentId id, double ratio, std::int32_t time_minutes);
+    void ClearLog();
     [[nodiscard]] std::vector<CompletionNotice> PopCompletionNotices();
     void UpdateSettings(SessionSettings settings);
 
@@ -165,6 +175,9 @@ private:
     struct CmdForceReannounce {
         TorrentId id{0};
     };
+    struct CmdForceScrape {
+        TorrentId id{0};
+    };
     struct CmdMoveStorage {
         TorrentId id{0};
         std::filesystem::path new_save_path;
@@ -214,6 +227,11 @@ private:
         TorrentId id{0};
         Endpoint ep;
     };
+    struct CmdRequestHolepunch {
+        TorrentId id{0};
+        Endpoint relay;
+        Endpoint target;
+    };
     struct CmdBanIp {
         std::string ip;
     };
@@ -229,16 +247,22 @@ private:
     struct CmdUpdateSettings {
         SessionSettings settings;
     };
+    struct CmdClearLog {};
+    struct CmdStartMetadataPreview {
+        std::string magnet_uri;
+    };
+    struct CmdCancelMetadataPreview {};
 
     using Command =
         std::variant<CmdAddTorrent, CmdAddMagnet, CmdPause, CmdResume, CmdRemove, CmdSetPriorities,
                      CmdSetSequential, CmdSetFirstLast, CmdSetSuperSeeding, CmdRenameTorrent,
                      CmdRenameTorrentFile, CmdExportTorrent, CmdForceRecheck, CmdForceReannounce,
-                     CmdMoveStorage, CmdSetTorrentCategory, CmdAddTorrentTag, CmdRemoveTorrentTag,
-                     CmdMoveTorrentQueue, CmdAddCategory, CmdRemoveCategory, CmdAddGlobalTag,
-                     CmdRemoveGlobalTag, CmdSetRateLimits, CmdSetTrackers, CmdSetWebSeeds,
-                     CmdAddPeer, CmdBanIp, CmdClearBannedIps, CmdSetAltSpeed,
-                     CmdSetSeedingOverrides, CmdUpdateSettings>;
+                     CmdForceScrape, CmdMoveStorage, CmdSetTorrentCategory, CmdAddTorrentTag,
+                     CmdRemoveTorrentTag, CmdMoveTorrentQueue, CmdAddCategory, CmdRemoveCategory,
+                     CmdAddGlobalTag, CmdRemoveGlobalTag, CmdSetRateLimits, CmdSetTrackers,
+                     CmdSetWebSeeds, CmdAddPeer, CmdRequestHolepunch, CmdBanIp, CmdClearBannedIps,
+                     CmdSetAltSpeed, CmdSetSeedingOverrides, CmdUpdateSettings, CmdClearLog,
+                     CmdStartMetadataPreview, CmdCancelMetadataPreview>;
 
     void EnqueueCommand(Command cmd);
     void ReactorLoop(std::stop_token stop_token);
@@ -249,8 +273,9 @@ private:
     void OnTorrentCompleted(CompletionNotice notice);
     void RebalanceQueue();
     [[nodiscard]] std::uint32_t NextQueuePosition() const noexcept;
-    void AcceptInbound();
-    void ProcessUdpSocket();
+    void AcceptInbound(std::optional<NativeSocket>& listener);
+    void ProcessUdpSocket(std::optional<NativeSocket>& sock, DhtNode* dht_node);
+    void StartDhtLookups(const InfoHash& hash, std::optional<InfoHash> sec_hash = std::nullopt);
     void ProcessAcceptedUtp();
     void ProcessPendingInbound(NativeSocketHandle handle, PollEvents events);
     enum class InboundStep { Waiting, Attached, Failed };
@@ -258,9 +283,17 @@ private:
     void PublishSnapshot();
     void LoadPersistedState();
     void SaveAllState();
+    [[nodiscard]] std::optional<DhtPersistedState> LoadDhtState() const;
+    void SaveDhtState() const;
+    void StartDhtBootstrapAsync();
+    void DrainDhtBootstrapSeeds();
     void SaveTorrentFiles(const TorrentSession& ts);
     void DeleteTorrentStateFiles(const InfoHash& hash);
-    [[nodiscard]] TorrentSession* FindTorrentByHash(const InfoHash& hash);
+    [[nodiscard]] TorrentSession* FindTorrentByHash(const InfoHash& hash,
+                                                    bool include_preview = false);
+    [[nodiscard]] std::unique_ptr<TorrentSession>
+    CreateMagnetTorrentSession(TorrentId id, const MagnetUri& magnet,
+                               std::filesystem::path save_path, std::string category);
 
     mutable std::mutex settings_mutex_;
     SessionSettings settings_;
@@ -272,9 +305,12 @@ private:
 
     std::optional<Poller> poller_;
     std::optional<NativeSocket> listener_;
+    std::optional<NativeSocket> listener_v6_;
     std::optional<NativeSocket> udp_socket_;
+    std::optional<NativeSocket> udp_socket_v6_;
     std::unique_ptr<UtpManager> utp_;
     std::unique_ptr<DhtNode> dht_;
+    std::unique_ptr<DhtNode> dht_v6_;
     std::unique_ptr<LsdService> lsd_;
     std::unique_ptr<PortMapper> port_mapper_;
     std::unique_ptr<DiskManager> disk_;
@@ -287,6 +323,9 @@ private:
     std::atomic<std::uint64_t> ip_filter_blocked_count_{0};
 
     std::unordered_map<TorrentId, std::unique_ptr<TorrentSession>> torrents_;
+    std::unique_ptr<TorrentSession> metadata_preview_;
+    std::string cached_preview_hash_;
+    std::shared_ptr<const TorrentMeta> cached_preview_meta_;
     std::unordered_map<NativeSocketHandle, std::unique_ptr<PeerConnection>> pending_inbound_;
     std::vector<std::unique_ptr<PeerConnection>> pending_inbound_utp_;
     std::uint64_t next_inbound_id_{1000000};
@@ -300,8 +339,16 @@ private:
     mutable std::mutex snapshot_mutex_;
     std::shared_ptr<const SessionSnapshot> snapshot_;
     std::function<void()> snapshot_callback_;
+    SessionLog log_;
+    std::uint64_t cached_log_generation_{0};
+    std::shared_ptr<const std::vector<LogEntry>> cached_log_entries_{
+        std::make_shared<const std::vector<LogEntry>>()};
     std::mutex notices_mutex_;
     std::vector<CompletionNotice> pending_notices_;
+
+    std::mutex dht_seeds_mutex_;
+    std::vector<Endpoint> pending_dht_seeds_;
+    std::jthread dht_bootstrap_thread_;
 
     std::jthread reactor_thread_;
 };

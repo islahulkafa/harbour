@@ -14,31 +14,26 @@ namespace {
 const BigUint& MsePrime() {
     static const BigUint prime = [] {
         const std::array<std::byte, 96> p_bytes{
-            std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF},
-            std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF},
-            std::byte{0xC9}, std::byte{0x0F}, std::byte{0xDA}, std::byte{0xA2},
-            std::byte{0x21}, std::byte{0x68}, std::byte{0xC2}, std::byte{0x34},
-            std::byte{0xC4}, std::byte{0xC6}, std::byte{0x62}, std::byte{0x8B},
-            std::byte{0x80}, std::byte{0xDC}, std::byte{0x1C}, std::byte{0xD1},
-            std::byte{0x29}, std::byte{0x02}, std::byte{0x4E}, std::byte{0x08},
-            std::byte{0x8A}, std::byte{0x67}, std::byte{0xCC}, std::byte{0x74},
-            std::byte{0x02}, std::byte{0x0B}, std::byte{0xBE}, std::byte{0xA6},
-            std::byte{0x3B}, std::byte{0x13}, std::byte{0x9B}, std::byte{0x22},
-            std::byte{0x51}, std::byte{0x4A}, std::byte{0x08}, std::byte{0x79},
-            std::byte{0x8E}, std::byte{0x34}, std::byte{0x04}, std::byte{0xDD},
-            std::byte{0xEF}, std::byte{0x95}, std::byte{0x19}, std::byte{0xB3},
-            std::byte{0xCD}, std::byte{0x3A}, std::byte{0x43}, std::byte{0x1B},
-            std::byte{0x30}, std::byte{0x2B}, std::byte{0x0A}, std::byte{0x6D},
-            std::byte{0xF2}, std::byte{0x5F}, std::byte{0x14}, std::byte{0x37},
-            std::byte{0x4F}, std::byte{0xE1}, std::byte{0x35}, std::byte{0x6D},
-            std::byte{0x6D}, std::byte{0x51}, std::byte{0xC2}, std::byte{0x45},
-            std::byte{0xE4}, std::byte{0x85}, std::byte{0xB5}, std::byte{0x76},
-            std::byte{0x62}, std::byte{0x5E}, std::byte{0x7E}, std::byte{0xC6},
-            std::byte{0xF4}, std::byte{0x4C}, std::byte{0x42}, std::byte{0xE9},
-            std::byte{0xA6}, std::byte{0x3A}, std::byte{0x36}, std::byte{0x20},
-            std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF},
-            std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF}
-        };
+            std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF},
+            std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF}, std::byte{0xC9}, std::byte{0x0F},
+            std::byte{0xDA}, std::byte{0xA2}, std::byte{0x21}, std::byte{0x68}, std::byte{0xC2},
+            std::byte{0x34}, std::byte{0xC4}, std::byte{0xC6}, std::byte{0x62}, std::byte{0x8B},
+            std::byte{0x80}, std::byte{0xDC}, std::byte{0x1C}, std::byte{0xD1}, std::byte{0x29},
+            std::byte{0x02}, std::byte{0x4E}, std::byte{0x08}, std::byte{0x8A}, std::byte{0x67},
+            std::byte{0xCC}, std::byte{0x74}, std::byte{0x02}, std::byte{0x0B}, std::byte{0xBE},
+            std::byte{0xA6}, std::byte{0x3B}, std::byte{0x13}, std::byte{0x9B}, std::byte{0x22},
+            std::byte{0x51}, std::byte{0x4A}, std::byte{0x08}, std::byte{0x79}, std::byte{0x8E},
+            std::byte{0x34}, std::byte{0x04}, std::byte{0xDD}, std::byte{0xEF}, std::byte{0x95},
+            std::byte{0x19}, std::byte{0xB3}, std::byte{0xCD}, std::byte{0x3A}, std::byte{0x43},
+            std::byte{0x1B}, std::byte{0x30}, std::byte{0x2B}, std::byte{0x0A}, std::byte{0x6D},
+            std::byte{0xF2}, std::byte{0x5F}, std::byte{0x14}, std::byte{0x37}, std::byte{0x4F},
+            std::byte{0xE1}, std::byte{0x35}, std::byte{0x6D}, std::byte{0x6D}, std::byte{0x51},
+            std::byte{0xC2}, std::byte{0x45}, std::byte{0xE4}, std::byte{0x85}, std::byte{0xB5},
+            std::byte{0x76}, std::byte{0x62}, std::byte{0x5E}, std::byte{0x7E}, std::byte{0xC6},
+            std::byte{0xF4}, std::byte{0x4C}, std::byte{0x42}, std::byte{0xE9}, std::byte{0xA6},
+            std::byte{0x3A}, std::byte{0x36}, std::byte{0x20}, std::byte{0xFF}, std::byte{0xFF},
+            std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF},
+            std::byte{0xFF}};
         return BigUint::FromBigEndianBytes(p_bytes);
     }();
     return prime;
@@ -70,11 +65,7 @@ Sha1Hash HashPrefix(std::string_view tag, std::span<const std::byte> data) {
     return sha.Finalize();
 }
 
-Sha1Hash DeriveRc4Key(
-    std::string_view tag,
-    std::span<const std::byte> s,
-    const InfoHash& skey
-) {
+Sha1Hash DeriveRc4Key(std::string_view tag, std::span<const std::byte> s, const InfoHash& skey) {
     Sha1 sha;
     sha.Update(tag);
     sha.Update(s);
@@ -97,8 +88,7 @@ void WriteBe32(std::byte* p, std::uint32_t v) noexcept {
 std::uint16_t ReadBe16(const std::byte* p) noexcept {
     return static_cast<std::uint16_t>(
         (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[0])) << 8U) |
-        static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[1]))
-    );
+        static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[1])));
 }
 
 std::uint32_t ReadBe32(const std::byte* p) noexcept {
@@ -111,13 +101,12 @@ std::uint32_t ReadBe32(const std::byte* p) noexcept {
 } // namespace
 
 MseInitiator::MseInitiator(InfoHash skey, std::span<const std::byte> initial_payload)
-    : skey_(skey),
-      initial_payload_(initial_payload.begin(), initial_payload.end()),
+    : skey_(skey), initial_payload_(initial_payload.begin(), initial_payload.end()),
       priv_key_(RandomPrivExponent()) {}
 
 std::vector<std::byte> MseInitiator::Start() {
-    const auto ya = BigUint::ModPow(BigUint::FromUint64(2), priv_key_, MsePrime())
-                        .ToBigEndianBytes(96);
+    const auto ya =
+        BigUint::ModPow(BigUint::FromUint64(2), priv_key_, MsePrime()).ToBigEndianBytes(96);
     const auto pad = RandomPadding(64U);
     std::vector<std::byte> out;
     out.reserve(ya.size() + pad.size());
@@ -126,10 +115,8 @@ std::vector<std::byte> MseInitiator::Start() {
     return out;
 }
 
-Result<MseState> MseInitiator::Advance(
-    std::vector<std::byte>& rx_buf,
-    std::vector<std::byte>& tx_buf
-) {
+Result<MseState> MseInitiator::Advance(std::vector<std::byte>& rx_buf,
+                                       std::vector<std::byte>& tx_buf) {
     if (step_ == Step::Done) {
         return MseState::Established;
     }
@@ -158,7 +145,8 @@ Result<MseState> MseInitiator::Advance(
         }
 
         const auto pad_c = RandomPadding(16U);
-        std::vector<std::byte> enc_part(14U + pad_c.size() + 2U + initial_payload_.size(), std::byte{0});
+        std::vector<std::byte> enc_part(14U + pad_c.size() + 2U + initial_payload_.size(),
+                                        std::byte{0});
         // VC = 8 bytes 0
         // crypto_provide = 0x00000003 (plaintext | RC4)
         WriteBe32(enc_part.data() + 8, 0x00000003U);
@@ -166,16 +154,11 @@ Result<MseState> MseInitiator::Advance(
         if (!pad_c.empty()) {
             std::memcpy(enc_part.data() + 14, pad_c.data(), pad_c.size());
         }
-        WriteBe16(
-            enc_part.data() + 14 + pad_c.size(),
-            static_cast<std::uint16_t>(initial_payload_.size())
-        );
+        WriteBe16(enc_part.data() + 14 + pad_c.size(),
+                  static_cast<std::uint16_t>(initial_payload_.size()));
         if (!initial_payload_.empty()) {
-            std::memcpy(
-                enc_part.data() + 16 + pad_c.size(),
-                initial_payload_.data(),
-                initial_payload_.size()
-            );
+            std::memcpy(enc_part.data() + 16 + pad_c.size(), initial_payload_.data(),
+                        initial_payload_.size());
         }
         tx_cipher_->ApplyInPlace(enc_part);
 
@@ -192,7 +175,8 @@ Result<MseState> MseInitiator::Advance(
             return MakeError(ErrorCode::ProtocolError, "MSE rx cipher uninitialized");
         }
         // Locate encrypted VC (8 zero bytes under rx_cipher_)
-        // Probe incrementally: rx_buf contains PadB (0..512 bytes) followed by ENCRYPT(VC || crypto_select || len(PadD) || PadD)
+        // Probe incrementally: rx_buf contains PadB (0..512 bytes) followed by ENCRYPT(VC ||
+        // crypto_select || len(PadD) || PadD)
         if (rx_buf.size() < 14U) {
             return MseState::NeedMoreData;
         }
@@ -226,10 +210,8 @@ Result<MseState> MseInitiator::Advance(
                 probe.ApplyInPlace(pad_d);
             }
             *rx_cipher_ = probe;
-            rx_buf.erase(
-                rx_buf.begin(),
-                rx_buf.begin() + static_cast<std::ptrdiff_t>(pad_off + 14U + pad_d_len)
-            );
+            rx_buf.erase(rx_buf.begin(),
+                         rx_buf.begin() + static_cast<std::ptrdiff_t>(pad_off + 14U + pad_d_len));
             use_rc4_ = (crypto_select & 0x02U) != 0U;
             step_ = Step::Done;
             return MseState::Established;
@@ -253,10 +235,8 @@ std::pair<Rc4Cipher, Rc4Cipher> MseInitiator::TakeCiphers() {
 MseResponder::MseResponder(std::vector<InfoHash> candidate_hashes)
     : candidate_hashes_(std::move(candidate_hashes)), priv_key_(RandomPrivExponent()) {}
 
-Result<MseState> MseResponder::Advance(
-    std::vector<std::byte>& rx_buf,
-    std::vector<std::byte>& tx_buf
-) {
+Result<MseState> MseResponder::Advance(std::vector<std::byte>& rx_buf,
+                                       std::vector<std::byte>& tx_buf) {
     if (step_ == Step::Done) {
         return MseState::Established;
     }
@@ -271,8 +251,8 @@ Result<MseState> MseResponder::Advance(
         shared_secret_ = BigUint::ModPow(ya, priv_key_, MsePrime()).ToBigEndianBytes(96);
         req1_hash_ = HashPrefix("req1", shared_secret_);
 
-        const auto yb = BigUint::ModPow(BigUint::FromUint64(2), priv_key_, MsePrime())
-                            .ToBigEndianBytes(96);
+        const auto yb =
+            BigUint::ModPow(BigUint::FromUint64(2), priv_key_, MsePrime()).ToBigEndianBytes(96);
         const auto pad_b = RandomPadding(64U);
         tx_buf.insert(tx_buf.end(), yb.begin(), yb.end());
         tx_buf.insert(tx_buf.end(), pad_b.begin(), pad_b.end());
@@ -285,7 +265,8 @@ Result<MseState> MseResponder::Advance(
         if (rx_buf.size() < 20U) {
             return MseState::NeedMoreData;
         }
-        const auto it = std::search(rx_buf.begin(), rx_buf.end(), req1_hash_.begin(), req1_hash_.end());
+        const auto it =
+            std::search(rx_buf.begin(), rx_buf.end(), req1_hash_.begin(), req1_hash_.end());
         if (it == rx_buf.end()) {
             if (rx_buf.size() > 600U) {
                 return MakeError(ErrorCode::ProtocolError, "MSE initiator req1 sync failed");
@@ -342,10 +323,7 @@ Result<MseState> MseResponder::Advance(
         }
         use_rc4_ = (crypto_provide & 0x02U) != 0U;
 
-        rx_buf.erase(
-            rx_buf.begin(),
-            rx_buf.begin() + static_cast<std::ptrdiff_t>(sync_pos + 54U)
-        );
+        rx_buf.erase(rx_buf.begin(), rx_buf.begin() + static_cast<std::ptrdiff_t>(sync_pos + 54U));
         step_ = Step::WaitPadCAndIa;
         reading_ia_ = false;
     }
@@ -369,10 +347,8 @@ Result<MseState> MseResponder::Advance(
             return MseState::NeedMoreData;
         }
         if (ia_len_ > 0U) {
-            initial_payload_.assign(
-                rx_buf.begin(),
-                rx_buf.begin() + static_cast<std::ptrdiff_t>(ia_len_)
-            );
+            initial_payload_.assign(rx_buf.begin(),
+                                    rx_buf.begin() + static_cast<std::ptrdiff_t>(ia_len_));
             rx_cipher_.value().ApplyInPlace(initial_payload_);
             rx_buf.erase(rx_buf.begin(), rx_buf.begin() + static_cast<std::ptrdiff_t>(ia_len_));
         }

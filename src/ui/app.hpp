@@ -10,6 +10,7 @@
 #include "ui/dialogs/settings_dialog.hpp"
 #include "ui/dialogs/torrent_options_dialog.hpp"
 #include "ui/layout/animation.hpp"
+#include "ui/layout/file_tree.hpp"
 #include "ui/layout/theme.hpp"
 #include "ui/layout/ui_state.hpp"
 #include "ui/layout/widget_state.hpp"
@@ -74,7 +75,7 @@ private:
         TrackerHost
     };
 
-    enum class InspectorTab { General = 0, Trackers, Peers, HttpSources, Content, Speed };
+    enum class InspectorTab { General = 0, Trackers, Peers, HttpSources, Content, Log, Speed };
 
     struct ToolbarButtonDef {
         IconId icon{IconId::FilePlus};
@@ -106,7 +107,9 @@ private:
     void DrawSidebar(SkCanvas* canvas, SkRect area, const std::vector<TorrentSnapshot>& all);
     void DrawTorrentTable(SkCanvas* canvas, SkRect area, std::vector<const TorrentSnapshot*> rows);
     void DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnapshot* selected);
+    void DrawLogInspector(SkCanvas* canvas, SkRect body);
     void DrawInspectorTabStrip(SkCanvas* canvas, SkRect area);
+    [[nodiscard]] std::vector<const LogEntry*> FilteredLogEntries() const;
     void DrawStatusBar(SkCanvas* canvas, SkRect area, const SessionSnapshot& snap);
     void OpenMenuDropdown(std::size_t menu_idx);
 
@@ -136,7 +139,6 @@ private:
     template <typename Dialog>
     Win32Callbacks MakeBaseDialogCallbacks(SecondaryHost& host, Dialog& dialog);
     void OpenAboutWindow();
-    void RenderAboutWindow();
     void OpenHeaderColumnMenu(float x, float y);
     void OpenRowContextMenu(float x, float y);
     void ScrollTableRowIntoView(std::size_t row_idx) noexcept;
@@ -208,7 +210,7 @@ private:
     std::chrono::steady_clock::time_point tooltip_hover_since_{};
     DropdownState active_dropdown_;
     std::optional<TorrentId> dropdown_file_torrent_id_;
-    std::size_t dropdown_file_index_{0};
+    std::vector<std::size_t> dropdown_file_indices_;
     TextInputState search_input_;
     SkRect search_rect_{};
     ScrollState sidebar_scroll_;
@@ -243,18 +245,35 @@ private:
 
     SplitPaneState split_;
     InspectorTab inspector_tab_{InspectorTab::General};
-    std::array<SkRect, 6> inspector_tab_rects_{};
+    std::array<SkRect, 7> inspector_tab_rects_{};
     SkRect inspector_tab_bar_rect_{};
     SkRect inspector_seq_checkbox_rect_{};
     SkRect inspector_first_last_rect_{};
     SkRect inspector_super_seed_rect_{};
     ScrollState inspector_scroll_;
+    FileTreeModel content_tree_;
+    std::optional<TorrentId> content_tree_torrent_id_;
+    std::vector<SkRect> file_chevron_rects_;
     std::vector<SkRect> file_checkbox_rects_;
     std::vector<SkRect> file_priority_rects_;
     std::vector<SkRect> file_row_rects_;
     std::optional<std::size_t> context_file_index_;
     std::vector<SidebarLabelItem> peer_row_rects_;
     std::string context_peer_address_;
+
+    bool log_show_info_{true};
+    bool log_show_warn_{true};
+    bool log_show_error_{true};
+    TextInputState log_filter_input_{"", "Filter log..."};
+    SkRect log_info_btn_{};
+    SkRect log_warn_btn_{};
+    SkRect log_error_btn_{};
+    SkRect log_filter_rect_{};
+    SkRect log_copy_btn_{};
+    SkRect log_save_btn_{};
+    SkRect log_clear_btn_{};
+    SkRect log_list_rect_{};
+    std::optional<std::uint64_t> selected_log_seq_;
 
     std::unordered_map<TorrentId, SpeedChart> torrent_charts_;
     SpeedChart empty_chart_;
@@ -263,7 +282,7 @@ private:
     bool animations_enabled_{true};
     std::chrono::steady_clock::time_point last_anim_time_{};
     AnimatedFloat tab_indicator_x_{0.0F, 0.0F, AnimTiming::kGlideLambda, 0.25F, false};
-    std::array<AnimatedFloat, 6> tab_hover_anim_{};
+    std::array<AnimatedFloat, 7> tab_hover_anim_{};
     AnimatedFloat sidebar_pill_y_{0.0F, 0.0F, AnimTiming::kGlideLambda, 0.25F, false};
     std::array<AnimatedFloat, 11> sidebar_hover_anim_{};
     std::array<AnimatedFloat, 9> toolbar_hover_anim_{};
@@ -282,6 +301,7 @@ private:
     std::vector<std::string> context_tags_;
 
     AddTorrentDialog add_dialog_;
+    std::string last_magnet_preview_uri_;
     CreateTorrentDialog create_dialog_;
     LabelDialog label_dialog_;
     TorrentOptionsDialog options_dialog_;

@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "crypto/merkle_tree.hpp"
+#include "peer/utp_transport.hpp"
 
 namespace harbour {
 
@@ -59,7 +60,7 @@ void TorrentSession::OnSocketReady(NativeSocketHandle handle, PollEvents events,
     if (HasEvent(events, PollEvents::Write) || peer.State() == PeerState::Connecting) {
         const auto prev_state = peer.State();
         const std::size_t ul_budget =
-            peer.State() == PeerState::Connecting ? 65536U : AllowedUploadBytes(65536U);
+            peer.State() == PeerState::Connecting ? 65536U : AllowedUploadBytes(262144U);
         if (ul_budget > 0U) {
             auto flushed = peer.FlushSend(ul_budget);
             if (!flushed) {
@@ -73,7 +74,7 @@ void TorrentSession::OnSocketReady(NativeSocketHandle handle, PollEvents events,
     }
 
     if (HasEvent(events, PollEvents::Read) && peer.State() != PeerState::Connecting) {
-        const std::size_t dl_budget = AllowedDownloadBytes(65536U);
+        const std::size_t dl_budget = AllowedDownloadBytes(262144U);
         if (dl_budget > 0U) {
             auto rec = peer.PumpRecv(dl_budget);
             if (!rec) {
@@ -89,7 +90,7 @@ void TorrentSession::OnSocketReady(NativeSocketHandle handle, PollEvents events,
     }
 
     if (peer.HasPendingWrite()) {
-        const std::size_t ul_budget = AllowedUploadBytes(65536U);
+        const std::size_t ul_budget = AllowedUploadBytes(262144U);
         if (ul_budget > 0U) {
             if (auto flushed = peer.FlushSend(ul_budget); !flushed) {
                 RemovePeer(pid);
@@ -312,16 +313,17 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
         peer.last_piece_time = std::chrono::steady_clock::now();
         peer.snubbed = false;
 
-        std::erase_if(peer.outbound_requests, [&](const BlockId& b) {
-            return b.piece == m->index && b.offset == m->begin;
+        std::erase_if(peer.outbound_requests, [&](const PeerConnection::OutboundRequest& r) {
+            return r.block.piece == m->index && r.block.offset == m->begin;
         });
 
         const auto cancels = picker_->TakeEndgameCancellations(m->index, m->begin, peer.Id());
         for (const auto& [other_id, blk] : cancels) {
             if (auto it = peers_.find(other_id); it != peers_.end()) {
                 it->second->QueueMessage(WireCancel{blk.piece, blk.offset, blk.length});
-                std::erase_if(it->second->outbound_requests,
-                              [&](const BlockId& x) { return x == blk; });
+                std::erase_if(
+                    it->second->outbound_requests,
+                    [&](const PeerConnection::OutboundRequest& x) { return x.block == blk; });
             }
         }
 
@@ -345,6 +347,8 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
                 return;
             peer.peer_ut_metadata_id = ehs->ut_metadata_id;
             peer.peer_ut_pex_id = ehs->ut_pex_id;
+            peer.peer_ut_holepunch_id = ehs->ut_holepunch_id;
+            peer.peer_listen_port = ehs->listen_port;
             peer.peer_metadata_size = ehs->metadata_size;
 
             if (!meta_.has_value() && ehs->metadata_size > 0U && ehs->ut_metadata_id.has_value()) {
@@ -392,7 +396,14 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
                        metadata_fetcher_) {
                 auto done = metadata_fetcher_->OnPieceData(mmsg->piece, mmsg->data);
                 if (done.has_value() && done->has_value()) {
-                    InitializeWithMeta(std::move(**done), {});
+                    if (metadata_preview_only_) {
+                        preview_meta_ = std::move(**done);
+                        metadata_fetcher_.reset();
+                        ShutdownAllPeers();
+                        state_ = TorrentState::Paused;
+                    } else {
+                        InitializeWithMeta(std::move(**done), {});
+                    }
                 } else if (peer.peer_ut_metadata_id.has_value()) {
                     const auto reqs = metadata_fetcher_->PickRequests(peer.Id(), 4U);
                     for (std::uint32_t idx : reqs) {
@@ -401,7 +412,7 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
                     }
                 }
             } else if (mmsg->type == MetadataMsgType::Reject && metadata_fetcher_) {
-                metadata_fetcher_->CancelPeer(peer.Id());
+                metadata_fetcher_->OnPieceReject(mmsg->piece, peer.Id());
             }
             return;
         }
@@ -412,6 +423,111 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
             auto pex = ParsePexMessage(m->payload);
             if (pex.has_value()) {
                 AddCandidatePeers(pex->added);
+            }
+            return;
+        }
+        if (m->ext_id == kLocalUtHolepunchId) {
+            if (!CanUseHolepunch()) {
+                return;
+            }
+            auto hp = ParseHolepunchMessage(m->payload);
+            if (!hp) {
+                return;
+            }
+            if (hp->type == HolepunchMsgType::Rendezvous) {
+                if (!peer.peer_ut_holepunch_id.has_value()) {
+                    return;
+                }
+                if (ip_filter_ && ip_filter_->IsBlocked(hp->endpoint.ip)) {
+                    if (blocked_counter_ != nullptr) {
+                        blocked_counter_->fetch_add(1U, std::memory_order_relaxed);
+                    }
+                    peer.QueueMessage(WireExtended{
+                        *peer.peer_ut_holepunch_id,
+                        EncodeHolepunchMessage(HolepunchMessage{
+                            HolepunchMsgType::Error, hp->endpoint, HolepunchError::NotConnected})});
+                    FlushAndUpdatePeer(peer);
+                    return;
+                }
+                if (MatchesEndpoint(peer, hp->endpoint)) {
+                    peer.QueueMessage(WireExtended{
+                        *peer.peer_ut_holepunch_id,
+                        EncodeHolepunchMessage(HolepunchMessage{
+                            HolepunchMsgType::Error, hp->endpoint, HolepunchError::NoSelf})});
+                    FlushAndUpdatePeer(peer);
+                    return;
+                }
+                PeerConnection* target = nullptr;
+                for (const auto& [pid, p] : peers_) {
+                    if (pid != peer.Id() && p->State() == PeerState::Active &&
+                        MatchesEndpoint(*p, hp->endpoint)) {
+                        target = p.get();
+                        break;
+                    }
+                }
+                if (target == nullptr) {
+                    peer.QueueMessage(WireExtended{
+                        *peer.peer_ut_holepunch_id,
+                        EncodeHolepunchMessage(HolepunchMessage{
+                            HolepunchMsgType::Error, hp->endpoint, HolepunchError::NoSuchPeer})});
+                    FlushAndUpdatePeer(peer);
+                    return;
+                }
+                if (!target->peer_ut_holepunch_id.has_value()) {
+                    peer.QueueMessage(WireExtended{
+                        *peer.peer_ut_holepunch_id,
+                        EncodeHolepunchMessage(HolepunchMessage{
+                            HolepunchMsgType::Error, hp->endpoint, HolepunchError::NoSupport})});
+                    FlushAndUpdatePeer(peer);
+                    return;
+                }
+                const Endpoint sender_ep = PeerReachableEndpoint(peer);
+                const Endpoint target_ep = PeerReachableEndpoint(*target);
+                peer.QueueMessage(
+                    WireExtended{*peer.peer_ut_holepunch_id,
+                                 EncodeHolepunchMessage(HolepunchMessage{
+                                     HolepunchMsgType::Connect, target_ep, HolepunchError::None})});
+                target->QueueMessage(
+                    WireExtended{*target->peer_ut_holepunch_id,
+                                 EncodeHolepunchMessage(HolepunchMessage{
+                                     HolepunchMsgType::Connect, sender_ep, HolepunchError::None})});
+                EmitLog(LogLevel::Info, LogCategory::Network,
+                        std::format("ut_holepunch relay: {} <-> {}", sender_ep.ToString(),
+                                    target_ep.ToString()));
+                FlushAndUpdatePeer(peer);
+                FlushAndUpdatePeer(*target);
+            } else if (hp->type == HolepunchMsgType::Connect) {
+                if (hp->endpoint.port == 0U ||
+                    peers_.size() >= settings_->max_connections_per_torrent) {
+                    return;
+                }
+                if (ip_filter_ && ip_filter_->IsBlocked(hp->endpoint.ip)) {
+                    if (blocked_counter_ != nullptr) {
+                        blocked_counter_->fetch_add(1U, std::memory_order_relaxed);
+                    }
+                    return;
+                }
+                for (const auto& [_, p] : peers_) {
+                    if (MatchesEndpoint(*p, hp->endpoint)) {
+                        return;
+                    }
+                }
+                const UtpStreamId sid = utp_manager_->Connect(hp->endpoint);
+                auto transport = std::make_unique<UtpTransport>(*utp_manager_, sid, hp->endpoint);
+                const std::uint64_t new_pid = next_peer_id_++;
+                auto new_peer =
+                    std::make_unique<PeerConnection>(new_pid, std::move(transport), false);
+                if (meta_.has_value()) {
+                    new_peer->InitBitfield(meta_->PieceCount());
+                }
+                peers_.insert_or_assign(new_pid, std::move(new_peer));
+                EmitLog(LogLevel::Info, LogCategory::Network,
+                        std::format("ut_holepunch connect -> {}", hp->endpoint.ToString()));
+            } else if (hp->type == HolepunchMsgType::Error) {
+                EmitLog(LogLevel::Warning, LogCategory::Network,
+                        std::format("ut_holepunch error {} from {} for {}",
+                                    static_cast<std::uint32_t>(hp->error),
+                                    peer.RemoteEndpoint().ToString(), hp->endpoint.ToString()));
             }
         }
         return;

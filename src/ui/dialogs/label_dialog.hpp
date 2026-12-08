@@ -12,6 +12,7 @@
 #include "ui/layout/theme.hpp"
 #include "ui/layout/widget_state.hpp"
 #include "ui/platform/win32_window.hpp"
+#include "ui/widgets/widgets.hpp"
 
 namespace harbour {
 
@@ -35,7 +36,7 @@ public:
 
     [[nodiscard]] bool IsOpen() const noexcept { return open_; }
 
-    void Draw(SkCanvas* canvas, float win_w, float win_h, const SkFont& body_font,
+    void Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFonts& fonts,
               const ThemePalette& palette, bool cursor_visible);
 
     bool OnMouseMove(float x, float y);

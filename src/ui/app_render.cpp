@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <array>
+#include <ctime>
+#include <format>
 
 namespace harbour {
 using namespace ui_detail;
@@ -619,10 +621,16 @@ void HarbourApp::DrawTorrentTable(SkCanvas* canvas, SkRect area,
             DrawProgressBar(canvas, cell_at(3), t->progress, accent, font_small_, palette_, true);
             DrawTextBox(canvas, TorrentStateText(t->state), font_body_, status_fg, cell_at(4),
                         TextAlign::Left, true);
-            DrawTextBox(canvas, std::to_string(t->connected_seeds), font_body_, secondary_fg,
-                        cell_at(5), TextAlign::Left, true);
-            DrawTextBox(canvas, std::to_string(t->connected_peers), font_body_, secondary_fg,
-                        cell_at(6), TextAlign::Left, true);
+            const std::string seeds_text =
+                t->has_swarm_counts ? std::format("{} ({})", t->connected_seeds, t->total_seeders)
+                                    : std::to_string(t->connected_seeds);
+            const std::string peers_text =
+                t->has_swarm_counts ? std::format("{} ({})", t->connected_peers, t->total_leechers)
+                                    : std::to_string(t->connected_peers);
+            DrawTextBox(canvas, seeds_text, font_body_, secondary_fg, cell_at(5), TextAlign::Left,
+                        true);
+            DrawTextBox(canvas, peers_text, font_body_, secondary_fg, cell_at(6), TextAlign::Left,
+                        true);
             DrawTextBox(canvas,
                         FormatSpeed(static_cast<std::uint64_t>(std::max(0.0, t->download_bps))),
                         font_body_, primary_fg, cell_at(7), TextAlign::Left, true);
@@ -675,6 +683,29 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
         return;
     }
 
+    file_chevron_rects_.clear();
+    file_checkbox_rects_.clear();
+    file_priority_rects_.clear();
+    file_row_rects_.clear();
+    inspector_seq_checkbox_rect_ = SkRect::MakeEmpty();
+    inspector_first_last_rect_ = SkRect::MakeEmpty();
+    inspector_super_seed_rect_ = SkRect::MakeEmpty();
+    log_info_btn_ = SkRect::MakeEmpty();
+    log_warn_btn_ = SkRect::MakeEmpty();
+    log_error_btn_ = SkRect::MakeEmpty();
+    log_filter_rect_ = SkRect::MakeEmpty();
+    log_copy_btn_ = SkRect::MakeEmpty();
+    log_save_btn_ = SkRect::MakeEmpty();
+    log_clear_btn_ = SkRect::MakeEmpty();
+    log_list_rect_ = SkRect::MakeEmpty();
+
+    if (inspector_tab_ == InspectorTab::Log) {
+        const SkRect flush_body = SkRect::MakeLTRB(area.left() + 1.0F, area.top() + 1.0F,
+                                                   area.right() - 1.0F, area.bottom() - 1.0F);
+        DrawLogInspector(canvas, flush_body);
+        return;
+    }
+
     if (selected == nullptr) {
         const float mid_y = body.centerY();
         DrawTextBox(canvas, "No torrent selected", font_body_, palette_.text_secondary,
@@ -688,13 +719,6 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
             true);
         return;
     }
-
-    file_checkbox_rects_.clear();
-    file_priority_rects_.clear();
-    file_row_rects_.clear();
-    inspector_seq_checkbox_rect_ = SkRect::MakeEmpty();
-    inspector_first_last_rect_ = SkRect::MakeEmpty();
-    inspector_super_seed_rect_ = SkRect::MakeEmpty();
 
     if (inspector_tab_ == InspectorTab::General) {
         const float transfer_h = std::min(126.0F, body.height() * 0.54F);
@@ -812,10 +836,41 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
     }
 
     if (inspector_tab_ == InspectorTab::Speed) {
-        const auto chart_it = torrent_charts_.find(selected->id);
-        const SpeedChart& chart =
-            chart_it != torrent_charts_.end() ? chart_it->second : empty_chart_;
-        chart.Draw(canvas, body, font_small_, palette_);
+        const SkRect flush_body = SkRect::MakeLTRB(area.left() + 1.0F, area.top() + 1.0F,
+                                                   area.right() - 1.0F, area.bottom() - 1.0F);
+        const SkRect strip =
+            SkRect::MakeXYWH(flush_body.left(), flush_body.top(), flush_body.width(), 24.0F);
+        SkPaint strip_bg;
+        strip_bg.setColor(ToSkColor(palette_.bg_sidebar));
+        canvas->drawRect(strip, strip_bg);
+        SkPaint strip_sep;
+        strip_sep.setColor(ToSkColor(palette_.border_subtle));
+        canvas->drawLine(strip.left(), strip.bottom(), strip.right(), strip.bottom(), strip_sep);
+
+        const DiskStats ds = snapshot_ ? snapshot_->disk_stats : DiskStats{};
+        const std::uint64_t total_reads = ds.cache_hits + ds.cache_misses;
+        const std::string hit_pct =
+            total_reads > 0ULL
+                ? std::format("{}%", (ds.cache_hits * 100ULL + total_reads / 2ULL) / total_reads)
+                : std::string("-");
+        const std::string telemetry = std::format(
+            "Disk Cache: {} ({})  |  Read-Ahead: {} blks  |  Coalesced Writes: {} blks / {} "
+            "syscalls  |  Zero-Readback Verifies: {}",
+            hit_pct, FormatBytes(ds.cache_bytes_used), ds.read_ahead_blocks,
+            ds.coalesced_blocks_written, ds.write_syscalls, ds.zero_readback_verifies);
+        DrawTextBox(canvas, telemetry, font_small_, palette_.text_secondary,
+                    SkRect::MakeLTRB(strip.left() + 8.0F, strip.top(), strip.right() - 8.0F,
+                                     strip.bottom()),
+                    TextAlign::Left, true);
+
+        const SkRect chart_rect = SkRect::MakeLTRB(flush_body.left(), strip.bottom() + 1.0F,
+                                                   flush_body.right(), flush_body.bottom());
+        if (chart_rect.height() > 16.0F) {
+            const auto chart_it = torrent_charts_.find(selected->id);
+            const SpeedChart& chart =
+                chart_it != torrent_charts_.end() ? chart_it->second : empty_chart_;
+            chart.Draw(canvas, chart_rect, font_small_, palette_);
+        }
         return;
     }
 
@@ -838,14 +893,17 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
 
     if (inspector_tab_ == InspectorTab::Trackers) {
         DrawTextBox(canvas, "URL", font_small_, palette_.text_muted,
-                    SkRect::MakeXYWH(sub_hdr.left() + 4.0F, sub_hdr.top(), sub_hdr.width() * 0.56F,
+                    SkRect::MakeXYWH(sub_hdr.left() + 4.0F, sub_hdr.top(), sub_hdr.width() * 0.48F,
                                      kSubHdrH));
         DrawTextBox(canvas, "Status", font_small_, palette_.text_muted,
-                    SkRect::MakeXYWH(sub_hdr.left() + sub_hdr.width() * 0.58F, sub_hdr.top(),
-                                     sub_hdr.width() * 0.26F, kSubHdrH));
+                    SkRect::MakeXYWH(sub_hdr.left() + sub_hdr.width() * 0.50F, sub_hdr.top(),
+                                     sub_hdr.width() * 0.22F, kSubHdrH));
         DrawTextBox(canvas, "Seeds / Peers", font_small_, palette_.text_muted,
-                    SkRect::MakeXYWH(sub_hdr.left() + sub_hdr.width() * 0.85F, sub_hdr.top(),
+                    SkRect::MakeXYWH(sub_hdr.left() + sub_hdr.width() * 0.73F, sub_hdr.top(),
                                      sub_hdr.width() * 0.14F, kSubHdrH));
+        DrawTextBox(canvas, "Completed", font_small_, palette_.text_muted,
+                    SkRect::MakeXYWH(sub_hdr.left() + sub_hdr.width() * 0.88F, sub_hdr.top(),
+                                     sub_hdr.width() * 0.11F, kSubHdrH));
     } else if (inspector_tab_ == InspectorTab::HttpSources) {
         DrawTextBox(canvas, "WebSeed URL", font_small_, palette_.text_muted,
                     SkRect::MakeXYWH(sub_hdr.left() + 4.0F, sub_hdr.top(), sub_hdr.width() * 0.58F,
@@ -908,17 +966,29 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
             const auto& tr = selected->trackers[i];
             DrawTextBox(
                 canvas, tr.url, font_body_, palette_.text_primary,
-                SkRect::MakeXYWH(list_body.left() + 4.0F, y, list_body.width() * 0.56F, kRowH),
+                SkRect::MakeXYWH(list_body.left() + 4.0F, y, list_body.width() * 0.48F, kRowH),
                 TextAlign::Left, true);
-            DrawTextBox(canvas, tr.status, font_small_, palette_.text_secondary,
-                        SkRect::MakeXYWH(list_body.left() + list_body.width() * 0.58F, y,
-                                         list_body.width() * 0.26F, kRowH),
+            const ColorRgba status_color =
+                (tr.status == "Working" || tr.status == "Scraped")
+                    ? palette_.status_seeding
+                    : ((tr.status == "Pending" || tr.status == "Updating...")
+                           ? palette_.text_muted
+                           : palette_.status_error);
+            DrawTextBox(canvas, tr.status, font_small_, status_color,
+                        SkRect::MakeXYWH(list_body.left() + list_body.width() * 0.50F, y,
+                                         list_body.width() * 0.22F, kRowH),
                         TextAlign::Left, true);
             const std::string counts =
                 std::to_string(tr.seeders) + " / " + std::to_string(tr.leechers);
             DrawTextBox(canvas, counts, font_small_, palette_.text_secondary,
-                        SkRect::MakeXYWH(list_body.left() + list_body.width() * 0.85F, y,
+                        SkRect::MakeXYWH(list_body.left() + list_body.width() * 0.73F, y,
                                          list_body.width() * 0.14F, kRowH),
+                        TextAlign::Left, true);
+            const std::string comp_str =
+                tr.has_scrape ? std::to_string(tr.completed) : std::string("-");
+            DrawTextBox(canvas, comp_str, font_small_, palette_.text_secondary,
+                        SkRect::MakeXYWH(list_body.left() + list_body.width() * 0.88F, y,
+                                         list_body.width() * 0.11F, kRowH),
                         TextAlign::Left, true);
         }
     } else if (inspector_tab_ == InspectorTab::HttpSources) {
@@ -1004,48 +1074,101 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
                         TextAlign::Left, true);
         }
     } else if (inspector_tab_ == InspectorTab::Content) {
-        inspector_scroll_.SetBounds(static_cast<float>(selected->files.size()) * kRowH,
+        if (content_tree_torrent_id_ != selected->id) {
+            content_tree_.ResetCollapsed();
+            content_tree_torrent_id_ = selected->id;
+        }
+        std::vector<FileTreeEntryInput> tree_inputs;
+        tree_inputs.reserve(selected->files.size());
+        for (const auto& f : selected->files) {
+            tree_inputs.push_back(FileTreeEntryInput{
+                .relative_path = f.relative_path,
+                .length = f.length,
+                .completed_bytes = f.completed_bytes,
+                .priority = f.priority,
+            });
+        }
+        content_tree_.Rebuild(tree_inputs);
+        const auto& tree_rows = content_tree_.VisibleRows();
+        const bool any_folder =
+            std::any_of(tree_rows.begin(), tree_rows.end(),
+                        [](const FileTreeVisibleRow& r) { return r.is_folder; });
+
+        inspector_scroll_.SetBounds(static_cast<float>(tree_rows.size()) * kRowH,
                                     list_body.height());
-        if (selected->files.empty()) {
+        if (tree_rows.empty()) {
             DrawTextBox(canvas, "Metadata pending", font_small_, palette_.text_muted, list_body,
                         TextAlign::Center, true);
         }
-        file_checkbox_rects_.assign(selected->files.size(), SkRect::MakeEmpty());
-        file_priority_rects_.assign(selected->files.size(), SkRect::MakeEmpty());
-        file_row_rects_.assign(selected->files.size(), SkRect::MakeEmpty());
-        if (file_anim_torrent_id_ != selected->id ||
-            file_check_anims_.size() != selected->files.size()) {
-            file_anim_torrent_id_ = selected->id;
-            file_check_anims_.assign(selected->files.size(), AnimatedFloat{});
-            for (std::size_t i = 0; i < selected->files.size(); ++i) {
-                file_check_anims_[i].Snap(selected->files[i].priority != FilePriority::Skip ? 1.0F
-                                                                                            : 0.0F);
+        file_chevron_rects_.assign(tree_rows.size(), SkRect::MakeEmpty());
+        file_checkbox_rects_.assign(tree_rows.size(), SkRect::MakeEmpty());
+        file_priority_rects_.assign(tree_rows.size(), SkRect::MakeEmpty());
+        file_row_rects_.assign(tree_rows.size(), SkRect::MakeEmpty());
+
+        auto summary_text = [](FolderPrioritySummary s) -> std::string_view {
+            switch (s) {
+            case FolderPrioritySummary::Skip:
+                return "Skip";
+            case FolderPrioritySummary::Low:
+                return "Low";
+            case FolderPrioritySummary::Normal:
+                return "Normal";
+            case FolderPrioritySummary::High:
+                return "High";
+            case FolderPrioritySummary::Mixed:
+                return "Mixed";
             }
-        }
-        const auto vis = ComputeVisibleRows(selected->files.size(), kRowH,
-                                            inspector_scroll_.offset_y, list_body.height());
+            return "Normal";
+        };
+
+        const auto vis = ComputeVisibleRows(tree_rows.size(), kRowH, inspector_scroll_.offset_y,
+                                            list_body.height());
         for (std::size_t i = vis.first; i < vis.last_exclusive; ++i) {
-            const auto& f = selected->files[i];
+            const auto& row = tree_rows[i];
             const float y =
                 list_body.top() + static_cast<float>(i) * kRowH - inspector_scroll_.offset_y;
             file_row_rects_[i] =
                 SkRect::MakeXYWH(list_body.left(), y, list_body.width() - 88.0F, kRowH);
-            const SkRect cb =
-                SkRect::MakeXYWH(list_body.left() + 4.0F, y, list_body.width() * 0.52F, kRowH);
-            file_checkbox_rects_[i] = cb;
-            const bool file_wanted = (f.priority != FilePriority::Skip);
-            file_check_anims_[i].SetTarget(file_wanted ? 1.0F : 0.0F);
-            DrawCheckbox(canvas, cb, file_wanted, f.relative_path, font_body_, palette_,
-                         file_check_anims_[i].current);
 
-            DrawTextBox(canvas, FormatBytes(f.length), font_small_, palette_.text_secondary,
+            const float tree_base_x = list_body.left() + 4.0F;
+            const float indent_x = tree_base_x + static_cast<float>(row.depth) * 16.0F;
+            float check_x = indent_x;
+            if (any_folder) {
+                DrawTreeViewBranches(canvas, tree_base_x, y, kRowH, row.depth, row.branch_mask,
+                                     row.is_last_sibling, row.is_folder, row.expanded, palette_);
+                if (row.is_folder) {
+                    file_chevron_rects_[i] = SkRect::MakeXYWH(indent_x, y, 16.0F, kRowH);
+                }
+                check_x += 16.0F;
+            }
+
+            const bool is_checked = (row.check_state == TriState::Checked);
+            const bool is_indeterminate = (row.check_state == TriState::Indeterminate);
+            const SkRect cb = SkRect::MakeXYWH(check_x, y, 18.0F, kRowH);
+            file_checkbox_rects_[i] = cb;
+            DrawCheckbox(canvas, cb, is_checked, {}, font_body_, palette_, is_checked ? 1.0F : 0.0F,
+                         is_indeterminate);
+
+            float text_x = check_x + 20.0F;
+            const SkRect ico = SkRect::MakeXYWH(text_x, y + 5.5F, 13.0F, 13.0F);
+            DrawIcon(canvas, row.is_folder ? IconId::Folder : IconId::FileText, ico,
+                     row.is_folder ? palette_.icon_orange : palette_.text_secondary, 1.5F);
+            text_x += 18.0F;
+            const float name_right = list_body.left() + list_body.width() * 0.53F;
+            if (name_right > text_x) {
+                DrawTextBox(canvas, row.name, font_body_, palette_.text_primary,
+                            SkRect::MakeLTRB(text_x, y, name_right, y + kRowH), TextAlign::Left,
+                            true);
+            }
+
+            DrawTextBox(canvas, FormatBytes(row.total_bytes), font_small_, palette_.text_secondary,
                         SkRect::MakeXYWH(list_body.left() + list_body.width() * 0.54F, y,
                                          list_body.width() * 0.14F, kRowH),
                         TextAlign::Left, true);
 
-            const double fprog = f.length > 0 ? static_cast<double>(f.completed_bytes) /
-                                                    static_cast<double>(f.length)
-                                              : 1.0;
+            const double fprog = row.total_bytes > 0 ? static_cast<double>(row.completed_bytes) /
+                                                           static_cast<double>(row.total_bytes)
+                                                     : 1.0;
             DrawProgressBar(canvas,
                             SkRect::MakeXYWH(list_body.left() + list_body.width() * 0.70F, y,
                                              list_body.width() * 0.16F, kRowH),
@@ -1054,14 +1177,177 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
             const SkRect pri_rect =
                 SkRect::MakeXYWH(list_body.right() - 84.0F, y + 2.0F, 84.0F, kRowH - 4.0F);
             file_priority_rects_[i] = pri_rect;
-            DrawDropdownTrigger(canvas, pri_rect, PriorityText(f.priority), font_small_, palette_,
-                                pri_rect.contains(mouse_x_, mouse_y_),
+            DrawDropdownTrigger(canvas, pri_rect, summary_text(row.priority_summary), font_small_,
+                                palette_, pri_rect.contains(mouse_x_, mouse_y_),
                                 active_dropdown_.open && active_dropdown_.id == 2 &&
                                     dropdown_file_torrent_id_ == selected->id &&
-                                    dropdown_file_index_ == i,
+                                    !dropdown_file_indices_.empty() && row.file_index.has_value() &&
+                                    dropdown_file_indices_[0] == *row.file_index,
                                 true);
-            AddTooltipZone(pri_rect, "Select file download priority");
+            AddTooltipZone(pri_rect, row.is_folder ? "Set priority for all files in folder"
+                                                   : "Select file download priority");
         }
+    }
+    canvas->restore();
+}
+
+void HarbourApp::DrawLogInspector(SkCanvas* canvas, SkRect body) {
+    constexpr float kBarH = 26.0F;
+    auto draw_seg_btn = [&](SkRect rect, std::string_view label, bool active, bool hovered,
+                            bool left_div, bool right_div) {
+        SkPaint bg;
+        bg.setColor(ToSkColor(active ? palette_.accent_primary
+                                     : (hovered ? palette_.bg_elevated : palette_.bg_surface)));
+        canvas->drawRect(rect, bg);
+
+        SkPaint div;
+        div.setColor(ToSkColor(palette_.border_subtle));
+        if (left_div) {
+            canvas->drawLine(rect.left(), rect.top(), rect.left(), rect.bottom(), div);
+        }
+        if (right_div) {
+            canvas->drawLine(rect.right(), rect.top(), rect.right(), rect.bottom(), div);
+        }
+
+        const ColorRgba fg = active ? palette_.text_on_accent
+                                    : (hovered ? palette_.text_primary : palette_.text_secondary);
+        DrawTextBox(canvas, label, font_small_, fg, rect, TextAlign::Center, true);
+    };
+
+    log_info_btn_ = SkRect::MakeXYWH(body.left(), body.top(), 52.0F, kBarH);
+    log_warn_btn_ = SkRect::MakeXYWH(log_info_btn_.right(), body.top(), 56.0F, kBarH);
+    log_error_btn_ = SkRect::MakeXYWH(log_warn_btn_.right(), body.top(), 56.0F, kBarH);
+
+    draw_seg_btn(log_info_btn_, "Info", log_show_info_, log_info_btn_.contains(mouse_x_, mouse_y_),
+                 false, true);
+    draw_seg_btn(log_warn_btn_, "Warn", log_show_warn_, log_warn_btn_.contains(mouse_x_, mouse_y_),
+                 false, true);
+    draw_seg_btn(log_error_btn_, "Error", log_show_error_,
+                 log_error_btn_.contains(mouse_x_, mouse_y_), false, true);
+
+    log_clear_btn_ = SkRect::MakeXYWH(body.right() - 56.0F, body.top(), 56.0F, kBarH);
+    log_save_btn_ = SkRect::MakeXYWH(log_clear_btn_.left() - 60.0F, body.top(), 60.0F, kBarH);
+    log_copy_btn_ = SkRect::MakeXYWH(log_save_btn_.left() - 56.0F, body.top(), 56.0F, kBarH);
+
+    draw_seg_btn(log_copy_btn_, "Copy", false, log_copy_btn_.contains(mouse_x_, mouse_y_), true,
+                 false);
+    draw_seg_btn(log_save_btn_, "Save...", false, log_save_btn_.contains(mouse_x_, mouse_y_), true,
+                 false);
+    draw_seg_btn(log_clear_btn_, "Clear", false, log_clear_btn_.contains(mouse_x_, mouse_y_), true,
+                 false);
+
+    const float filter_w = std::max(80.0F, log_copy_btn_.left() - log_error_btn_.right());
+    log_filter_rect_ = SkRect::MakeXYWH(log_error_btn_.right(), body.top(), filter_w, kBarH);
+    DrawSearchInput(canvas, log_filter_rect_, log_filter_input_, font_small_, palette_,
+                    cursor_visible_, true, true);
+
+    const SkRect outer =
+        SkRect::MakeLTRB(body.left(), body.top() + kBarH, body.right(), body.bottom());
+    if (outer.height() <= 30.0F) {
+        return;
+    }
+    SkPaint outer_bg;
+    outer_bg.setColor(ToSkColor(palette_.bg_canvas));
+    canvas->drawRect(outer, outer_bg);
+
+    constexpr float kHdrH = 22.0F;
+    const SkRect hdr =
+        SkRect::MakeLTRB(outer.left(), outer.top(), outer.right(), outer.top() + kHdrH);
+    SkPaint hdr_bg;
+    hdr_bg.setColor(ToSkColor(palette_.bg_sidebar));
+    canvas->drawRect(hdr, hdr_bg);
+    SkPaint hdr_sep;
+    hdr_sep.setColor(ToSkColor(palette_.border_subtle));
+    canvas->drawLine(hdr.left(), hdr.top(), hdr.right(), hdr.top(), hdr_sep);
+    canvas->drawLine(hdr.left(), hdr.bottom(), hdr.right(), hdr.bottom(), hdr_sep);
+
+    DrawTextBox(canvas, "Time", font_small_, palette_.text_muted,
+                SkRect::MakeXYWH(hdr.left() + 6.0F, hdr.top(), 68.0F, kHdrH));
+    DrawTextBox(canvas, "Level", font_small_, palette_.text_muted,
+                SkRect::MakeXYWH(hdr.left() + 78.0F, hdr.top(), 60.0F, kHdrH));
+    DrawTextBox(canvas, "Category", font_small_, palette_.text_muted,
+                SkRect::MakeXYWH(hdr.left() + 142.0F, hdr.top(), 82.0F, kHdrH));
+    DrawTextBox(canvas, "Message", font_small_, palette_.text_muted,
+                SkRect::MakeLTRB(hdr.left() + 228.0F, hdr.top(), hdr.right() - 6.0F, hdr.bottom()));
+
+    log_list_rect_ = SkRect::MakeLTRB(outer.left(), hdr.bottom(), outer.right(), outer.bottom());
+    const auto entries = FilteredLogEntries();
+    constexpr float kRowH = 22.0F;
+    inspector_scroll_.SetBounds(static_cast<float>(entries.size()) * kRowH,
+                                log_list_rect_.height());
+    const auto vis = ComputeVisibleRows(entries.size(), kRowH, inspector_scroll_.offset_y,
+                                        log_list_rect_.height());
+
+    auto level_label = [](LogLevel lvl) -> std::string_view {
+        switch (lvl) {
+        case LogLevel::Info:
+            return "Info";
+        case LogLevel::Warning:
+            return "Warn";
+        case LogLevel::Error:
+            return "Error";
+        }
+        return "Info";
+    };
+    auto cat_label = [](LogCategory c) -> std::string_view {
+        switch (c) {
+        case LogCategory::Session:
+            return "Session";
+        case LogCategory::Torrent:
+            return "Torrent";
+        case LogCategory::Tracker:
+            return "Tracker";
+        case LogCategory::Network:
+            return "Network";
+        case LogCategory::Automation:
+            return "Automation";
+        }
+        return "Session";
+    };
+
+    canvas->save();
+    canvas->clipRect(log_list_rect_);
+    if (entries.empty()) {
+        DrawTextBox(canvas, "No log entries", font_small_, palette_.text_muted, log_list_rect_,
+                    TextAlign::Center, true);
+    }
+    for (std::size_t i = vis.first; i < vis.last_exclusive; ++i) {
+        const LogEntry* e = entries[i];
+        const float y =
+            log_list_rect_.top() + static_cast<float>(i) * kRowH - inspector_scroll_.offset_y;
+        const SkRect row =
+            SkRect::MakeXYWH(log_list_rect_.left(), y, log_list_rect_.width(), kRowH);
+        const bool is_sel = selected_log_seq_.has_value() && *selected_log_seq_ == e->seq;
+        if (is_sel) {
+            SkPaint sbg;
+            sbg.setColor(ToSkColor(palette_.bg_selected));
+            canvas->drawRect(row, sbg);
+        }
+        const std::time_t tt = static_cast<std::time_t>(e->timestamp_sec);
+        std::tm local_tm{};
+        localtime_s(&local_tm, &tt);
+        const std::string time_str =
+            std::format("{:02d}:{:02d}:{:02d}", local_tm.tm_hour, local_tm.tm_min, local_tm.tm_sec);
+
+        const ColorRgba fg_primary = is_sel ? palette_.text_on_accent : palette_.text_primary;
+        const ColorRgba fg_secondary = is_sel ? palette_.text_on_accent : palette_.text_secondary;
+        ColorRgba lvl_col = fg_secondary;
+        if (!is_sel) {
+            if (e->level == LogLevel::Warning) {
+                lvl_col = palette_.icon_orange;
+            } else if (e->level == LogLevel::Error) {
+                lvl_col = palette_.status_error;
+            }
+        }
+        DrawTextBox(canvas, time_str, font_small_, fg_secondary,
+                    SkRect::MakeXYWH(row.left() + 6.0F, y, 68.0F, kRowH));
+        DrawTextBox(canvas, level_label(e->level), font_small_, lvl_col,
+                    SkRect::MakeXYWH(row.left() + 78.0F, y, 60.0F, kRowH));
+        DrawTextBox(canvas, cat_label(e->category), font_small_, fg_secondary,
+                    SkRect::MakeXYWH(row.left() + 142.0F, y, 82.0F, kRowH));
+        DrawTextBox(canvas, e->message, font_small_, fg_primary,
+                    SkRect::MakeLTRB(row.left() + 228.0F, y, row.right() - 6.0F, y + kRowH),
+                    TextAlign::Left, true);
     }
     canvas->restore();
 }
@@ -1081,7 +1367,7 @@ void HarbourApp::DrawInspectorTabStrip(SkCanvas* canvas, SkRect area) {
         ColorRgba icon_color;
         std::string_view tip;
     };
-    const std::array<TabDef, 6> kTabs{{
+    const std::array<TabDef, 7> kTabs{{
         {"General", IconId::Info, palette_.icon_blue,
          "General â€” Transfer stats, piece map, and info"},
         {"Trackers", IconId::Globe, palette_.icon_blue,
@@ -1090,19 +1376,23 @@ void HarbourApp::DrawInspectorTabStrip(SkCanvas* canvas, SkRect area) {
         {"HTTP Sources", IconId::Globe, palette_.icon_blue, "HTTP Sources â€” WebSeeds"},
         {"Content", IconId::FileText, palette_.icon_orange, "Content â€” File list and priorities"},
         {"Speed", IconId::BarChart, palette_.icon_green, "Speed â€” Live bandwidth chart"},
+        {"Log", IconId::FileText, palette_.icon_purple, "Log - Live session execution log"},
     }};
 
     float lx = area.left();
-    for (std::size_t i = 0; i < 5U; ++i) {
-        const float w = std::ceil(font_body_.measureText(
-                            kTabs[i].label.data(), kTabs[i].label.size(), SkTextEncoding::kUTF8)) +
-                        38.0F;
+    for (std::size_t i = 0; i < 6U; ++i) {
+        const std::size_t kDefIdx = (i == 5U) ? 6U : i;
+        const float w =
+            std::ceil(font_body_.measureText(kTabs[kDefIdx].label.data(),
+                                             kTabs[kDefIdx].label.size(), SkTextEncoding::kUTF8)) +
+            38.0F;
         inspector_tab_rects_[i] = SkRect::MakeXYWH(lx, area.top(), w, area.height());
         const bool active = inspector_open_ && (static_cast<std::size_t>(inspector_tab_) == i);
         const bool hovered = inspector_tab_rects_[i].contains(mouse_x_, mouse_y_);
-        DrawClassicTabButton(canvas, inspector_tab_rects_[i], kTabs[i].label, kTabs[i].icon,
-                             kTabs[i].icon_color, font_body_, palette_, active, hovered, true);
-        AddTooltipZone(inspector_tab_rects_[i], std::string(kTabs[i].tip));
+        DrawClassicTabButton(canvas, inspector_tab_rects_[i], kTabs[kDefIdx].label,
+                             kTabs[kDefIdx].icon, kTabs[kDefIdx].icon_color, font_body_, palette_,
+                             active, hovered, true);
+        AddTooltipZone(inspector_tab_rects_[i], std::string(kTabs[kDefIdx].tip));
         lx += w;
     }
 
@@ -1110,13 +1400,13 @@ void HarbourApp::DrawInspectorTabStrip(SkCanvas* canvas, SkRect area) {
         std::ceil(font_body_.measureText(kTabs[5].label.data(), kTabs[5].label.size(),
                                          SkTextEncoding::kUTF8)) +
         38.0F;
-    inspector_tab_rects_[5] =
+    inspector_tab_rects_[6] =
         SkRect::MakeXYWH(area.right() - speed_w, area.top(), speed_w, area.height());
     const bool speed_active = inspector_open_ && (inspector_tab_ == InspectorTab::Speed);
-    DrawClassicTabButton(canvas, inspector_tab_rects_[5], kTabs[5].label, kTabs[5].icon,
+    DrawClassicTabButton(canvas, inspector_tab_rects_[6], kTabs[5].label, kTabs[5].icon,
                          kTabs[5].icon_color, font_body_, palette_, speed_active,
-                         inspector_tab_rects_[5].contains(mouse_x_, mouse_y_), true);
-    AddTooltipZone(inspector_tab_rects_[5], std::string(kTabs[5].tip));
+                         inspector_tab_rects_[6].contains(mouse_x_, mouse_y_), true);
+    AddTooltipZone(inspector_tab_rects_[6], std::string(kTabs[5].tip));
 }
 
 void HarbourApp::DrawStatusBar(SkCanvas* canvas, SkRect area, const SessionSnapshot& snap) {
@@ -1186,6 +1476,36 @@ void HarbourApp::DrawStatusBar(SkCanvas* canvas, SkRect area, const SessionSnaps
     const std::string dht_str = "DHT: " + std::to_string(snap.dht_nodes) + " nodes";
     draw_right_metric(dht_str, IconId::Activity, palette_.icon_blue,
                       "Connected DHT routing table nodes");
+
+    const DiskStats& ds = snap.disk_stats;
+    const std::string cache_str =
+        FormatDiskCacheMetric(ds.cache_hits, ds.cache_misses, ds.cache_bytes_used);
+    const std::uint64_t total_reads = ds.cache_hits + ds.cache_misses;
+    const unsigned hit_pct =
+        total_reads > 0ULL
+            ? static_cast<unsigned>((ds.cache_hits * 100ULL + total_reads / 2ULL) / total_reads)
+            : 0U;
+    const std::string cache_tip = std::format(
+        "Disk cache hit rate: {}% ({} hits, {} misses), Read-ahead: {} blocks, Coalesced writes: "
+        "{} blocks in {} syscalls, Zero-readback verifies: {}",
+        hit_pct, ds.cache_hits, ds.cache_misses, ds.read_ahead_blocks, ds.coalesced_blocks_written,
+        ds.write_syscalls, ds.zero_readback_verifies);
+    draw_right_metric(cache_str, IconId::BarChart, palette_.icon_teal, cache_tip);
+
+    if (selected_ids_.size() > 1U) {
+        std::uint64_t sel_bytes = 0;
+        for (const auto& t : snap.torrents) {
+            if (selected_ids_.contains(t.id)) {
+                sel_bytes += (t.wanted_bytes > 0ULL ? t.wanted_bytes : t.total_bytes);
+            }
+        }
+        const std::string sel_summary = FormatSelectionSummary(selected_ids_.size(), sel_bytes);
+        if (!sel_summary.empty() && rx > area.left() + 24.0F) {
+            DrawTextBox(canvas, sel_summary, font_small_, palette_.text_secondary,
+                        SkRect::MakeLTRB(area.left() + 8.0F, y, rx - 8.0F, y + h), TextAlign::Left,
+                        true);
+        }
+    }
 }
 
 } // namespace harbour

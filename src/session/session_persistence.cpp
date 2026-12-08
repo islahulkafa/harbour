@@ -113,11 +113,49 @@ void Session::DeleteTorrentStateFiles(const InfoHash& hash) {
     std::filesystem::remove(tdir / (hex + ".torrent"), ec);
 }
 
+void Session::SaveDhtState() const {
+    if (settings_.state_dir.empty() || (!dht_ && !dht_v6_)) {
+        return;
+    }
+    if (dht_) {
+        std::vector<DhtNodeInfo> extra;
+        if (dht_v6_) {
+            extra = dht_v6_->ExportContacts(256U);
+        }
+        const auto bytes = dht_->EncodeState(extra);
+        AtomicWriteBytes(settings_.state_dir / "dht_state.bencode", bytes);
+    } else if (dht_v6_) {
+        const auto bytes = dht_v6_->EncodeState();
+        AtomicWriteBytes(settings_.state_dir / "dht_state.bencode", bytes);
+    }
+}
+
+std::optional<DhtPersistedState> Session::LoadDhtState() const {
+    if (settings_.state_dir.empty()) {
+        return std::nullopt;
+    }
+    const auto path = settings_.state_dir / "dht_state.bencode";
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        return std::nullopt;
+    }
+    const auto bytes = ReadBytesFromFile(path);
+    if (bytes.empty()) {
+        return std::nullopt;
+    }
+    auto decoded = DhtNode::DecodeState(bytes);
+    if (!decoded) {
+        return std::nullopt;
+    }
+    return *decoded;
+}
+
 void Session::SaveAllState() {
     if (settings_.state_dir.empty()) {
         return;
     }
     AtomicWriteBytes(settings_.state_dir / "settings.dat", EncodeSettings(CurrentSettings()));
+    SaveDhtState();
     for (const auto& [_, ts] : torrents_) {
         SaveTorrentFiles(*ts);
     }
@@ -174,8 +212,8 @@ void Session::LoadPersistedState() {
                                                    settings_, *disk_, *trackers_, *poller_);
         WireTorrentCallbacks(*ts);
         ts->InitializeWithMeta(std::move(*meta), std::move(prios), std::move(resume));
-        if (dht_ && !ts->IsPrivate()) {
-            dht_->StartGetPeersLookup(ts->Hash(), bound_listen_port_.load(), true);
+        if (!ts->IsPrivate()) {
+            StartDhtLookups(ts->Hash(), ts->SecondarySwarmHash());
         }
         torrents_.insert_or_assign(id, std::move(ts));
     }

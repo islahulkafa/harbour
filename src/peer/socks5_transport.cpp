@@ -9,16 +9,9 @@
 
 namespace harbour {
 
-Socks5Transport::Socks5Transport(
-    NativeSocket socket,
-    Endpoint remote,
-    bool tcp_connected,
-    std::string username,
-    std::string password
-)
-    : socket_(std::move(socket)),
-      remote_(remote),
-      username_(std::move(username)),
+Socks5Transport::Socks5Transport(NativeSocket socket, Endpoint remote, bool tcp_connected,
+                                 std::string username, std::string password)
+    : socket_(std::move(socket)), remote_(remote), username_(std::move(username)),
       password_(std::move(password)),
       stage_(tcp_connected ? Stage::SendGreeting : Stage::TcpConnecting) {
     if (tcp_connected) {
@@ -27,10 +20,8 @@ Socks5Transport::Socks5Transport(
     }
 }
 
-Result<Socks5Transport> Socks5Transport::ConnectNonBlocking(
-    const ProxySettings& proxy,
-    const Endpoint& remote
-) {
+Result<Socks5Transport> Socks5Transport::ConnectNonBlocking(const ProxySettings& proxy,
+                                                            const Endpoint& remote) {
     if (!proxy.enabled || proxy.host.empty() || proxy.port == 0U) {
         return MakeError(ErrorCode::InvalidArgument, "SOCKS5 proxy is not configured");
     }
@@ -50,33 +41,25 @@ Result<Socks5Transport> Socks5Transport::ConnectNonBlocking(
     if (!conn) {
         return std::unexpected(conn.error());
     }
-    return Socks5Transport(
-        std::move(*sock),
-        remote,
-        *conn,
-        proxy.username,
-        proxy.password
-    );
+    return Socks5Transport(std::move(*sock), remote, *conn, proxy.username, proxy.password);
 }
 
-NativeSocketHandle Socks5Transport::NativeHandle() const noexcept {
-    return socket_.NativeHandle();
-}
+NativeSocketHandle Socks5Transport::NativeHandle() const noexcept { return socket_.NativeHandle(); }
 
 PollEvents Socks5Transport::ConnectingPollEvents() const noexcept {
     switch (stage_) {
-        case Stage::TcpConnecting:
-        case Stage::SendGreeting:
-        case Stage::SendAuth:
-        case Stage::SendConnect:
-            return PollEvents::Write;
-        case Stage::RecvGreeting:
-        case Stage::RecvAuth:
-        case Stage::RecvConnect:
-            return PollEvents::Read;
-        case Stage::Ready:
-        case Stage::Closed:
-            return PollEvents::None;
+    case Stage::TcpConnecting:
+    case Stage::SendGreeting:
+    case Stage::SendAuth:
+    case Stage::SendConnect:
+        return PollEvents::Write;
+    case Stage::RecvGreeting:
+    case Stage::RecvAuth:
+    case Stage::RecvConnect:
+        return PollEvents::Read;
+    case Stage::Ready:
+    case Stage::Closed:
+        return PollEvents::None;
     }
     return PollEvents::Write;
 }
@@ -93,10 +76,8 @@ Result<bool> Socks5Transport::PumpControlTx(Stage next_stage) {
             return std::unexpected(sent.error());
         }
         if (sent->bytes > 0) {
-            ctrl_tx_.erase(
-                ctrl_tx_.begin(),
-                ctrl_tx_.begin() + static_cast<std::ptrdiff_t>(sent->bytes)
-            );
+            ctrl_tx_.erase(ctrl_tx_.begin(),
+                           ctrl_tx_.begin() + static_cast<std::ptrdiff_t>(sent->bytes));
         }
         if (sent->would_block || sent->bytes == 0U) {
             return false;
@@ -113,14 +94,12 @@ Result<bool> Socks5Transport::PumpControlRx() {
         return std::unexpected(rec.error());
     }
     if (rec->bytes > 0) {
-        ctrl_rx_.insert(
-            ctrl_rx_.end(),
-            tmp.begin(),
-            tmp.begin() + static_cast<std::ptrdiff_t>(rec->bytes)
-        );
+        ctrl_rx_.insert(ctrl_rx_.end(), tmp.begin(),
+                        tmp.begin() + static_cast<std::ptrdiff_t>(rec->bytes));
     }
     if (rec->closed && rec->bytes == 0U) {
-        return MakeError(ErrorCode::NetworkError, "SOCKS5 proxy closed connection during handshake");
+        return MakeError(ErrorCode::NetworkError,
+                         "SOCKS5 proxy closed connection during handshake");
     }
     return rec->bytes > 0U;
 }
@@ -133,10 +112,8 @@ Result<bool> Socks5Transport::StepConnect() {
                 return std::unexpected(err.error());
             }
             if (*err != 0) {
-                return MakeError(
-                    ErrorCode::NetworkError,
-                    std::format("SOCKS5 TCP connect failed (err {})", *err)
-                );
+                return MakeError(ErrorCode::NetworkError,
+                                 std::format("SOCKS5 TCP connect failed (err {})", *err));
             }
             const bool has_creds = !username_.empty() || !password_.empty();
             ctrl_tx_ = EncodeSocks5Greeting(has_creds);
@@ -163,17 +140,13 @@ Result<bool> Socks5Transport::StepConnect() {
             if (!sel->has_value()) {
                 return false;
             }
-            ctrl_rx_.erase(
-                ctrl_rx_.begin(),
-                ctrl_rx_.begin() + static_cast<std::ptrdiff_t>(consumed)
-            );
+            ctrl_rx_.erase(ctrl_rx_.begin(),
+                           ctrl_rx_.begin() + static_cast<std::ptrdiff_t>(consumed));
             const std::uint8_t method = **sel;
             if (method == 0x02U) {
                 if (username_.empty() && password_.empty()) {
-                    return MakeError(
-                        ErrorCode::PermissionDenied,
-                        "SOCKS5 proxy requires credentials"
-                    );
+                    return MakeError(ErrorCode::PermissionDenied,
+                                     "SOCKS5 proxy requires credentials");
                 }
                 auto auth = EncodeSocks5UserPassAuth(username_, password_);
                 if (!auth) {
@@ -189,10 +162,8 @@ Result<bool> Socks5Transport::StepConnect() {
                 ctrl_tx_ = std::move(*req);
                 stage_ = Stage::SendConnect;
             } else {
-                return MakeError(
-                    ErrorCode::ProtocolError,
-                    "SOCKS5 proxy selected unsupported auth method"
-                );
+                return MakeError(ErrorCode::ProtocolError,
+                                 "SOCKS5 proxy selected unsupported auth method");
             }
         }
 
@@ -216,10 +187,8 @@ Result<bool> Socks5Transport::StepConnect() {
             if (!*ok) {
                 return false;
             }
-            ctrl_rx_.erase(
-                ctrl_rx_.begin(),
-                ctrl_rx_.begin() + static_cast<std::ptrdiff_t>(consumed)
-            );
+            ctrl_rx_.erase(ctrl_rx_.begin(),
+                           ctrl_rx_.begin() + static_cast<std::ptrdiff_t>(consumed));
             auto req = EncodeSocks5ConnectRequest(remote_.ip.ToString(), remote_.port, false);
             if (!req) {
                 return std::unexpected(req.error());
@@ -248,10 +217,8 @@ Result<bool> Socks5Transport::StepConnect() {
             if (!*ok) {
                 return false;
             }
-            ctrl_rx_.erase(
-                ctrl_rx_.begin(),
-                ctrl_rx_.begin() + static_cast<std::ptrdiff_t>(consumed)
-            );
+            ctrl_rx_.erase(ctrl_rx_.begin(),
+                           ctrl_rx_.begin() + static_cast<std::ptrdiff_t>(consumed));
             stage_ = Stage::Ready;
             return true;
         }
@@ -269,14 +236,10 @@ Result<IoTransfer> Socks5Transport::Send(std::span<const std::byte> data) {
     if (encrypted_scratch_.size() < kMaxBuffered && !data.empty()) {
         accepted = std::min(data.size(), kMaxBuffered - encrypted_scratch_.size());
         const std::size_t old_size = encrypted_scratch_.size();
-        encrypted_scratch_.insert(
-            encrypted_scratch_.end(),
-            data.begin(),
-            data.begin() + static_cast<std::ptrdiff_t>(accepted)
-        );
+        encrypted_scratch_.insert(encrypted_scratch_.end(), data.begin(),
+                                  data.begin() + static_cast<std::ptrdiff_t>(accepted));
         tx_cipher_->ApplyInPlace(
-            std::span<std::byte>(encrypted_scratch_.data() + old_size, accepted)
-        );
+            std::span<std::byte>(encrypted_scratch_.data() + old_size, accepted));
     }
 
     bool would_block = false;
@@ -286,17 +249,17 @@ Result<IoTransfer> Socks5Transport::Send(std::span<const std::byte> data) {
             return std::unexpected(res.error());
         }
         if (res->bytes > 0) {
-            encrypted_scratch_.erase(
-                encrypted_scratch_.begin(),
-                encrypted_scratch_.begin() + static_cast<std::ptrdiff_t>(res->bytes)
-            );
+            encrypted_scratch_.erase(encrypted_scratch_.begin(),
+                                     encrypted_scratch_.begin() +
+                                         static_cast<std::ptrdiff_t>(res->bytes));
         }
         if (res->would_block || res->bytes == 0U) {
             would_block = true;
             break;
         }
     }
-    return IoTransfer{.bytes = accepted, .would_block = would_block && accepted == 0U, .closed = false};
+    return IoTransfer{
+        .bytes = accepted, .would_block = would_block && accepted == 0U, .closed = false};
 }
 
 Result<IoTransfer> Socks5Transport::Recv(std::span<std::byte> buffer) {

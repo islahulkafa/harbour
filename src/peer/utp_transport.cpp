@@ -8,16 +8,11 @@ namespace harbour {
 UtpTransport::UtpTransport(UtpManager& manager, UtpStreamId stream_id, Endpoint remote)
     : manager_(&manager), stream_id_(stream_id), remote_(remote) {}
 
-UtpTransport::~UtpTransport() {
-    Close();
-}
+UtpTransport::~UtpTransport() { Close(); }
 
 UtpTransport::UtpTransport(UtpTransport&& other) noexcept
-    : manager_(other.manager_),
-      stream_id_(other.stream_id_),
-      remote_(other.remote_),
-      released_(other.released_),
-      tx_cipher_(std::move(other.tx_cipher_)),
+    : manager_(other.manager_), stream_id_(other.stream_id_), remote_(other.remote_),
+      released_(other.released_), tx_cipher_(std::move(other.tx_cipher_)),
       rx_cipher_(std::move(other.rx_cipher_)),
       encrypted_scratch_(std::move(other.encrypted_scratch_)) {
     other.manager_ = nullptr;
@@ -88,14 +83,10 @@ Result<IoTransfer> UtpTransport::Send(std::span<const std::byte> data) {
     if (encrypted_scratch_.size() < kMaxBuffered && !data.empty()) {
         accepted = std::min(data.size(), kMaxBuffered - encrypted_scratch_.size());
         const std::size_t old_size = encrypted_scratch_.size();
-        encrypted_scratch_.insert(
-            encrypted_scratch_.end(),
-            data.begin(),
-            data.begin() + static_cast<std::ptrdiff_t>(accepted)
-        );
+        encrypted_scratch_.insert(encrypted_scratch_.end(), data.begin(),
+                                  data.begin() + static_cast<std::ptrdiff_t>(accepted));
         tx_cipher_->ApplyInPlace(
-            std::span<std::byte>(encrypted_scratch_.data() + old_size, accepted)
-        );
+            std::span<std::byte>(encrypted_scratch_.data() + old_size, accepted));
     }
 
     bool would_block = false;
@@ -105,17 +96,17 @@ Result<IoTransfer> UtpTransport::Send(std::span<const std::byte> data) {
             return std::unexpected(res.error());
         }
         if (res->bytes > 0) {
-            encrypted_scratch_.erase(
-                encrypted_scratch_.begin(),
-                encrypted_scratch_.begin() + static_cast<std::ptrdiff_t>(res->bytes)
-            );
+            encrypted_scratch_.erase(encrypted_scratch_.begin(),
+                                     encrypted_scratch_.begin() +
+                                         static_cast<std::ptrdiff_t>(res->bytes));
         }
         if (res->would_block || res->bytes == 0U) {
             would_block = true;
             break;
         }
     }
-    return IoTransfer{.bytes = accepted, .would_block = would_block && accepted == 0U, .closed = false};
+    return IoTransfer{
+        .bytes = accepted, .would_block = would_block && accepted == 0U, .closed = false};
 }
 
 Result<IoTransfer> UtpTransport::Recv(std::span<std::byte> buffer) {

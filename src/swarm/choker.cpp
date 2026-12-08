@@ -5,11 +5,8 @@
 
 namespace harbour {
 
-ChokeDecisions Choker::Evaluate(
-    std::span<const ChokerPeerSnapshot> peers,
-    bool is_seeding,
-    std::size_t max_unchoked
-) {
+ChokeDecisions Choker::Evaluate(std::span<const ChokerPeerSnapshot> peers, bool is_seeding,
+                                std::size_t max_unchoked) {
     ChokeDecisions out;
     if (max_unchoked == 0U || peers.empty()) {
         return out;
@@ -43,7 +40,8 @@ ChokeDecisions Choker::Evaluate(
     }
 
     if (max_unchoked > 1U) {
-        const bool rotate_optimistic = (round_ % 3U == 0U) ||
+        const bool rotate_optimistic =
+            (round_ % 3U == 0U) ||
             std::ranges::none_of(eligible, [this](const ChokerPeerSnapshot& p) {
                 return p.id == optimistic_peer_id_;
             });
