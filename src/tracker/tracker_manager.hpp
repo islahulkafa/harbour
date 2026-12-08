@@ -50,7 +50,10 @@ public:
     );
 
     [[nodiscard]] std::vector<TrackerAnnounceResult> PopResults();
-    void RequestStop() noexcept { stop_requested_.store(true, std::memory_order_relaxed); }
+    void RequestStop() noexcept {
+        stop_requested_.store(true, std::memory_order_relaxed);
+        stop_flag_->store(true, std::memory_order_relaxed);
+    }
 
 private:
     WakeCallback wake_callback_;
@@ -64,6 +67,7 @@ private:
     std::vector<TrackerAnnounceResult> results_;
     ThreadPool pool_;
     std::atomic<bool> stop_requested_{false};
+    std::shared_ptr<std::atomic<bool>> stop_flag_{std::make_shared<std::atomic<bool>>(false)};
 };
 
 } // namespace harbour

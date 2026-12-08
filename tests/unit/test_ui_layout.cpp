@@ -1,17 +1,17 @@
-#include <gtest/gtest.h>
+﻿#include <gtest/gtest.h>
 
 #include <array>
 #include <cstddef>
 
 #include "bencode/bencode.hpp"
 #include "session/settings.hpp"
-#include "ui/animation.hpp"
-#include "ui/ipc_codec.hpp"
-#include "ui/table_model.hpp"
-#include "ui/theme.hpp"
-#include "ui/ui_state.hpp"
-#include "ui/widget_state.hpp"
-#include "ui/yoga_node.hpp"
+#include "ui/layout/animation.hpp"
+#include "ui/layout/ipc_codec.hpp"
+#include "ui/layout/table_model.hpp"
+#include "ui/layout/theme.hpp"
+#include "ui/layout/ui_state.hpp"
+#include "ui/layout/widget_state.hpp"
+#include "ui/layout/yoga_node.hpp"
 
 TEST(UiThemeTest, MeetsWcagContrastForDarkAndLightPalettes) {
     for (const auto& palette : {harbour::ThemePalette::Dark(), harbour::ThemePalette::Light()}) {
@@ -168,9 +168,8 @@ TEST(UiTableModelTest, ComputesResponsiveColumnWidthsWithoutOverflow) {
 
 TEST(UiTableModelTest, ResizesColumnsAndRespectsHiddenColumnMask) {
     std::array<float, 12> custom{};
-    std::array<bool, 12> visible{
-        false, false, true, true, true, true, true, false, false, false, false, false
-    };
+    std::array<bool, 12> visible{false, false, true,  true,  true,  true,
+                                 true,  false, false, false, false, false};
     const auto base = harbour::ComputeTableColumnWidths(900.0F, custom, visible);
     EXPECT_GT(base[1], 120.0F);
     EXPECT_FLOAT_EQ(base[0], 0.0F);
@@ -212,12 +211,9 @@ TEST(UiStateTest, RoundTripsWindowAndTablePersistence) {
     orig.sidebar_visible = false;
     orig.sort_column = 4U;
     orig.sort_ascending = false;
-    orig.custom_col_widths = {
-        44.0F, 260.0F, 92.0F, 140.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 96.0F
-    };
-    orig.visible_cols = {
-        true, true, true, true, true, true, true, false, true, false, true, true
-    };
+    orig.custom_col_widths = {44.0F, 260.0F, 92.0F, 140.0F, 0.0F, 0.0F,
+                              0.0F,  0.0F,   0.0F,  0.0F,   0.0F, 96.0F};
+    orig.visible_cols = {true, true, true, true, true, true, true, false, true, false, true, true};
 
     ASSERT_TRUE(harbour::SaveUiStateAtomic(path, orig).has_value());
     const auto loaded = harbour::LoadUiState(path);
@@ -306,13 +302,13 @@ TEST(UiIpcCodecTest, RoundTripsEmptyAndSpecialCharacterArgs) {
     const std::vector<std::string> args{
         "C:\\Downloads\\My Torrent (2026)\\file.torrent",
         "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu%20ISO&tr=udp://a:1",
-        "path/with/unicode_\xE2\x9C\x93"
-    };
+        "path/with/unicode_\xE2\x9C\x93"};
     const std::string encoded = harbour::EncodeIpcArgs(args);
     const auto decoded = harbour::DecodeIpcArgs(encoded);
     EXPECT_EQ(decoded, args);
 
-    EXPECT_TRUE(harbour::DecodeIpcArgs(std::string_view(encoded).substr(0, encoded.size() - 3U)).empty());
+    EXPECT_TRUE(
+        harbour::DecodeIpcArgs(std::string_view(encoded).substr(0, encoded.size() - 3U)).empty());
 }
 
 TEST(SettingsTest, RoundTripsThemeModeAndCloseToTrayAndLegacyDarkTheme) {
@@ -370,10 +366,8 @@ TEST(SettingsTest, RoundTripsCategoriesTagsAndQueueSettings) {
     cfg.queue.max_active_downloads = 2U;
     cfg.queue.max_active_seeds = 4U;
     cfg.queue.max_active_total = 5U;
-    cfg.categories = {
-        harbour::CategoryConfig{"Linux", "downloads/linux"},
-        harbour::CategoryConfig{"Media", {}}
-    };
+    cfg.categories = {harbour::CategoryConfig{"Linux", "downloads/linux"},
+                      harbour::CategoryConfig{"Media", {}}};
     cfg.tags = {"fast", "iso"};
 
     const auto bytes = harbour::EncodeSettings(cfg);
@@ -399,7 +393,8 @@ TEST(UiDropdownTest, PositionsBelowOrFlipsAboveAndHitTestsItems) {
     harbour::DropdownState dd;
     dd.options = {"Name", "Category", "Tracker", "Save Path"};
 
-    harbour::LayoutDropdownPopup(dd, harbour::UiRect{200.0F, 40.0F, 92.0F, 28.0F}, 800.0F, 600.0F, 24.0F, 110.0F);
+    harbour::LayoutDropdownPopup(dd, harbour::UiRect{200.0F, 40.0F, 92.0F, 28.0F}, 800.0F, 600.0F,
+                                 24.0F, 110.0F);
     EXPECT_TRUE(dd.open);
     EXPECT_FLOAT_EQ(dd.popup_rect.y, 70.0F);
     EXPECT_FLOAT_EQ(dd.popup_rect.w, 110.0F);
@@ -410,7 +405,8 @@ TEST(UiDropdownTest, PositionsBelowOrFlipsAboveAndHitTestsItems) {
     EXPECT_EQ(*hit1, 1U);
     EXPECT_FALSE(dd.HitTestItem(10.0F, 10.0F).has_value());
 
-    harbour::LayoutDropdownPopup(dd, harbour::UiRect{200.0F, 550.0F, 92.0F, 28.0F}, 800.0F, 600.0F, 24.0F, 110.0F);
+    harbour::LayoutDropdownPopup(dd, harbour::UiRect{200.0F, 550.0F, 92.0F, 28.0F}, 800.0F, 600.0F,
+                                 24.0F, 110.0F);
     EXPECT_TRUE(dd.open);
     EXPECT_LT(dd.popup_rect.y, 550.0F);
 

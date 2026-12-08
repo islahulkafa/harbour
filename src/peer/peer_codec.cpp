@@ -305,7 +305,7 @@ Result<std::optional<WireMessage>> TryDecodeWireMessage(
         return std::optional<WireMessage>{std::move(hr)};
     }
     default:
-        return MakeError(ErrorCode::ProtocolError, "Unknown BitTorrent wire message ID");
+        return std::optional<WireMessage>{std::nullopt};
     }
 }
 

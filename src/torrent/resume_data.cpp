@@ -1,5 +1,6 @@
 #include "torrent/resume_data.hpp"
 
+#include <charconv>
 #include <cstring>
 
 #include "bencode/bencode.hpp"
@@ -97,6 +98,23 @@ std::vector<std::byte> EncodeResumeData(const ResumeData& resume) {
     );
     dict.emplace("final_save_path", BencodeValue{resume.final_save_path});
     dict.emplace("uses_inc_ext", BencodeValue{std::int64_t{resume.uses_incomplete_ext ? 1 : 0}});
+    if (resume.first_last_piece_priority) {
+        dict.emplace("first_last_priority", BencodeValue{std::int64_t{1}});
+    }
+    if (resume.super_seeding) {
+        dict.emplace("super_seeding", BencodeValue{std::int64_t{1}});
+    }
+    if (!resume.file_path_overrides.empty()) {
+        BencodeDict renames;
+        for (const auto& [idx, path] : resume.file_path_overrides) {
+            if (!path.empty()) {
+                renames.emplace(std::to_string(idx), BencodeValue{path});
+            }
+        }
+        if (!renames.empty()) {
+            dict.emplace("file_renames", BencodeValue{std::move(renames)});
+        }
+    }
     if (resume.info_hash_v2.has_value()) {
         dict.emplace(
             "info_hash_v2",
@@ -230,6 +248,24 @@ Result<ResumeData> DecodeResumeData(std::span<const std::byte> data) {
     }
     if (const auto it = dict->find("uses_inc_ext"); it != dict->end() && it->second.IsInt()) {
         out.uses_incomplete_ext = (*it->second.AsInt() != 0);
+    }
+    if (const auto it = dict->find("first_last_priority"); it != dict->end() && it->second.IsInt()) {
+        out.first_last_piece_priority = (*it->second.AsInt() != 0);
+    }
+    if (const auto it = dict->find("super_seeding"); it != dict->end() && it->second.IsInt()) {
+        out.super_seeding = (*it->second.AsInt() != 0);
+    }
+    if (const auto it = dict->find("file_renames"); it != dict->end() && it->second.IsDict()) {
+        for (const auto& [k, v] : *it->second.AsDict()) {
+            if (!v.IsBytes() || v.AsBytes()->empty()) {
+                continue;
+            }
+            std::size_t idx = 0;
+            const auto [ptr, ec] = std::from_chars(k.data(), k.data() + k.size(), idx);
+            if (ec == std::errc{} && ptr == k.data() + k.size()) {
+                out.file_path_overrides.emplace(idx, *v.AsBytes());
+            }
+        }
     }
     if (const auto it = dict->find("info_hash_v2");
         it != dict->end() && it->second.IsBytes() && it->second.AsBytes()->size() == 32U) {

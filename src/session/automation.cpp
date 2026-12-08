@@ -54,26 +54,20 @@ namespace {
     if (utf8.empty()) {
         return {};
     }
-    const int needed = MultiByteToWideChar(
-        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0
-    );
+    const int needed =
+        MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
     if (needed <= 0) {
         return {};
     }
     std::wstring out(static_cast<std::size_t>(needed), L'\0');
-    MultiByteToWideChar(
-        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed
-    );
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
     return out;
 }
 
 } // namespace
 
-bool BandwidthScheduler::IsScheduleActive(
-    const AltSpeedSettings& cfg,
-    int weekday_0_sun,
-    int minute_of_day
-) noexcept {
+bool BandwidthScheduler::IsScheduleActive(const AltSpeedSettings& cfg, int weekday_0_sun,
+                                          int minute_of_day) noexcept {
     if (!cfg.schedule_enabled) {
         return false;
     }
@@ -141,10 +135,8 @@ bool BandwidthScheduler::Evaluate(std::chrono::system_clock::time_point now) noe
     return active_ != prev_active;
 }
 
-std::size_t WatchFolderScanner::ScanOnce(
-    const std::vector<WatchFolderConfig>& folders,
-    const AddTorrentFn& add_fn
-) {
+std::size_t WatchFolderScanner::ScanOnce(const std::vector<WatchFolderConfig>& folders,
+                                         const AddTorrentFn& add_fn) {
     if (!add_fn) {
         return 0U;
     }
@@ -191,7 +183,8 @@ std::size_t WatchFolderScanner::ScanOnce(
             }
             std::filesystem::path added_path = path;
             added_path += ".added";
-            for (int suffix = 1; std::filesystem::exists(added_path, ec) && suffix < 1000; ++suffix) {
+            for (int suffix = 1; std::filesystem::exists(added_path, ec) && suffix < 1000;
+                 ++suffix) {
                 added_path = path;
                 added_path += ".added." + std::to_string(suffix);
             }
@@ -209,10 +202,8 @@ CompletionCommandRunner::~CompletionCommandRunner() noexcept {
     pool_.Shutdown();
 }
 
-std::string CompletionCommandRunner::ExpandCommandTemplate(
-    std::string_view tmpl,
-    const CompletionNotice& notice
-) {
+std::string CompletionCommandRunner::ExpandCommandTemplate(std::string_view tmpl,
+                                                           const CompletionNotice& notice) {
     std::string tags_joined;
     for (std::size_t i = 0; i < notice.tags.size(); ++i) {
         if (i > 0U) {
@@ -262,10 +253,8 @@ std::string CompletionCommandRunner::ExpandCommandTemplate(
     return out;
 }
 
-void CompletionCommandRunner::RunAsync(
-    std::string command_template,
-    const CompletionNotice& notice
-) {
+void CompletionCommandRunner::RunAsync(std::string command_template,
+                                       const CompletionNotice& notice) {
     if (command_template.empty() || stop_requested_.load(std::memory_order_relaxed)) {
         return;
     }
@@ -284,18 +273,8 @@ void CompletionCommandRunner::RunAsync(
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
-        if (CreateProcessW(
-                nullptr,
-                wcmd.data(),
-                nullptr,
-                nullptr,
-                FALSE,
-                CREATE_NO_WINDOW,
-                nullptr,
-                nullptr,
-                &si,
-                &pi
-            ) != FALSE) {
+        if (CreateProcessW(nullptr, wcmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                           nullptr, &si, &pi) != FALSE) {
             WaitForSingleObject(pi.hProcess, 15000U);
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);

@@ -2,10 +2,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <span>
+#include <string_view>
 #include <vector>
 
+#include "crypto/error.hpp"
 #include "crypto/sha256.hpp"
 #include "torrent/torrent_meta.hpp"
 
@@ -26,6 +29,10 @@ public:
     void SetPieceLayers(std::map<Sha256Hash, std::vector<Sha256Hash>> layers) {
         meta_.piece_layers = std::move(layers);
     }
+    [[nodiscard]] Result<void> UpdateFilePath(
+        std::size_t file_index,
+        std::filesystem::path new_relative_path
+    );
     [[nodiscard]] std::vector<FileSlice> MapPieceRange(
         std::uint32_t piece,
         std::uint32_t offset,
@@ -45,5 +52,7 @@ public:
 private:
     TorrentMeta meta_;
 };
+
+[[nodiscard]] Result<std::filesystem::path> ValidateSafeRelativePath(std::string_view rel_path);
 
 } // namespace harbour

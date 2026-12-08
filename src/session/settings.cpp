@@ -11,47 +11,44 @@ std::vector<std::byte> EncodeSettings(const SessionSettings& settings) {
     dict.emplace("download_dir", BencodeValue{settings.download_dir.string()});
     dict.emplace("state_dir", BencodeValue{settings.state_dir.string()});
     dict.emplace("listen_port", BencodeValue{static_cast<std::int64_t>(settings.listen_port)});
-    dict.emplace("max_conns_torrent", BencodeValue{static_cast<std::int64_t>(settings.max_connections_per_torrent)});
-    dict.emplace("max_conns_global", BencodeValue{static_cast<std::int64_t>(settings.max_global_connections)});
+    dict.emplace("max_conns_torrent",
+                 BencodeValue{static_cast<std::int64_t>(settings.max_connections_per_torrent)});
+    dict.emplace("max_conns_global",
+                 BencodeValue{static_cast<std::int64_t>(settings.max_global_connections)});
     dict.emplace("dl_limit", BencodeValue{static_cast<std::int64_t>(settings.download_limit_bps)});
     dict.emplace("ul_limit", BencodeValue{static_cast<std::int64_t>(settings.upload_limit_bps)});
     dict.emplace("cache_bytes", BencodeValue{static_cast<std::int64_t>(settings.disk_cache_bytes)});
     dict.emplace("encryption", BencodeValue{static_cast<std::int64_t>(settings.encryption)});
-    dict.emplace("transport_mode", BencodeValue{static_cast<std::int64_t>(settings.transport_mode)});
+    dict.emplace("transport_mode",
+                 BencodeValue{static_cast<std::int64_t>(settings.transport_mode)});
     dict.emplace("proxy_enabled", BencodeValue{std::int64_t{settings.proxy.enabled ? 1 : 0}});
     dict.emplace("proxy_host", BencodeValue{settings.proxy.host});
     dict.emplace("proxy_port", BencodeValue{static_cast<std::int64_t>(settings.proxy.port)});
     dict.emplace("proxy_user", BencodeValue{settings.proxy.username});
     dict.emplace("proxy_pass", BencodeValue{settings.proxy.password});
-    dict.emplace("proxy_leak_guard", BencodeValue{std::int64_t{settings.proxy.strict_leak_guard ? 1 : 0}});
-    dict.emplace("ip_filter_enabled", BencodeValue{std::int64_t{settings.ip_filter.enabled ? 1 : 0}});
+    dict.emplace("proxy_leak_guard",
+                 BencodeValue{std::int64_t{settings.proxy.strict_leak_guard ? 1 : 0}});
+    dict.emplace("ip_filter_enabled",
+                 BencodeValue{std::int64_t{settings.ip_filter.enabled ? 1 : 0}});
     dict.emplace("ip_filter_path", BencodeValue{settings.ip_filter.file_path.string()});
-    dict.emplace("ip_filter_trackers", BencodeValue{std::int64_t{settings.ip_filter.filter_trackers ? 1 : 0}});
+    dict.emplace("ip_filter_trackers",
+                 BencodeValue{std::int64_t{settings.ip_filter.filter_trackers ? 1 : 0}});
     dict.emplace("enable_dht", BencodeValue{std::int64_t{settings.enable_dht ? 1 : 0}});
     dict.emplace("enable_pex", BencodeValue{std::int64_t{settings.enable_pex ? 1 : 0}});
     dict.emplace("enable_lsd", BencodeValue{std::int64_t{settings.enable_lsd ? 1 : 0}});
-    dict.emplace("enable_port_mapping", BencodeValue{std::int64_t{settings.enable_port_mapping ? 1 : 0}});
-    dict.emplace(
-        "seed_ratio_milli",
-        BencodeValue{static_cast<std::int64_t>(settings.seed_ratio_limit * 1000.0)}
-    );
-    dict.emplace(
-        "seed_time_limit_min",
-        BencodeValue{static_cast<std::int64_t>(settings.seed_time_limit_minutes)}
-    );
+    dict.emplace("enable_port_mapping",
+                 BencodeValue{std::int64_t{settings.enable_port_mapping ? 1 : 0}});
+    dict.emplace("seed_ratio_milli",
+                 BencodeValue{static_cast<std::int64_t>(settings.seed_ratio_limit * 1000.0)});
+    dict.emplace("seed_time_limit_min",
+                 BencodeValue{static_cast<std::int64_t>(settings.seed_time_limit_minutes)});
     dict.emplace("queue_enabled", BencodeValue{std::int64_t{settings.queue.enabled ? 1 : 0}});
-    dict.emplace(
-        "queue_max_dl",
-        BencodeValue{static_cast<std::int64_t>(settings.queue.max_active_downloads)}
-    );
-    dict.emplace(
-        "queue_max_ul",
-        BencodeValue{static_cast<std::int64_t>(settings.queue.max_active_seeds)}
-    );
-    dict.emplace(
-        "queue_max_total",
-        BencodeValue{static_cast<std::int64_t>(settings.queue.max_active_total)}
-    );
+    dict.emplace("queue_max_dl",
+                 BencodeValue{static_cast<std::int64_t>(settings.queue.max_active_downloads)});
+    dict.emplace("queue_max_ul",
+                 BencodeValue{static_cast<std::int64_t>(settings.queue.max_active_seeds)});
+    dict.emplace("queue_max_total",
+                 BencodeValue{static_cast<std::int64_t>(settings.queue.max_active_total)});
     BencodeList cat_list;
     for (const auto& cat : settings.categories) {
         if (cat.name.empty()) {
@@ -90,17 +87,28 @@ std::vector<std::byte> EncodeSettings(const SessionSettings& settings) {
     }
     dict.emplace("watch_folders", BencodeValue{std::move(wf_list)});
     dict.emplace("alt_enabled", BencodeValue{std::int64_t{settings.alt_speed.enabled ? 1 : 0}});
-    dict.emplace("alt_dl_limit", BencodeValue{static_cast<std::int64_t>(settings.alt_speed.download_limit_bps)});
-    dict.emplace("alt_ul_limit", BencodeValue{static_cast<std::int64_t>(settings.alt_speed.upload_limit_bps)});
-    dict.emplace("alt_sched_enabled", BencodeValue{std::int64_t{settings.alt_speed.schedule_enabled ? 1 : 0}});
-    dict.emplace("alt_sched_start", BencodeValue{static_cast<std::int64_t>(settings.alt_speed.start_minute)});
-    dict.emplace("alt_sched_end", BencodeValue{static_cast<std::int64_t>(settings.alt_speed.end_minute)});
-    dict.emplace("alt_sched_days", BencodeValue{static_cast<std::int64_t>(settings.alt_speed.days)});
-    dict.emplace("use_incomplete_dir", BencodeValue{std::int64_t{settings.storage_staging.use_incomplete_dir ? 1 : 0}});
+    dict.emplace("alt_dl_limit",
+                 BencodeValue{static_cast<std::int64_t>(settings.alt_speed.download_limit_bps)});
+    dict.emplace("alt_ul_limit",
+                 BencodeValue{static_cast<std::int64_t>(settings.alt_speed.upload_limit_bps)});
+    dict.emplace("alt_sched_enabled",
+                 BencodeValue{std::int64_t{settings.alt_speed.schedule_enabled ? 1 : 0}});
+    dict.emplace("alt_sched_start",
+                 BencodeValue{static_cast<std::int64_t>(settings.alt_speed.start_minute)});
+    dict.emplace("alt_sched_end",
+                 BencodeValue{static_cast<std::int64_t>(settings.alt_speed.end_minute)});
+    dict.emplace("alt_sched_days",
+                 BencodeValue{static_cast<std::int64_t>(settings.alt_speed.days)});
+    dict.emplace("use_incomplete_dir",
+                 BencodeValue{std::int64_t{settings.storage_staging.use_incomplete_dir ? 1 : 0}});
     dict.emplace("incomplete_dir", BencodeValue{settings.storage_staging.incomplete_dir.string()});
-    dict.emplace("append_incomplete_ext", BencodeValue{std::int64_t{settings.storage_staging.append_incomplete_ext ? 1 : 0}});
-    dict.emplace("notify_complete", BencodeValue{std::int64_t{settings.completion.notify_on_complete ? 1 : 0}});
-    dict.emplace("run_ext_cmd", BencodeValue{std::int64_t{settings.completion.run_external_command ? 1 : 0}});
+    dict.emplace(
+        "append_incomplete_ext",
+        BencodeValue{std::int64_t{settings.storage_staging.append_incomplete_ext ? 1 : 0}});
+    dict.emplace("notify_complete",
+                 BencodeValue{std::int64_t{settings.completion.notify_on_complete ? 1 : 0}});
+    dict.emplace("run_ext_cmd",
+                 BencodeValue{std::int64_t{settings.completion.run_external_command ? 1 : 0}});
     dict.emplace("ext_cmd_tmpl", BencodeValue{settings.completion.command_template});
     dict.emplace("theme_mode", BencodeValue{static_cast<std::int64_t>(settings.theme_mode)});
     dict.emplace("dark_theme", BencodeValue{std::int64_t{settings.dark_theme ? 1 : 0}});
@@ -126,22 +134,28 @@ Result<SessionSettings> DecodeSettings(std::span<const std::byte> data) {
         s.state_dir = *it->second.AsBytes();
     }
     if (const auto it = dict->find("listen_port"); it != dict->end() && it->second.IsInt()) {
-        s.listen_port = static_cast<std::uint16_t>(std::clamp<std::int64_t>(*it->second.AsInt(), 0, 65535));
+        s.listen_port =
+            static_cast<std::uint16_t>(std::clamp<std::int64_t>(*it->second.AsInt(), 0, 65535));
     }
     if (const auto it = dict->find("max_conns_torrent"); it != dict->end() && it->second.IsInt()) {
-        s.max_connections_per_torrent = static_cast<std::uint32_t>(std::max<std::int64_t>(1, *it->second.AsInt()));
+        s.max_connections_per_torrent =
+            static_cast<std::uint32_t>(std::max<std::int64_t>(1, *it->second.AsInt()));
     }
     if (const auto it = dict->find("max_conns_global"); it != dict->end() && it->second.IsInt()) {
-        s.max_global_connections = static_cast<std::uint32_t>(std::max<std::int64_t>(1, *it->second.AsInt()));
+        s.max_global_connections =
+            static_cast<std::uint32_t>(std::max<std::int64_t>(1, *it->second.AsInt()));
     }
     if (const auto it = dict->find("dl_limit"); it != dict->end() && it->second.IsInt()) {
-        s.download_limit_bps = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+        s.download_limit_bps =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
     }
     if (const auto it = dict->find("ul_limit"); it != dict->end() && it->second.IsInt()) {
-        s.upload_limit_bps = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+        s.upload_limit_bps =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
     }
     if (const auto it = dict->find("cache_bytes"); it != dict->end() && it->second.IsInt()) {
-        s.disk_cache_bytes = static_cast<std::size_t>(std::max<std::int64_t>(1048576, *it->second.AsInt()));
+        s.disk_cache_bytes =
+            static_cast<std::size_t>(std::max<std::int64_t>(1048576, *it->second.AsInt()));
     }
     if (const auto it = dict->find("encryption"); it != dict->end() && it->second.IsInt()) {
         const auto raw = std::clamp<std::int64_t>(*it->second.AsInt(), 0, 2);
@@ -158,7 +172,8 @@ Result<SessionSettings> DecodeSettings(std::span<const std::byte> data) {
         s.proxy.host = *it->second.AsBytes();
     }
     if (const auto it = dict->find("proxy_port"); it != dict->end() && it->second.IsInt()) {
-        s.proxy.port = static_cast<std::uint16_t>(std::clamp<std::int64_t>(*it->second.AsInt(), 1, 65535));
+        s.proxy.port =
+            static_cast<std::uint16_t>(std::clamp<std::int64_t>(*it->second.AsInt(), 1, 65535));
     }
     if (const auto it = dict->find("proxy_user"); it != dict->end() && it->second.IsBytes()) {
         s.proxy.username = *it->second.AsBytes();
@@ -187,13 +202,16 @@ Result<SessionSettings> DecodeSettings(std::span<const std::byte> data) {
     if (const auto it = dict->find("enable_lsd"); it != dict->end() && it->second.IsInt()) {
         s.enable_lsd = (*it->second.AsInt() != 0);
     }
-    if (const auto it = dict->find("enable_port_mapping"); it != dict->end() && it->second.IsInt()) {
+    if (const auto it = dict->find("enable_port_mapping");
+        it != dict->end() && it->second.IsInt()) {
         s.enable_port_mapping = (*it->second.AsInt() != 0);
     }
     if (const auto it = dict->find("seed_ratio_milli"); it != dict->end() && it->second.IsInt()) {
-        s.seed_ratio_limit = static_cast<double>(std::max<std::int64_t>(0, *it->second.AsInt())) / 1000.0;
+        s.seed_ratio_limit =
+            static_cast<double>(std::max<std::int64_t>(0, *it->second.AsInt())) / 1000.0;
     }
-    if (const auto it = dict->find("seed_time_limit_min"); it != dict->end() && it->second.IsInt()) {
+    if (const auto it = dict->find("seed_time_limit_min");
+        it != dict->end() && it->second.IsInt()) {
         s.seed_time_limit_minutes =
             static_cast<std::uint32_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
     }
@@ -269,22 +287,27 @@ Result<SessionSettings> DecodeSettings(std::span<const std::byte> data) {
         s.alt_speed.enabled = (*it->second.AsInt() != 0);
     }
     if (const auto it = dict->find("alt_dl_limit"); it != dict->end() && it->second.IsInt()) {
-        s.alt_speed.download_limit_bps = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+        s.alt_speed.download_limit_bps =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
     }
     if (const auto it = dict->find("alt_ul_limit"); it != dict->end() && it->second.IsInt()) {
-        s.alt_speed.upload_limit_bps = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+        s.alt_speed.upload_limit_bps =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
     }
     if (const auto it = dict->find("alt_sched_enabled"); it != dict->end() && it->second.IsInt()) {
         s.alt_speed.schedule_enabled = (*it->second.AsInt() != 0);
     }
     if (const auto it = dict->find("alt_sched_start"); it != dict->end() && it->second.IsInt()) {
-        s.alt_speed.start_minute = static_cast<std::uint16_t>(std::clamp<std::int64_t>(*it->second.AsInt(), 0, 1439));
+        s.alt_speed.start_minute =
+            static_cast<std::uint16_t>(std::clamp<std::int64_t>(*it->second.AsInt(), 0, 1439));
     }
     if (const auto it = dict->find("alt_sched_end"); it != dict->end() && it->second.IsInt()) {
-        s.alt_speed.end_minute = static_cast<std::uint16_t>(std::clamp<std::int64_t>(*it->second.AsInt(), 0, 1439));
+        s.alt_speed.end_minute =
+            static_cast<std::uint16_t>(std::clamp<std::int64_t>(*it->second.AsInt(), 0, 1439));
     }
     if (const auto it = dict->find("alt_sched_days"); it != dict->end() && it->second.IsInt()) {
-        s.alt_speed.days = static_cast<ScheduleDays>(std::clamp<std::int64_t>(*it->second.AsInt(), 0, 2));
+        s.alt_speed.days =
+            static_cast<ScheduleDays>(std::clamp<std::int64_t>(*it->second.AsInt(), 0, 2));
     }
     if (const auto it = dict->find("use_incomplete_dir"); it != dict->end() && it->second.IsInt()) {
         s.storage_staging.use_incomplete_dir = (*it->second.AsInt() != 0);
@@ -292,7 +315,8 @@ Result<SessionSettings> DecodeSettings(std::span<const std::byte> data) {
     if (const auto it = dict->find("incomplete_dir"); it != dict->end() && it->second.IsBytes()) {
         s.storage_staging.incomplete_dir = *it->second.AsBytes();
     }
-    if (const auto it = dict->find("append_incomplete_ext"); it != dict->end() && it->second.IsInt()) {
+    if (const auto it = dict->find("append_incomplete_ext");
+        it != dict->end() && it->second.IsInt()) {
         s.storage_staging.append_incomplete_ext = (*it->second.AsInt() != 0);
     }
     if (const auto it = dict->find("notify_complete"); it != dict->end() && it->second.IsInt()) {

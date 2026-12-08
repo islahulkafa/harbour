@@ -10,13 +10,15 @@ PiecePicker::PiecePicker(
     TorrentMeta meta,
     std::vector<bool> initial_have,
     std::vector<FilePriority> priorities,
-    bool sequential
+    bool sequential,
+    bool first_last_piece_priority
 )
     : mapper_(std::move(meta)),
       have_(std::move(initial_have)),
       availability_(mapper_.Meta().PieceCount(), 0U),
       pieces_(mapper_.Meta().PieceCount()),
-      sequential_(sequential) {
+      sequential_(sequential),
+      first_last_piece_priority_(first_last_piece_priority) {
     const std::uint32_t count = mapper_.Meta().PieceCount();
     have_.resize(count, false);
 
@@ -50,11 +52,48 @@ void PiecePicker::RecomputeWantedCounts() noexcept {
     }
 }
 
+void PiecePicker::RecomputeEdgePriorities() noexcept {
+    for (auto& st : pieces_) {
+        st.edge_priority = false;
+    }
+    const auto& meta = mapper_.Meta();
+    if (!first_last_piece_priority_ || meta.piece_length == 0U || pieces_.empty()) {
+        return;
+    }
+    for (std::size_t i = 0; i < meta.files.size(); ++i) {
+        const auto& f = meta.files[i];
+        if (f.is_pad || f.length == 0U) {
+            continue;
+        }
+        if (i < last_priorities_.size() && last_priorities_[i] == FilePriority::Skip) {
+            continue;
+        }
+        const auto first_p = static_cast<std::uint32_t>(f.offset / meta.piece_length);
+        const auto last_p = static_cast<std::uint32_t>((f.offset + f.length - 1U) / meta.piece_length);
+        if (first_p < pieces_.size()) {
+            pieces_[first_p].edge_priority = true;
+        }
+        if (last_p < pieces_.size()) {
+            pieces_[last_p].edge_priority = true;
+        }
+    }
+}
+
 void PiecePicker::SetFilePriorities(std::span<const FilePriority> priorities) {
+    last_priorities_.assign(priorities.begin(), priorities.end());
     for (std::uint32_t p = 0; p < pieces_.size(); ++p) {
         pieces_[p].wanted = mapper_.IsPieceWanted(p, priorities);
     }
+    RecomputeEdgePriorities();
     RecomputeWantedCounts();
+}
+
+void PiecePicker::SetFirstLastPiecePriority(bool enabled) {
+    if (first_last_piece_priority_ == enabled) {
+        return;
+    }
+    first_last_piece_priority_ = enabled;
+    RecomputeEdgePriorities();
 }
 
 void PiecePicker::AddPeerBitfield(const std::vector<bool>& peer_pieces) {
@@ -143,7 +182,14 @@ std::vector<BlockId> PiecePicker::PickNextBlocks(
             if (a_started != b_started) {
                 return a_started;
             }
+            if (pieces_[a].edge_priority != pieces_[b].edge_priority) {
+                return pieces_[a].edge_priority;
+            }
             return availability_[a] < availability_[b];
+        });
+    } else if (first_last_piece_priority_) {
+        std::ranges::stable_sort(candidates, [&](std::uint32_t a, std::uint32_t b) {
+            return pieces_[a].edge_priority && !pieces_[b].edge_priority;
         });
     }
 
@@ -179,22 +225,28 @@ std::vector<BlockId> PiecePicker::PickNextBlocks(
 }
 
 std::optional<std::uint32_t> PiecePicker::PickWholePieceForWebSeed(std::uint64_t webseed_peer_id) {
-    for (std::uint32_t p = 0; p < pieces_.size(); ++p) {
-        auto& st = pieces_[p];
-        if (have_[p] || !st.wanted || st.verifying || st.blocks.empty()) {
-            continue;
+    for (int pass = 0; pass < (first_last_piece_priority_ ? 2 : 1); ++pass) {
+        const bool want_edge = first_last_piece_priority_ && (pass == 0);
+        for (std::uint32_t p = 0; p < pieces_.size(); ++p) {
+            auto& st = pieces_[p];
+            if (have_[p] || !st.wanted || st.verifying || st.blocks.empty()) {
+                continue;
+            }
+            if (want_edge && !st.edge_priority) {
+                continue;
+            }
+            const bool all_free = std::ranges::all_of(st.blocks, [](const BlockSlot& s) {
+                return s.state == BlockState::Free;
+            });
+            if (!all_free) {
+                continue;
+            }
+            for (auto& slot : st.blocks) {
+                slot.state = BlockState::Requested;
+                slot.requested_by.push_back(webseed_peer_id);
+            }
+            return p;
         }
-        const bool all_free = std::ranges::all_of(st.blocks, [](const BlockSlot& s) {
-            return s.state == BlockState::Free;
-        });
-        if (!all_free) {
-            continue;
-        }
-        for (auto& slot : st.blocks) {
-            slot.state = BlockState::Requested;
-            slot.requested_by.push_back(webseed_peer_id);
-        }
-        return p;
     }
     return std::nullopt;
 }

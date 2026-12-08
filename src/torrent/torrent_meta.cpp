@@ -556,4 +556,85 @@ Result<TorrentMeta> ParseTorrentBytes(std::span<const std::byte> data) {
     return meta;
 }
 
+Result<std::vector<std::byte>> ExportTorrentBytes(const TorrentMeta& meta) {
+    if (meta.raw_info_bytes.empty()) {
+        return MakeError(
+            ErrorCode::InvalidArgument,
+            "Cannot export .torrent before metadata has been resolved"
+        );
+    }
+
+    std::vector<std::byte> out;
+    out.push_back(std::byte{'d'});
+
+    auto append_key_val = [&](std::string_view key, const BencodeValue& val) {
+        const auto enc_k = EncodeBencode(BencodeValue{std::string(key)});
+        const auto enc_v = EncodeBencode(val);
+        out.insert(out.end(), enc_k.begin(), enc_k.end());
+        out.insert(out.end(), enc_v.begin(), enc_v.end());
+    };
+
+    std::string primary_announce;
+    BencodeList announce_list;
+    for (const auto& tier : meta.tracker_tiers) {
+        BencodeList tier_list;
+        for (const auto& url : tier) {
+            if (!url.empty()) {
+                if (primary_announce.empty()) {
+                    primary_announce = url;
+                }
+                tier_list.emplace_back(url);
+            }
+        }
+        if (!tier_list.empty()) {
+            announce_list.emplace_back(std::move(tier_list));
+        }
+    }
+
+    if (!primary_announce.empty()) {
+        append_key_val("announce", BencodeValue{primary_announce});
+    }
+    if (!announce_list.empty()) {
+        append_key_val("announce-list", BencodeValue{std::move(announce_list)});
+    }
+    append_key_val("created by", BencodeValue{std::string("Harbour/0.1.0")});
+
+    {
+        const auto info_k = EncodeBencode(BencodeValue{std::string("info")});
+        out.insert(out.end(), info_k.begin(), info_k.end());
+        out.insert(out.end(), meta.raw_info_bytes.begin(), meta.raw_info_bytes.end());
+    }
+
+    if (!meta.piece_layers.empty()) {
+        BencodeDict pl;
+        for (const auto& [root, hashes] : meta.piece_layers) {
+            std::string raw;
+            raw.reserve(hashes.size() * 32U);
+            for (const auto& h : hashes) {
+                raw.append(reinterpret_cast<const char*>(h.data()), 32U);
+            }
+            pl.emplace(
+                std::string(reinterpret_cast<const char*>(root.data()), 32U),
+                BencodeValue{std::move(raw)}
+            );
+        }
+        append_key_val("piece layers", BencodeValue{std::move(pl)});
+    }
+
+    if (!meta.web_seeds.empty()) {
+        BencodeList ws_list;
+        for (const auto& ws : meta.web_seeds) {
+            if (!ws.empty()) {
+                ws_list.emplace_back(ws);
+            }
+        }
+        if (!ws_list.empty()) {
+            append_key_val("url-list", BencodeValue{std::move(ws_list)});
+        }
+    }
+
+    out.push_back(std::byte{'e'});
+    return out;
+}
+
 } // namespace harbour

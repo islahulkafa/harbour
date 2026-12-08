@@ -19,7 +19,7 @@ flowchart LR
 
 `Session` (`src/session/`) owns global settings, watch-folder polling, the Alt-Speed scheduler, IP blocklist state, and active `TorrentSession` instances:
 
-1. **Metadata ingestion**: Torrents enter via `.torrent` files (`src/torrent/torrent_meta.cpp`), magnet links (`src/torrent/magnet_uri.cpp`), watch folders, or single-instance IPC forwarding (`src/ui/ipc_codec.hpp`).
+1. **Metadata ingestion**: Torrents enter via `.torrent` files (`src/torrent/torrent_meta.cpp`), magnet links (`src/torrent/magnet_uri.cpp`), watch folders, or single-instance IPC forwarding (`src/ui/layout/ipc_codec.hpp`).
 2. **BitTorrent v1, v2, and Hybrid (BEP 52)**: `TorrentSession` tracks `TorrentVersion` (`V1`, `V2`, `Hybrid`). Hybrid torrents announce and accept peers on both the v1 SHA-1 and v2 SHA-256 `info_hash` swarms while deduplicating connected peers by peer ID / endpoint.
 3. **Peer transport and privacy**: `PeerConnection` negotiates optional MSE/RC4 encryption (`src/crypto/`), uTP (`BEP 29`) with automatic TCP fallback (`src/net/`), or SOCKS5 proxy routing with strict leak guard (disabling direct TCP/UDP/DHT/LSD fallback when enabled).
 4. **Piece selection and choking**: `PiecePicker` selects rarest-first pieces and transitions to endgame mode near completion; `Choker` manages optimistic unchoking and upload slot allocation; `RateLimiter` enforces global, per-torrent, and Alt-Speed token buckets.
@@ -28,8 +28,8 @@ flowchart LR
 
 ## Desktop UI rendering pipeline
 
-`HarbourApp` (`src/ui/app.hpp`, `src/ui/app.cpp`) renders directly on Windows using Win32, Direct3D 12, Skia (`SK_GANESH`, `SK_DIRECT3D`), and Yoga Flexbox:
+`HarbourApp` (`src/ui/app.hpp`, `src/ui/app*.cpp`) renders directly on Windows using Win32, Direct3D 12, Skia (`SK_GANESH`, `SK_DIRECT3D`), and Yoga Flexbox:
 
-- **Layout**: `YogaNode` computes bounding boxes for the menu bar, toolbar, collapsible sidebar, torrent table, splitter, 6-tab bottom inspector, and status bar.
-- **Dialogs**: Secondary modal hosts (`SettingsDialog`, `AddTorrentDialog`, `CreateTorrentDialog`, `TorrentOptionsDialog`, `LabelDialog`, `RemoveTorrentDialog`) run on owned `Win32Window` + `D3D12SkiaBackend` instances.
-- **State persistence**: Window placement, splitter height, sidebar/inspector visibility, and 12-column widths/visibility persist atomically in `UiState` (`src/ui/ui_state.hpp`).
+- **Layout**: `YogaNode` (`src/ui/layout/yoga_node.hpp`) computes bounding boxes for the menu bar, toolbar, collapsible sidebar, torrent table, splitter, 6-tab bottom inspector, and status bar.
+- **Dialogs**: Secondary modal hosts (`SettingsDialog`, `AddTorrentDialog`, `CreateTorrentDialog`, `TorrentOptionsDialog`, `LabelDialog`, `RemoveTorrentDialog`, `AboutDialog` under `src/ui/dialogs/`) run on owned `Win32Window` + `D3D12SkiaBackend` instances (`src/ui/platform/`).
+- **State persistence**: Window placement, splitter height, sidebar/inspector visibility, and 12-column widths/visibility persist atomically in `UiState` (`src/ui/layout/ui_state.hpp`).

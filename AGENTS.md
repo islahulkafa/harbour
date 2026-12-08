@@ -14,8 +14,8 @@
 | `src/torrent/`, `src/storage/` | Metadata/magnet/resume codecs, piece mapping, pad skipping, `DiskManager` |
 | `src/net/`, `src/peer/`, `src/dht/`, `src/tracker/` | Sockets, uTP/TCP, peer wire codec, DHT, HTTP/UDP trackers |
 | `src/swarm/`, `src/session/` | Piece picker, choker, rate limiter, `Session`, `TorrentSession`, `SessionSettings` |
-| `src/ui/`, `src/cli/` | Win32 + D3D12 + Skia + Yoga desktop UI (`harbour`), CLI (`harbour_cli`) |
-| `tests/unit/`, `tests/integration/` | Unit tests (`86`) and loopback swarm integration tests (`19`) |
+| `src/ui/` (`layout/`, `platform/`, `widgets/`, `dialogs/`), `src/cli/` | Win32 + D3D12 + Skia + Yoga desktop UI (`harbour`), CLI (`harbour_cli`) |
+| `tests/unit/`, `tests/integration/` | Unit tests (`92`) and loopback swarm integration tests (`21`) |
 
 ## Key Commands
 - Bootstrap Skia (one-time): `./scripts/bootstrap-skia.ps1`
@@ -27,14 +27,14 @@
 - Run All Tests: `ctest --test-dir build --output-on-failure`
 - Run Single Unit Test: `./build/tests/unit_tests.exe --gtest_filter=UiDropdownTest.*`
 - Run Single Integration Test: `ctest --test-dir build -R BitTorrentV2IntegrationTest --output-on-failure`
-- Format File: `clang-format -i src/ui/widgets.cpp`
-- Static Analysis: `clang-tidy -p build src/ui/widgets.cpp`
+- Format File: `clang-format -i src/ui/widgets/widgets.cpp`
+- Static Analysis: `clang-tidy -p build src/ui/widgets/widgets.cpp`
 
 ## Boundaries
 - **Always:**
   - Compile both `build` and `build-release` and pass `ctest --test-dir build --output-on-failure` before reporting completion.
   - Use RAII handles and smart pointers (`std::unique_ptr`, `std::shared_ptr`) for all OS, socket, file, and GPU resources.
-  - Keep pure UI layout/state logic (`table_model`, `widget_state`, `ui_state`, `theme`, `yoga_node`) decoupled from Skia/Win32 in `harbour_ui_layout` so unit tests run headless.
+  - Keep pure UI layout/state logic (`src/ui/layout/`: `table_model`, `widget_state`, `ui_state`, `theme`, `yoga_node`) decoupled from Skia/Win32 in `harbour_ui_layout` so unit tests run headless.
   - Register new `.cpp` sources in `src/CMakeLists.txt` or `tests/CMakeLists.txt` explicitly.
 - **Ask First:**
   - Modifying `cmake/Dependencies.cmake`, `CMakeLists.txt`, or `third_party/` submodules.

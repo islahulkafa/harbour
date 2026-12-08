@@ -1,4 +1,4 @@
-#include "session/session.hpp"
+﻿#include "session/session.hpp"
 
 #include <charconv>
 #include <chrono>
@@ -16,8 +16,7 @@
 namespace harbour {
 
 Session::Session(SessionSettings settings)
-    : settings_(std::move(settings)),
-      global_dl_limiter_(settings_.download_limit_bps),
+    : settings_(std::move(settings)), global_dl_limiter_(settings_.download_limit_bps),
       global_ul_limiter_(settings_.upload_limit_bps),
       snapshot_(std::make_shared<SessionSnapshot>()) {
     const std::string prefix = "-HB0001-";
@@ -25,9 +24,7 @@ Session::Session(SessionSettings settings)
     (void)FillRandomBytes(std::span<std::byte>(local_peer_id_.data() + 8U, 12U));
 }
 
-Session::~Session() noexcept {
-    Stop();
-}
+Session::~Session() noexcept { Stop(); }
 
 Result<void> Session::Start() {
     if (started_.exchange(true)) {
@@ -90,7 +87,8 @@ void Session::ApplyNetworkSettings() {
     IpFilter combined;
     bool has_rules = false;
     if (settings_.ip_filter.enabled && !settings_.ip_filter.file_path.empty()) {
-        if (auto loaded = IpFilter::LoadFromFile(settings_.ip_filter.file_path); loaded.has_value()) {
+        if (auto loaded = IpFilter::LoadFromFile(settings_.ip_filter.file_path);
+            loaded.has_value()) {
             combined = std::move(*loaded);
             has_rules = !combined.Empty();
         }
@@ -98,11 +96,10 @@ void Session::ApplyNetworkSettings() {
     for (const auto& ip_str : settings_.banned_ips) {
         if (auto ip = IpAddress::Parse(ip_str); ip && ip->IsV4()) {
             const auto& b = ip->AsV4();
-            const std::uint32_t u =
-                (static_cast<std::uint32_t>(b[0]) << 24U) |
-                (static_cast<std::uint32_t>(b[1]) << 16U) |
-                (static_cast<std::uint32_t>(b[2]) << 8U) |
-                static_cast<std::uint32_t>(b[3]);
+            const std::uint32_t u = (static_cast<std::uint32_t>(b[0]) << 24U) |
+                                    (static_cast<std::uint32_t>(b[1]) << 16U) |
+                                    (static_cast<std::uint32_t>(b[2]) << 8U) |
+                                    static_cast<std::uint32_t>(b[3]);
             combined.AddRange(u, u);
             has_rules = true;
         }
@@ -115,11 +112,9 @@ void Session::ApplyNetworkSettings() {
     }
 
     if (trackers_) {
-        trackers_->UpdateNetworkConfig(
-            settings_.proxy,
-            ip_filter_,
-            settings_.ip_filter.enabled && settings_.ip_filter.filter_trackers
-        );
+        trackers_->UpdateNetworkConfig(settings_.proxy, ip_filter_,
+                                       settings_.ip_filter.enabled &&
+                                           settings_.ip_filter.filter_trackers);
     }
     if (web_seeds_) {
         web_seeds_->UpdateNetworkConfig(settings_.proxy, ip_filter_);
@@ -177,14 +172,12 @@ void Session::ApplyNetworkSettings() {
 
         if (need_dht && !dht_ && udp_socket_.has_value()) {
             dht_ = DhtNode::CreateShared(
-                Endpoint{IpAddress::AnyV4(), bound_listen_port_.load()},
-                send_udp,
+                Endpoint{IpAddress::AnyV4(), bound_listen_port_.load()}, send_udp,
                 [this](const InfoHash& hash, std::span<const Endpoint> peers) {
                     if (auto* ts = FindTorrentByHash(hash); ts != nullptr && !ts->IsPrivate()) {
                         ts->AddCandidatePeers(peers);
                     }
-                }
-            );
+                });
             dht_->BootstrapDefaults();
         } else if (!need_dht && dht_) {
             dht_.reset();
@@ -260,7 +253,6 @@ void Session::Stop() noexcept {
         (void)poller_->Remove(lsd_->NativeHandle());
     }
     if (port_mapper_) {
-        port_mapper_->UnmapPortAsync(bound_listen_port_.load());
         port_mapper_.reset();
     }
     lsd_.reset();
@@ -280,12 +272,10 @@ void Session::SetSnapshotCallback(std::function<void()> callback) {
     snapshot_callback_ = std::move(callback);
 }
 
-Result<TorrentId> Session::AddTorrentBytes(
-    std::span<const std::byte> torrent_bytes,
-    std::filesystem::path save_path,
-    std::vector<FilePriority> priorities,
-    std::string category
-) {
+Result<TorrentId> Session::AddTorrentBytes(std::span<const std::byte> torrent_bytes,
+                                           std::filesystem::path save_path,
+                                           std::vector<FilePriority> priorities,
+                                           std::string category) {
     auto meta = ParseTorrentBytes(torrent_bytes);
     if (!meta) {
         return std::unexpected(meta.error());
@@ -305,22 +295,18 @@ Result<TorrentId> Session::AddTorrentBytes(
         }
     }
     const TorrentId id = next_torrent_id_.fetch_add(1U, std::memory_order_relaxed);
-    EnqueueCommand(CmdAddTorrent{
-        .id = id,
-        .meta = std::move(*meta),
-        .save_path = std::move(save_path),
-        .priorities = std::move(priorities),
-        .category = std::move(category)
-    });
+    EnqueueCommand(CmdAddTorrent{.id = id,
+                                 .meta = std::move(*meta),
+                                 .save_path = std::move(save_path),
+                                 .priorities = std::move(priorities),
+                                 .category = std::move(category)});
     return id;
 }
 
-Result<TorrentId> Session::AddTorrentFile(
-    const std::filesystem::path& torrent_path,
-    std::filesystem::path save_path,
-    std::vector<FilePriority> priorities,
-    std::string category
-) {
+Result<TorrentId> Session::AddTorrentFile(const std::filesystem::path& torrent_path,
+                                          std::filesystem::path save_path,
+                                          std::vector<FilePriority> priorities,
+                                          std::string category) {
     std::ifstream in(torrent_path, std::ios::binary | std::ios::ate);
     if (!in) {
         return MakeError(ErrorCode::NotFound, "Unable to open .torrent file");
@@ -335,11 +321,8 @@ Result<TorrentId> Session::AddTorrentFile(
     return AddTorrentBytes(buf, std::move(save_path), std::move(priorities), std::move(category));
 }
 
-Result<TorrentId> Session::AddMagnet(
-    std::string_view magnet_uri,
-    std::filesystem::path save_path,
-    std::string category
-) {
+Result<TorrentId> Session::AddMagnet(std::string_view magnet_uri, std::filesystem::path save_path,
+                                     std::string category) {
     auto magnet = ParseMagnetUri(magnet_uri);
     if (!magnet) {
         return std::unexpected(magnet.error());
@@ -359,12 +342,10 @@ Result<TorrentId> Session::AddMagnet(
         }
     }
     const TorrentId id = next_torrent_id_.fetch_add(1U, std::memory_order_relaxed);
-    EnqueueCommand(CmdAddMagnet{
-        .id = id,
-        .magnet = std::move(*magnet),
-        .save_path = std::move(save_path),
-        .category = std::move(category)
-    });
+    EnqueueCommand(CmdAddMagnet{.id = id,
+                                .magnet = std::move(*magnet),
+                                .save_path = std::move(save_path),
+                                .category = std::move(category)});
     return id;
 }
 
@@ -379,12 +360,30 @@ void Session::SetFilePriorities(TorrentId id, std::vector<FilePriority> prioriti
 void Session::SetSequential(TorrentId id, bool sequential) {
     EnqueueCommand(CmdSetSequential{id, sequential});
 }
-void Session::ForceRecheck(TorrentId id) {
-    EnqueueCommand(CmdForceRecheck{id});
+void Session::SetFirstLastPiecePriority(TorrentId id, bool enabled) {
+    EnqueueCommand(CmdSetFirstLast{id, enabled});
 }
-void Session::ForceReannounce(TorrentId id) {
-    EnqueueCommand(CmdForceReannounce{id});
+void Session::SetSuperSeeding(TorrentId id, bool enabled) {
+    EnqueueCommand(CmdSetSuperSeeding{id, enabled});
 }
+void Session::RenameTorrent(TorrentId id, std::string new_name) {
+    EnqueueCommand(CmdRenameTorrent{id, std::move(new_name)});
+}
+void Session::RenameTorrentFile(TorrentId id, std::size_t file_index,
+                                std::filesystem::path new_relative_path) {
+    EnqueueCommand(CmdRenameTorrentFile{id, file_index, std::move(new_relative_path)});
+}
+Result<std::vector<std::byte>> Session::ExportTorrentBytes(TorrentId id) {
+    if (!started_.load()) {
+        return MakeError(ErrorCode::Cancelled, "Session is not running");
+    }
+    auto prom = std::make_shared<std::promise<Result<std::vector<std::byte>>>>();
+    auto fut = prom->get_future();
+    EnqueueCommand(CmdExportTorrent{id, prom});
+    return fut.get();
+}
+void Session::ForceRecheck(TorrentId id) { EnqueueCommand(CmdForceRecheck{id}); }
+void Session::ForceReannounce(TorrentId id) { EnqueueCommand(CmdForceReannounce{id}); }
 void Session::MoveStorage(TorrentId id, std::filesystem::path new_save_path) {
     EnqueueCommand(CmdMoveStorage{id, std::move(new_save_path)});
 }
@@ -406,17 +405,12 @@ void Session::AddCategory(CategoryConfig category) {
 void Session::RemoveCategory(std::string name) {
     EnqueueCommand(CmdRemoveCategory{std::move(name)});
 }
-void Session::AddGlobalTag(std::string tag) {
-    EnqueueCommand(CmdAddGlobalTag{std::move(tag)});
-}
+void Session::AddGlobalTag(std::string tag) { EnqueueCommand(CmdAddGlobalTag{std::move(tag)}); }
 void Session::RemoveGlobalTag(std::string tag) {
     EnqueueCommand(CmdRemoveGlobalTag{std::move(tag)});
 }
-void Session::SetTorrentRateLimits(
-    TorrentId id,
-    std::uint64_t download_bps,
-    std::uint64_t upload_bps
-) {
+void Session::SetTorrentRateLimits(TorrentId id, std::uint64_t download_bps,
+                                   std::uint64_t upload_bps) {
     EnqueueCommand(CmdSetRateLimits{id, download_bps, upload_bps});
 }
 void Session::SetTorrentTrackers(TorrentId id, std::vector<std::vector<std::string>> tiers) {
@@ -425,25 +419,13 @@ void Session::SetTorrentTrackers(TorrentId id, std::vector<std::vector<std::stri
 void Session::SetTorrentWebSeeds(TorrentId id, std::vector<std::string> urls) {
     EnqueueCommand(CmdSetWebSeeds{id, std::move(urls)});
 }
-void Session::AddTorrentPeer(TorrentId id, Endpoint ep) {
-    EnqueueCommand(CmdAddPeer{id, ep});
-}
-void Session::BanPeerIp(std::string ip_str) {
-    EnqueueCommand(CmdBanIp{std::move(ip_str)});
-}
-void Session::ClearBannedPeers() {
-    EnqueueCommand(CmdClearBannedIps{});
-}
+void Session::AddTorrentPeer(TorrentId id, Endpoint ep) { EnqueueCommand(CmdAddPeer{id, ep}); }
+void Session::BanPeerIp(std::string ip_str) { EnqueueCommand(CmdBanIp{std::move(ip_str)}); }
+void Session::ClearBannedPeers() { EnqueueCommand(CmdClearBannedIps{}); }
 
-void Session::SetAltSpeedEnabled(bool enabled) {
-    EnqueueCommand(CmdSetAltSpeed{enabled});
-}
+void Session::SetAltSpeedEnabled(bool enabled) { EnqueueCommand(CmdSetAltSpeed{enabled}); }
 
-void Session::SetTorrentSeedingOverrides(
-    TorrentId id,
-    double ratio,
-    std::int32_t time_minutes
-) {
+void Session::SetTorrentSeedingOverrides(TorrentId id, double ratio, std::int32_t time_minutes) {
     EnqueueCommand(CmdSetSeedingOverrides{id, ratio, time_minutes});
 }
 
@@ -456,8 +438,10 @@ std::vector<CompletionNotice> Session::PopCompletionNotices() {
 
 void Session::ApplyEffectiveRateLimits() {
     const bool alt = scheduler_.IsAltSpeedActive();
-    const std::uint64_t dl = alt ? settings_.alt_speed.download_limit_bps : settings_.download_limit_bps;
-    const std::uint64_t ul = alt ? settings_.alt_speed.upload_limit_bps : settings_.upload_limit_bps;
+    const std::uint64_t dl =
+        alt ? settings_.alt_speed.download_limit_bps : settings_.download_limit_bps;
+    const std::uint64_t ul =
+        alt ? settings_.alt_speed.upload_limit_bps : settings_.upload_limit_bps;
     global_dl_limiter_.SetLimitBytesPerSec(dl);
     global_ul_limiter_.SetLimitBytesPerSec(ul);
 }
@@ -466,9 +450,8 @@ void Session::WireTorrentCallbacks(TorrentSession& ts) {
     ts.SetUtpManager(utp_.get());
     ts.SetWebSeedManager(web_seeds_.get());
     ts.SetIpFilter(ip_filter_, &ip_filter_blocked_count_);
-    ts.SetCompletionCallback([this](CompletionNotice notice) {
-        OnTorrentCompleted(std::move(notice));
-    });
+    ts.SetCompletionCallback(
+        [this](CompletionNotice notice) { OnTorrentCompleted(std::move(notice)); });
 }
 
 void Session::OnTorrentCompleted(CompletionNotice notice) {
@@ -567,9 +550,8 @@ void Session::RebalanceQueue() {
         }
         const bool is_seed = ts->IsSeedingStage();
         const bool can_total = active_total < settings_.queue.max_active_total;
-        const bool can_kind = is_seed
-            ? (active_seed < settings_.queue.max_active_seeds)
-            : (active_dl < settings_.queue.max_active_downloads);
+        const bool can_kind = is_seed ? (active_seed < settings_.queue.max_active_seeds)
+                                      : (active_dl < settings_.queue.max_active_downloads);
         if (can_total && can_kind) {
             if (ts->State() == TorrentState::Queued) {
                 ts->SetQueued(false);
@@ -583,314 +565,6 @@ void Session::RebalanceQueue() {
         } else {
             ts->SetQueued(true);
         }
-    }
-}
-
-void Session::ProcessCommands() {
-    std::vector<Command> batch;
-    {
-        std::scoped_lock lock(cmd_mutex_);
-        batch.swap(commands_);
-    }
-
-    bool need_rebalance = false;
-    for (auto& cmd : batch) {
-        if (auto* c = std::get_if<CmdAddTorrent>(&cmd)) {
-            if (FindTorrentByHash(c->meta.info_hash) != nullptr) {
-                continue;
-            }
-            const auto tiers = c->meta.tracker_tiers;
-            auto ts = std::make_unique<TorrentSession>(
-                c->id,
-                c->meta.info_hash,
-                c->meta.name,
-                std::move(c->save_path),
-                tiers,
-                local_peer_id_,
-                settings_,
-                *disk_,
-                *trackers_,
-                *poller_
-            );
-            WireTorrentCallbacks(*ts);
-            ts->SetCategory(std::move(c->category));
-            ts->SetQueuePosition(NextQueuePosition());
-            ts->InitializeWithMeta(std::move(c->meta), std::move(c->priorities));
-            if (dht_ && !ts->IsPrivate()) {
-                dht_->StartGetPeersLookup(ts->Hash(), bound_listen_port_.load(), true);
-                if (const auto sec = ts->SecondarySwarmHash(); sec.has_value()) {
-                    dht_->StartGetPeersLookup(*sec, bound_listen_port_.load(), true);
-                }
-            }
-            torrents_.insert_or_assign(c->id, std::move(ts));
-            need_rebalance = true;
-        } else if (auto* c = std::get_if<CmdAddMagnet>(&cmd)) {
-            if (FindTorrentByHash(c->magnet.info_hash) != nullptr ||
-                (c->magnet.info_hash_v2.has_value() &&
-                 FindTorrentByHash(TruncateV2InfoHash(*c->magnet.info_hash_v2)) != nullptr)) {
-                continue;
-            }
-            std::vector<std::vector<std::string>> tiers;
-            if (!c->magnet.trackers.empty()) {
-                tiers.push_back(c->magnet.trackers);
-            }
-            std::string name = c->magnet.display_name.empty()
-                ? ToHex(c->magnet.info_hash)
-                : c->magnet.display_name;
-            auto ts = std::make_unique<TorrentSession>(
-                c->id,
-                c->magnet.info_hash,
-                std::move(name),
-                std::move(c->save_path),
-                std::move(tiers),
-                local_peer_id_,
-                settings_,
-                *disk_,
-                *trackers_,
-                *poller_
-            );
-            ts->SetSwarmHashes(c->magnet.info_hash_v1, c->magnet.info_hash_v2);
-            WireTorrentCallbacks(*ts);
-            ts->SetCategory(std::move(c->category));
-            ts->SetQueuePosition(NextQueuePosition());
-            if (!c->magnet.web_seeds.empty()) {
-                ts->SetWebSeeds(c->magnet.web_seeds);
-            }
-            std::vector<Endpoint> hinted_eps;
-            for (const auto& hint : c->magnet.peer_hints) {
-                const std::size_t colon = hint.rfind(':');
-                if (colon == std::string::npos) continue;
-                std::string host = hint.substr(0, colon);
-                if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
-                    host = host.substr(1, host.size() - 2);
-                }
-                std::uint16_t port = 0;
-                const auto port_sv = std::string_view(hint).substr(colon + 1);
-                auto [ptr, ec] = std::from_chars(port_sv.data(), port_sv.data() + port_sv.size(), port);
-                if (ec == std::errc{} && port > 0U) {
-                    if (auto ip = IpAddress::Parse(host); ip.has_value()) {
-                        hinted_eps.push_back(Endpoint{*ip, port});
-                    }
-                }
-            }
-            ts->AddCandidatePeers(hinted_eps);
-            if (dht_) {
-                dht_->StartGetPeersLookup(ts->Hash(), bound_listen_port_.load(), true);
-            }
-            torrents_.insert_or_assign(c->id, std::move(ts));
-            need_rebalance = true;
-        } else if (const auto* c = std::get_if<CmdPause>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->Pause();
-                need_rebalance = true;
-            }
-        } else if (const auto* c = std::get_if<CmdResume>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->Resume();
-                need_rebalance = true;
-            }
-        } else if (const auto* c = std::get_if<CmdRemove>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                const InfoHash h = it->second->Hash();
-                it->second->ShutdownAllPeers();
-                trackers_->UnregisterTorrent(c->id);
-                disk_->UnregisterTorrent(c->id);
-                if (c->delete_files) {
-                    it->second->DeletePayloadFiles();
-                }
-                torrents_.erase(it);
-                DeleteTorrentStateFiles(h);
-                need_rebalance = true;
-            }
-        } else if (auto* c = std::get_if<CmdSetPriorities>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->SetFilePriorities(std::move(c->priorities));
-            }
-        } else if (const auto* c = std::get_if<CmdSetSequential>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->SetSequential(c->sequential);
-            }
-        } else if (const auto* c = std::get_if<CmdForceRecheck>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->ForceRecheck();
-            }
-        } else if (const auto* c = std::get_if<CmdForceReannounce>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->ForceReannounce(bound_listen_port_.load());
-                if (dht_ && !it->second->IsPrivate()) {
-                    dht_->StartGetPeersLookup(it->second->Hash(), bound_listen_port_.load(), true);
-                }
-            }
-        } else if (auto* c = std::get_if<CmdMoveStorage>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->MoveStorage(std::move(c->new_save_path));
-            }
-        } else if (auto* c = std::get_if<CmdSetTorrentCategory>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->SetCategory(c->category);
-                if (!c->category.empty()) {
-                    for (const auto& cat : settings_.categories) {
-                        if (cat.name == c->category && !cat.save_path.empty() &&
-                            cat.save_path != it->second->SavePath()) {
-                            it->second->MoveStorage(cat.save_path);
-                            break;
-                        }
-                    }
-                }
-                SaveTorrentFiles(*it->second);
-            }
-        } else if (const auto* c = std::get_if<CmdAddTorrentTag>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->AddTag(c->tag);
-                if (!c->tag.empty()) {
-                    std::scoped_lock lock(settings_mutex_);
-                    if (std::ranges::find(settings_.tags, c->tag) == settings_.tags.end()) {
-                        settings_.tags.push_back(c->tag);
-                    }
-                }
-                SaveTorrentFiles(*it->second);
-            }
-        } else if (const auto* c = std::get_if<CmdRemoveTorrentTag>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->RemoveTag(c->tag);
-                SaveTorrentFiles(*it->second);
-            }
-        } else if (const auto* c = std::get_if<CmdMoveTorrentQueue>(&cmd)) {
-            std::vector<TorrentSession*> ordered;
-            ordered.reserve(torrents_.size());
-            for (auto& [_, ts] : torrents_) {
-                ordered.push_back(ts.get());
-            }
-            std::sort(ordered.begin(), ordered.end(), [](const TorrentSession* a, const TorrentSession* b) {
-                return a->QueuePosition() < b->QueuePosition();
-            });
-            auto it = std::ranges::find_if(ordered, [tid = c->id](const TorrentSession* ts) {
-                return ts->Id() == tid;
-            });
-            if (it != ordered.end()) {
-                const std::size_t idx = static_cast<std::size_t>(std::distance(ordered.begin(), it));
-                if (c->move == QueueMove::Top && idx > 0U) {
-                    TorrentSession* ptr = ordered[idx];
-                    ordered.erase(ordered.begin() + static_cast<std::ptrdiff_t>(idx));
-                    ordered.insert(ordered.begin(), ptr);
-                } else if (c->move == QueueMove::Up && idx > 0U) {
-                    std::swap(ordered[idx], ordered[idx - 1U]);
-                } else if (c->move == QueueMove::Down && idx + 1U < ordered.size()) {
-                    std::swap(ordered[idx], ordered[idx + 1U]);
-                } else if (c->move == QueueMove::Bottom && idx + 1U < ordered.size()) {
-                    TorrentSession* ptr = ordered[idx];
-                    ordered.erase(ordered.begin() + static_cast<std::ptrdiff_t>(idx));
-                    ordered.push_back(ptr);
-                }
-                for (std::size_t i = 0; i < ordered.size(); ++i) {
-                    ordered[i]->SetQueuePosition(static_cast<std::uint32_t>(i + 1U));
-                }
-                need_rebalance = true;
-            }
-        } else if (auto* c = std::get_if<CmdAddCategory>(&cmd)) {
-            if (!c->category.name.empty()) {
-                std::scoped_lock lock(settings_mutex_);
-                auto it = std::ranges::find_if(settings_.categories, [&](const CategoryConfig& existing) {
-                    return existing.name == c->category.name;
-                });
-                if (it != settings_.categories.end()) {
-                    it->save_path = std::move(c->category.save_path);
-                } else {
-                    settings_.categories.push_back(std::move(c->category));
-                }
-            }
-        } else if (const auto* c = std::get_if<CmdRemoveCategory>(&cmd)) {
-            {
-                std::scoped_lock lock(settings_mutex_);
-                std::erase_if(settings_.categories, [&](const CategoryConfig& cat) {
-                    return cat.name == c->name;
-                });
-            }
-            for (auto& [_, ts] : torrents_) {
-                if (ts->Category() == c->name) {
-                    ts->SetCategory({});
-                }
-            }
-        } else if (auto* c = std::get_if<CmdAddGlobalTag>(&cmd)) {
-            if (!c->tag.empty()) {
-                std::scoped_lock lock(settings_mutex_);
-                if (std::ranges::find(settings_.tags, c->tag) == settings_.tags.end()) {
-                    settings_.tags.push_back(std::move(c->tag));
-                }
-            }
-        } else if (const auto* c = std::get_if<CmdRemoveGlobalTag>(&cmd)) {
-            {
-                std::scoped_lock lock(settings_mutex_);
-                std::erase(settings_.tags, c->tag);
-            }
-            for (auto& [_, ts] : torrents_) {
-                ts->RemoveTag(c->tag);
-            }
-        } else if (const auto* c = std::get_if<CmdSetRateLimits>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->SetRateLimits(c->dl_bps, c->ul_bps);
-                SaveTorrentFiles(*it->second);
-            }
-        } else if (auto* c = std::get_if<CmdSetTrackers>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->SetTrackers(std::move(c->tiers));
-                SaveTorrentFiles(*it->second);
-            }
-        } else if (auto* c = std::get_if<CmdSetWebSeeds>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->SetWebSeeds(std::move(c->urls));
-                SaveTorrentFiles(*it->second);
-            }
-        } else if (const auto* c = std::get_if<CmdAddPeer>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->AddManualPeer(c->ep);
-            }
-        } else if (const auto* c = std::get_if<CmdBanIp>(&cmd)) {
-            if (auto parsed_ip = IpAddress::Parse(c->ip); parsed_ip && parsed_ip->IsV4()) {
-                {
-                    std::scoped_lock lock(settings_mutex_);
-                    if (std::ranges::find(settings_.banned_ips, c->ip) == settings_.banned_ips.end()) {
-                        settings_.banned_ips.push_back(c->ip);
-                    }
-                }
-                ApplyNetworkSettings();
-                for (auto& [_, ts] : torrents_) {
-                    ts->DisconnectPeersByIp(*parsed_ip);
-                }
-            }
-        } else if (std::get_if<CmdClearBannedIps>(&cmd) != nullptr) {
-            {
-                std::scoped_lock lock(settings_mutex_);
-                settings_.banned_ips.clear();
-            }
-            ApplyNetworkSettings();
-        } else if (auto* c = std::get_if<CmdSetAltSpeed>(&cmd)) {
-            scheduler_.SetManualOverride(c->enabled);
-            {
-                std::scoped_lock lock(settings_mutex_);
-                settings_.alt_speed.enabled = c->enabled;
-            }
-            ApplyEffectiveRateLimits();
-            PublishSnapshot();
-        } else if (auto* c = std::get_if<CmdSetSeedingOverrides>(&cmd)) {
-            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
-                it->second->SetSeedingOverrides(c->ratio, c->time_min);
-                SaveTorrentFiles(*it->second);
-            }
-        } else if (auto* c = std::get_if<CmdUpdateSettings>(&cmd)) {
-            {
-                std::scoped_lock lock(settings_mutex_);
-                settings_ = std::move(c->settings);
-            }
-            scheduler_.Configure(settings_.alt_speed);
-            (void)scheduler_.Evaluate(std::chrono::system_clock::now());
-            ApplyEffectiveRateLimits();
-            ApplyNetworkSettings();
-            need_rebalance = true;
-        }
-    }
-    if (need_rebalance) {
-        RebalanceQueue();
     }
 }
 
@@ -912,11 +586,8 @@ void Session::AcceptInbound() {
         (void)sock.SetNonBlocking(true);
         const NativeSocketHandle h = sock.NativeHandle();
         auto transport = std::make_unique<TcpTransport>(std::move(sock), remote_ep, true);
-        auto peer = std::make_unique<PeerConnection>(
-            next_inbound_id_++,
-            std::move(transport),
-            true
-        );
+        auto peer =
+            std::make_unique<PeerConnection>(next_inbound_id_++, std::move(transport), true);
         (void)poller_->Add(h, PollEvents::Read);
         pending_inbound_.insert_or_assign(h, std::move(peer));
     }
@@ -957,11 +628,8 @@ void Session::ProcessAcceptedUtp() {
                 continue;
             }
             auto transport = std::make_unique<UtpTransport>(*utp_, sid, remote);
-            auto peer = std::make_unique<PeerConnection>(
-                next_inbound_id_++,
-                std::move(transport),
-                true
-            );
+            auto peer =
+                std::make_unique<PeerConnection>(next_inbound_id_++, std::move(transport), true);
             pending_inbound_utp_.push_back(std::move(peer));
         }
     }
@@ -1156,6 +824,7 @@ void Session::ReactorLoop(std::stop_token stop_token) {
     auto last_checkpoint = last_snapshot;
     auto last_watch_scan = last_snapshot - std::chrono::seconds(2);
     auto last_sched_eval = last_snapshot;
+    auto last_dht_lookup = last_snapshot;
 
     while (!stop_token.stop_requested()) {
         ProcessCommands();
@@ -1165,7 +834,8 @@ void Session::ReactorLoop(std::stop_token stop_token) {
             const TorrentId tid = std::visit([](const auto& c) { return c.torrent_id; }, comp);
             if (auto it = torrents_.find(tid); it != torrents_.end()) {
                 it->second->OnDiskCompletion(comp);
-                if (const auto* mr = std::get_if<DiskMoveResult>(&comp); mr != nullptr && !mr->error.has_value()) {
+                if (const auto* mr = std::get_if<DiskMoveResult>(&comp);
+                    mr != nullptr && !mr->error.has_value()) {
                     SaveTorrentFiles(*it->second);
                 }
             }
@@ -1229,6 +899,19 @@ void Session::ReactorLoop(std::stop_token stop_token) {
         }
         if (dht_) {
             dht_->OnTick(now);
+            if (now - last_dht_lookup >= std::chrono::seconds(15)) {
+                last_dht_lookup = now;
+                const std::uint16_t lport_dht = bound_listen_port_.load();
+                for (const auto& [_, ts] : torrents_) {
+                    if (!ts->IsPrivate() && (ts->State() == TorrentState::FetchingMetadata ||
+                                             ts->State() == TorrentState::Downloading)) {
+                        dht_->StartGetPeersLookup(ts->Hash(), lport_dht, true);
+                        if (const auto sec = ts->SecondarySwarmHash(); sec.has_value()) {
+                            dht_->StartGetPeersLookup(*sec, lport_dht, true);
+                        }
+                    }
+                }
+            }
         }
         if (lsd_ && now - last_lsd >= std::chrono::seconds(60)) {
             last_lsd = now;
@@ -1264,15 +947,11 @@ void Session::ReactorLoop(std::stop_token stop_token) {
             if (!settings_.watch_folders.empty()) {
                 (void)WatchFolderScanner::ScanOnce(
                     settings_.watch_folders,
-                    [this](
-                        const std::vector<std::byte>& bytes,
-                        std::filesystem::path save_path,
-                        std::string category
-                    ) {
+                    [this](const std::vector<std::byte>& bytes, std::filesystem::path save_path,
+                           std::string category) {
                         return AddTorrentBytes(bytes, std::move(save_path), {}, std::move(category))
                             .has_value();
-                    }
-                );
+                    });
             }
         }
 
@@ -1282,227 +961,16 @@ void Session::ReactorLoop(std::stop_token stop_token) {
         }
         if (now - last_checkpoint >= std::chrono::seconds(60)) {
             try {
-        SaveAllState();
-    } catch (...) {
-    }
+                SaveAllState();
+            } catch (...) {
+            }
             last_checkpoint = now;
         }
     }
-}
-
-namespace {
-
-void AtomicWriteBytes(const std::filesystem::path& target, std::span<const std::byte> data) {
-    std::error_code ec;
-    if (target.has_parent_path()) {
-        std::filesystem::create_directories(target.parent_path(), ec);
+    try {
+        SaveAllState();
+    } catch (...) {
     }
-    const auto tmp = std::filesystem::path(target.string() + ".tmp");
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) return;
-        out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-        out.flush();
-        if (!out) return;
-    }
-    std::filesystem::rename(tmp, target, ec);
-}
-
-std::vector<std::byte> ReadBytesFromFile(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) return {};
-    const auto sz = static_cast<std::size_t>(in.tellg());
-    in.seekg(0);
-    std::vector<std::byte> buf(sz);
-    in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(sz));
-    return in ? buf : std::vector<std::byte>{};
-}
-
-bool ValidateResumeAgainstDisk(
-    const TorrentMeta& meta,
-    const ResumeData& resume,
-    const std::filesystem::path& save_path
-) {
-    if (resume.have_pieces.size() != meta.PieceCount()) {
-        return false;
-    }
-    const PieceMapper mapper(meta);
-    bool any_have = false;
-    for (std::uint32_t p = 0; p < meta.PieceCount(); ++p) {
-        if (!resume.have_pieces[p]) continue;
-        any_have = true;
-        const auto slices = mapper.MapPieceRange(p, 0U, meta.PieceSize(p));
-        for (const auto& s : slices) {
-            if (s.is_pad) {
-                continue;
-            }
-            const FilePriority prio = s.file_index < resume.file_priorities.size()
-                ? resume.file_priorities[s.file_index]
-                : FilePriority::Normal;
-            if (prio == FilePriority::Skip) continue;
-            std::filesystem::path fpath = save_path / meta.files[s.file_index].relative_path;
-            std::error_code ec;
-            if (!std::filesystem::exists(fpath, ec) && resume.uses_incomplete_ext) {
-                std::filesystem::path inc_path = fpath;
-                inc_path += ".!hb";
-                if (std::filesystem::exists(inc_path, ec)) {
-                    fpath = std::move(inc_path);
-                }
-            }
-            if (!std::filesystem::exists(fpath, ec)) {
-                return false;
-            }
-            const auto fsz = std::filesystem::file_size(fpath, ec);
-            if (ec || fsz < s.file_offset + s.length) {
-                return false;
-            }
-        }
-    }
-    return any_have;
-}
-
-std::vector<std::byte> RebuildTorrentFileBytes(const TorrentMeta& meta) {
-    auto decoded_info = DecodeBencode(meta.raw_info_bytes);
-    if (!decoded_info) return {};
-    BencodeDict root;
-    if (!meta.tracker_tiers.empty() && !meta.tracker_tiers[0].empty()) {
-        root.emplace("announce", BencodeValue{meta.tracker_tiers[0][0]});
-    }
-    if (!meta.tracker_tiers.empty()) {
-        BencodeList alist;
-        for (const auto& tier : meta.tracker_tiers) {
-            BencodeList tl;
-            for (const auto& url : tier) tl.emplace_back(url);
-            alist.emplace_back(std::move(tl));
-        }
-        root.emplace("announce-list", BencodeValue{std::move(alist)});
-    }
-    if (!meta.piece_layers.empty()) {
-        BencodeDict pl;
-        for (const auto& [root_hash, layer] : meta.piece_layers) {
-            std::string raw;
-            raw.reserve(layer.size() * 32U);
-            for (const auto& h : layer) {
-                raw.append(reinterpret_cast<const char*>(h.data()), 32U);
-            }
-            pl.emplace(
-                std::string(reinterpret_cast<const char*>(root_hash.data()), 32U),
-                BencodeValue{std::move(raw)}
-            );
-        }
-        root.emplace("piece layers", BencodeValue{std::move(pl)});
-    }
-    root.emplace("info", std::move(*decoded_info));
-    return EncodeBencode(BencodeValue{std::move(root)});
-}
-
-} // namespace
-
-void Session::SaveTorrentFiles(const TorrentSession& ts) {
-    if (settings_.state_dir.empty()) {
-        return;
-    }
-    const std::string hex = ToHex(ts.Hash());
-    const auto tdir = settings_.state_dir / "torrents";
-    AtomicWriteBytes(tdir / (hex + ".resume"), EncodeResumeData(ts.BuildResumeData()));
-    if (ts.Meta().has_value()) {
-        const auto tpath = tdir / (hex + ".torrent");
-        if (!std::filesystem::exists(tpath)) {
-            const auto bytes = RebuildTorrentFileBytes(*ts.Meta());
-            if (!bytes.empty()) {
-                AtomicWriteBytes(tpath, bytes);
-            }
-        }
-    }
-}
-
-void Session::DeleteTorrentStateFiles(const InfoHash& hash) {
-    if (settings_.state_dir.empty()) {
-        return;
-    }
-    const std::string hex = ToHex(hash);
-    const auto tdir = settings_.state_dir / "torrents";
-    std::error_code ec;
-    std::filesystem::remove(tdir / (hex + ".resume"), ec);
-    std::filesystem::remove(tdir / (hex + ".torrent"), ec);
-}
-
-void Session::SaveAllState() {
-    if (settings_.state_dir.empty()) {
-        return;
-    }
-    AtomicWriteBytes(settings_.state_dir / "settings.dat", EncodeSettings(CurrentSettings()));
-    for (const auto& [_, ts] : torrents_) {
-        SaveTorrentFiles(*ts);
-    }
-}
-
-void Session::LoadPersistedState() {
-    if (settings_.state_dir.empty()) {
-        return;
-    }
-    const auto tdir = settings_.state_dir / "torrents";
-    std::error_code ec;
-    if (!std::filesystem::exists(tdir, ec)) {
-        return;
-    }
-
-    for (const auto& entry : std::filesystem::directory_iterator(tdir, ec)) {
-        if (!entry.is_regular_file() || entry.path().extension() != ".torrent") {
-            continue;
-        }
-        const auto tbytes = ReadBytesFromFile(entry.path());
-        auto meta = ParseTorrentBytes(tbytes);
-        if (!meta || FindTorrentByHash(meta->info_hash) != nullptr) {
-            continue;
-        }
-
-        const auto rpath = entry.path().parent_path() / (meta->InfoHashHex() + ".resume");
-        std::optional<ResumeData> resume;
-        std::filesystem::path save_path = settings_.download_dir;
-        std::vector<FilePriority> prios;
-
-        if (std::filesystem::exists(rpath, ec)) {
-            const auto rbytes = ReadBytesFromFile(rpath);
-            if (auto rdec = DecodeResumeData(rbytes); rdec.has_value()) {
-                if (!rdec->save_path.empty()) {
-                    save_path = rdec->save_path;
-                }
-                prios = rdec->file_priorities;
-                for (const auto& [root_hash, layer] : rdec->piece_layers) {
-                    if (!meta->piece_layers.contains(root_hash)) {
-                        meta->piece_layers.emplace(root_hash, layer);
-                    }
-                }
-                if (!ValidateResumeAgainstDisk(*meta, *rdec, save_path)) {
-                    rdec->have_pieces.clear();
-                }
-                resume = std::move(*rdec);
-            }
-        }
-
-        const TorrentId id = next_torrent_id_.fetch_add(1U, std::memory_order_relaxed);
-        const auto tiers = meta->tracker_tiers;
-        auto ts = std::make_unique<TorrentSession>(
-            id,
-            meta->info_hash,
-            meta->name,
-            std::move(save_path),
-            tiers,
-            local_peer_id_,
-            settings_,
-            *disk_,
-            *trackers_,
-            *poller_
-        );
-        WireTorrentCallbacks(*ts);
-        ts->InitializeWithMeta(std::move(*meta), std::move(prios), std::move(resume));
-        if (dht_ && !ts->IsPrivate()) {
-            dht_->StartGetPeersLookup(ts->Hash(), bound_listen_port_.load(), true);
-        }
-        torrents_.insert_or_assign(id, std::move(ts));
-    }
-    RebalanceQueue();
 }
 
 } // namespace harbour

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -22,10 +23,10 @@
 #include "net/ip_filter.hpp"
 #include "net/utp_manager.hpp"
 #include "net/web_seed_manager.hpp"
-#include "session/automation.hpp"
 #include "peer/peer_connection.hpp"
 #include "platform/poller.hpp"
 #include "platform/socket.hpp"
+#include "session/automation.hpp"
 #include "session/lsd_service.hpp"
 #include "session/port_mapper.hpp"
 #include "session/settings.hpp"
@@ -39,12 +40,7 @@
 
 namespace harbour {
 
-enum class QueueMove : std::uint8_t {
-    Top = 0,
-    Up = 1,
-    Down = 2,
-    Bottom = 3
-};
+enum class QueueMove : std::uint8_t { Top = 0, Up = 1, Down = 2, Bottom = 3 };
 
 class Session {
 public:
@@ -62,29 +58,29 @@ public:
     [[nodiscard]] std::uint16_t ListenPort() const noexcept { return bound_listen_port_.load(); }
     void SetSnapshotCallback(std::function<void()> callback);
 
-    [[nodiscard]] Result<TorrentId> AddTorrentBytes(
-        std::span<const std::byte> torrent_bytes,
-        std::filesystem::path save_path = {},
-        std::vector<FilePriority> priorities = {},
-        std::string category = {}
-    );
-    [[nodiscard]] Result<TorrentId> AddTorrentFile(
-        const std::filesystem::path& torrent_path,
-        std::filesystem::path save_path = {},
-        std::vector<FilePriority> priorities = {},
-        std::string category = {}
-    );
-    [[nodiscard]] Result<TorrentId> AddMagnet(
-        std::string_view magnet_uri,
-        std::filesystem::path save_path = {},
-        std::string category = {}
-    );
+    [[nodiscard]] Result<TorrentId> AddTorrentBytes(std::span<const std::byte> torrent_bytes,
+                                                    std::filesystem::path save_path = {},
+                                                    std::vector<FilePriority> priorities = {},
+                                                    std::string category = {});
+    [[nodiscard]] Result<TorrentId> AddTorrentFile(const std::filesystem::path& torrent_path,
+                                                   std::filesystem::path save_path = {},
+                                                   std::vector<FilePriority> priorities = {},
+                                                   std::string category = {});
+    [[nodiscard]] Result<TorrentId> AddMagnet(std::string_view magnet_uri,
+                                              std::filesystem::path save_path = {},
+                                              std::string category = {});
 
     void PauseTorrent(TorrentId id);
     void ResumeTorrent(TorrentId id);
     void RemoveTorrent(TorrentId id, bool delete_files = false);
     void SetFilePriorities(TorrentId id, std::vector<FilePriority> priorities);
     void SetSequential(TorrentId id, bool sequential);
+    void SetFirstLastPiecePriority(TorrentId id, bool enabled);
+    void SetSuperSeeding(TorrentId id, bool enabled);
+    void RenameTorrent(TorrentId id, std::string new_name);
+    void RenameTorrentFile(TorrentId id, std::size_t file_index,
+                           std::filesystem::path new_relative_path);
+    [[nodiscard]] Result<std::vector<std::byte>> ExportTorrentBytes(TorrentId id);
     void ForceRecheck(TorrentId id);
     void ForceReannounce(TorrentId id);
     void MoveStorage(TorrentId id, std::filesystem::path new_save_path);
@@ -124,61 +120,125 @@ private:
         std::filesystem::path save_path;
         std::string category;
     };
-    struct CmdPause { TorrentId id{0}; };
-    struct CmdResume { TorrentId id{0}; };
-    struct CmdRemove { TorrentId id{0}; bool delete_files{false}; };
-    struct CmdSetPriorities { TorrentId id{0}; std::vector<FilePriority> priorities; };
-    struct CmdSetSequential { TorrentId id{0}; bool sequential{false}; };
-    struct CmdForceRecheck { TorrentId id{0}; };
-    struct CmdForceReannounce { TorrentId id{0}; };
-    struct CmdMoveStorage { TorrentId id{0}; std::filesystem::path new_save_path; };
-    struct CmdSetTorrentCategory { TorrentId id{0}; std::string category; };
-    struct CmdAddTorrentTag { TorrentId id{0}; std::string tag; };
-    struct CmdRemoveTorrentTag { TorrentId id{0}; std::string tag; };
-    struct CmdMoveTorrentQueue { TorrentId id{0}; QueueMove move{QueueMove::Up}; };
-    struct CmdAddCategory { CategoryConfig category; };
-    struct CmdRemoveCategory { std::string name; };
-    struct CmdAddGlobalTag { std::string tag; };
-    struct CmdRemoveGlobalTag { std::string tag; };
-    struct CmdSetRateLimits { TorrentId id{0}; std::uint64_t dl_bps{0}; std::uint64_t ul_bps{0}; };
-    struct CmdSetTrackers { TorrentId id{0}; std::vector<std::vector<std::string>> tiers; };
-    struct CmdSetWebSeeds { TorrentId id{0}; std::vector<std::string> urls; };
-    struct CmdAddPeer { TorrentId id{0}; Endpoint ep; };
-    struct CmdBanIp { std::string ip; };
+    struct CmdPause {
+        TorrentId id{0};
+    };
+    struct CmdResume {
+        TorrentId id{0};
+    };
+    struct CmdRemove {
+        TorrentId id{0};
+        bool delete_files{false};
+    };
+    struct CmdSetPriorities {
+        TorrentId id{0};
+        std::vector<FilePriority> priorities;
+    };
+    struct CmdSetSequential {
+        TorrentId id{0};
+        bool sequential{false};
+    };
+    struct CmdSetFirstLast {
+        TorrentId id{0};
+        bool enabled{false};
+    };
+    struct CmdSetSuperSeeding {
+        TorrentId id{0};
+        bool enabled{false};
+    };
+    struct CmdRenameTorrent {
+        TorrentId id{0};
+        std::string new_name;
+    };
+    struct CmdRenameTorrentFile {
+        TorrentId id{0};
+        std::size_t file_index{0};
+        std::filesystem::path new_relative_path;
+    };
+    struct CmdExportTorrent {
+        TorrentId id{0};
+        std::shared_ptr<std::promise<Result<std::vector<std::byte>>>> promise;
+    };
+    struct CmdForceRecheck {
+        TorrentId id{0};
+    };
+    struct CmdForceReannounce {
+        TorrentId id{0};
+    };
+    struct CmdMoveStorage {
+        TorrentId id{0};
+        std::filesystem::path new_save_path;
+    };
+    struct CmdSetTorrentCategory {
+        TorrentId id{0};
+        std::string category;
+    };
+    struct CmdAddTorrentTag {
+        TorrentId id{0};
+        std::string tag;
+    };
+    struct CmdRemoveTorrentTag {
+        TorrentId id{0};
+        std::string tag;
+    };
+    struct CmdMoveTorrentQueue {
+        TorrentId id{0};
+        QueueMove move{QueueMove::Up};
+    };
+    struct CmdAddCategory {
+        CategoryConfig category;
+    };
+    struct CmdRemoveCategory {
+        std::string name;
+    };
+    struct CmdAddGlobalTag {
+        std::string tag;
+    };
+    struct CmdRemoveGlobalTag {
+        std::string tag;
+    };
+    struct CmdSetRateLimits {
+        TorrentId id{0};
+        std::uint64_t dl_bps{0};
+        std::uint64_t ul_bps{0};
+    };
+    struct CmdSetTrackers {
+        TorrentId id{0};
+        std::vector<std::vector<std::string>> tiers;
+    };
+    struct CmdSetWebSeeds {
+        TorrentId id{0};
+        std::vector<std::string> urls;
+    };
+    struct CmdAddPeer {
+        TorrentId id{0};
+        Endpoint ep;
+    };
+    struct CmdBanIp {
+        std::string ip;
+    };
     struct CmdClearBannedIps {};
-    struct CmdSetAltSpeed { bool enabled{false}; };
-    struct CmdSetSeedingOverrides { TorrentId id{0}; double ratio{-1.0}; std::int32_t time_min{-1}; };
-    struct CmdUpdateSettings { SessionSettings settings; };
+    struct CmdSetAltSpeed {
+        bool enabled{false};
+    };
+    struct CmdSetSeedingOverrides {
+        TorrentId id{0};
+        double ratio{-1.0};
+        std::int32_t time_min{-1};
+    };
+    struct CmdUpdateSettings {
+        SessionSettings settings;
+    };
 
-    using Command = std::variant<
-        CmdAddTorrent,
-        CmdAddMagnet,
-        CmdPause,
-        CmdResume,
-        CmdRemove,
-        CmdSetPriorities,
-        CmdSetSequential,
-        CmdForceRecheck,
-        CmdForceReannounce,
-        CmdMoveStorage,
-        CmdSetTorrentCategory,
-        CmdAddTorrentTag,
-        CmdRemoveTorrentTag,
-        CmdMoveTorrentQueue,
-        CmdAddCategory,
-        CmdRemoveCategory,
-        CmdAddGlobalTag,
-        CmdRemoveGlobalTag,
-        CmdSetRateLimits,
-        CmdSetTrackers,
-        CmdSetWebSeeds,
-        CmdAddPeer,
-        CmdBanIp,
-        CmdClearBannedIps,
-        CmdSetAltSpeed,
-        CmdSetSeedingOverrides,
-        CmdUpdateSettings
-    >;
+    using Command =
+        std::variant<CmdAddTorrent, CmdAddMagnet, CmdPause, CmdResume, CmdRemove, CmdSetPriorities,
+                     CmdSetSequential, CmdSetFirstLast, CmdSetSuperSeeding, CmdRenameTorrent,
+                     CmdRenameTorrentFile, CmdExportTorrent, CmdForceRecheck, CmdForceReannounce,
+                     CmdMoveStorage, CmdSetTorrentCategory, CmdAddTorrentTag, CmdRemoveTorrentTag,
+                     CmdMoveTorrentQueue, CmdAddCategory, CmdRemoveCategory, CmdAddGlobalTag,
+                     CmdRemoveGlobalTag, CmdSetRateLimits, CmdSetTrackers, CmdSetWebSeeds,
+                     CmdAddPeer, CmdBanIp, CmdClearBannedIps, CmdSetAltSpeed,
+                     CmdSetSeedingOverrides, CmdUpdateSettings>;
 
     void EnqueueCommand(Command cmd);
     void ReactorLoop(std::stop_token stop_token);

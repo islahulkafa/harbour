@@ -31,16 +31,12 @@ public:
     void UnmapPortAsync(std::uint16_t port);
     void RequestStop() noexcept { stop_requested_.store(true, std::memory_order_relaxed); }
 
-    [[nodiscard]] static std::array<std::byte, 12> BuildNatPmpMapRequest(
-        std::uint16_t internal_port,
-        std::uint16_t external_port,
-        std::uint32_t lifetime_sec,
-        bool tcp
-    ) noexcept;
+    [[nodiscard]] static std::array<std::byte, 12>
+    BuildNatPmpMapRequest(std::uint16_t internal_port, std::uint16_t external_port,
+                          std::uint32_t lifetime_sec, bool tcp) noexcept;
 
-    [[nodiscard]] static Result<NatPmpMapping> ParseNatPmpMapResponse(
-        std::span<const std::byte> data
-    );
+    [[nodiscard]] static Result<NatPmpMapping>
+    ParseNatPmpMapResponse(std::span<const std::byte> data);
 
 private:
     std::atomic<bool> stop_requested_{false};

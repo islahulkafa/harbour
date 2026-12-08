@@ -11,23 +11,11 @@
 
 namespace harbour {
 
-enum class EncryptionPolicy : std::uint8_t {
-    Disable = 0,
-    Prefer = 1,
-    Require = 2
-};
+enum class EncryptionPolicy : std::uint8_t { Disable = 0, Prefer = 1, Require = 2 };
 
-enum class ThemeMode : std::uint8_t {
-    System = 0,
-    Dark = 1,
-    Light = 2
-};
+enum class ThemeMode : std::uint8_t { System = 0, Dark = 1, Light = 2 };
 
-enum class TransportMode : std::uint8_t {
-    PreferUtp = 0,
-    TcpOnly = 1,
-    UtpOnly = 2
-};
+enum class TransportMode : std::uint8_t { PreferUtp = 0, TcpOnly = 1, UtpOnly = 2 };
 
 struct ProxySettings {
     bool enabled{false};
@@ -72,11 +60,7 @@ struct WatchFolderConfig {
     [[nodiscard]] bool operator==(const WatchFolderConfig&) const = default;
 };
 
-enum class ScheduleDays : std::uint8_t {
-    EveryDay = 0,
-    Weekdays = 1,
-    Weekends = 2
-};
+enum class ScheduleDays : std::uint8_t { EveryDay = 0, Weekdays = 1, Weekends = 2 };
 
 struct AltSpeedSettings {
     bool enabled{false};

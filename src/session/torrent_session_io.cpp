@@ -1,0 +1,384 @@
+﻿#include "session/torrent_session.hpp"
+
+#include <algorithm>
+#include <filesystem>
+
+#include "crypto/merkle_tree.hpp"
+
+namespace harbour {
+
+void TorrentSession::DeletePayloadFiles() const {
+    if (!meta_.has_value()) {
+        return;
+    }
+    std::error_code ec;
+    for (const auto& f : meta_->files) {
+        const std::filesystem::path p = save_path_ / f.relative_path;
+        std::filesystem::remove(p, ec);
+        std::filesystem::path cur = p.parent_path();
+        while (cur != save_path_ && cur.string().size() > save_path_.string().size()) {
+            if (!std::filesystem::is_empty(cur, ec) || ec) {
+                break;
+            }
+            std::filesystem::remove(cur, ec);
+            cur = cur.parent_path();
+        }
+    }
+    const std::filesystem::path parts_file =
+        save_path_ / ".harbour_parts" / (meta_->InfoHashHex() + ".parts");
+    std::filesystem::remove(parts_file, ec);
+    const std::filesystem::path parts_dir = save_path_ / ".harbour_parts";
+    if (std::filesystem::is_empty(parts_dir, ec) && !ec) {
+        std::filesystem::remove(parts_dir, ec);
+    }
+}
+
+void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
+    if (const auto* vr = std::get_if<DiskVerifyResult>(&comp)) {
+        if (!picker_)
+            return;
+        if (vr->passed) {
+            picker_->MarkPieceVerified(vr->piece);
+            BroadcastHave(vr->piece);
+            if (uses_incomplete_ext_) {
+                FinalizeCompletedFilesForPiece(vr->piece);
+            }
+            if (picker_->IsComplete() && state_ == TorrentState::Downloading) {
+                state_ = TorrentState::Seeding;
+                disk_->AsyncFlushTorrent(id_);
+                if (uses_incomplete_ext_) {
+                    pending_finalize_ = true;
+                    disk_->AsyncFinalizeTorrent(id_);
+                } else if (!final_save_path_.empty() && final_save_path_ != save_path_) {
+                    MoveStorage(final_save_path_);
+                } else {
+                    EmitCompletionNotice();
+                }
+            }
+        } else {
+            bool recovery_sent = false;
+            if (meta_.has_value() && meta_->HasV2() && !vr->block_hashes.empty() &&
+                !pending_block_recovery_.contains(vr->piece)) {
+                if (const auto fidx = meta_->FileIndexForPiece(vr->piece);
+                    fidx.has_value() && meta_->files[*fidx].pieces_root.has_value()) {
+                    const auto& file = meta_->files[*fidx];
+                    const std::uint32_t local_piece = vr->piece - file.first_piece;
+                    std::optional<Sha256Hash> expected_piece_root;
+                    if (file.length <= meta_->piece_length) {
+                        expected_piece_root = *file.pieces_root;
+                    } else if (const auto pl_it = meta_->piece_layers.find(*file.pieces_root);
+                               pl_it != meta_->piece_layers.end() &&
+                               local_piece < pl_it->second.size()) {
+                        expected_piece_root = pl_it->second[local_piece];
+                    }
+                    if (expected_piece_root.has_value()) {
+                        for (auto& [pid, p] : peers_) {
+                            if (p->State() == PeerState::Active && p->peer_supports_v2 &&
+                                p->PeerHasPiece(vr->piece)) {
+                                const std::uint32_t blocks_per_piece =
+                                    std::max(1U, meta_->piece_length / kMerkleBlockSize);
+                                const std::uint32_t req_len = NextPow2U32(
+                                    static_cast<std::uint32_t>(vr->block_hashes.size()));
+                                p->QueueMessage(WireHashRequest{*file.pieces_root, 0U,
+                                                                local_piece * blocks_per_piece,
+                                                                req_len, 0U});
+                                FlushAndUpdatePeer(*p);
+                                pending_block_recovery_.emplace(
+                                    vr->piece,
+                                    PendingBlockRecovery{
+                                        .piece = vr->piece,
+                                        .pieces_root = *file.pieces_root,
+                                        .expected_piece_root = *expected_piece_root,
+                                        .pad_to_piece_length = (file.length > meta_->piece_length),
+                                        .local_block_hashes = vr->block_hashes,
+                                        .peer_id = pid,
+                                        .sent_at = std::chrono::steady_clock::now()});
+                                recovery_sent = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!recovery_sent) {
+                picker_->MarkPieceFailed(vr->piece);
+                std::vector<std::uint64_t> ids;
+                for (const auto& [pid, _] : peers_)
+                    ids.push_back(pid);
+                for (std::uint64_t pid : ids) {
+                    if (auto it = peers_.find(pid); it != peers_.end()) {
+                        FillPipeline(*it->second);
+                        FlushAndUpdatePeer(*it->second);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    if (const auto* bhr = std::get_if<DiskBlockHashesResult>(&comp)) {
+        const auto req_it = outbound_block_hash_reqs_.find(bhr->request_tag);
+        if (req_it == outbound_block_hash_reqs_.end()) {
+            return;
+        }
+        const OutboundBlockHashReq req = req_it->second;
+        outbound_block_hash_reqs_.erase(req_it);
+        const auto pit = peers_.find(req.peer_id);
+        if (pit == peers_.end() || pit->second->State() != PeerState::Active) {
+            return;
+        }
+        if (!bhr->block_hashes.has_value() || bhr->block_hashes->empty()) {
+            pit->second->QueueMessage(
+                WireHashReject{req.pieces_root, 0U, req.index, req.length, req.proof_layers});
+            FlushAndUpdatePeer(*pit->second);
+            return;
+        }
+        auto hashes = *bhr->block_hashes;
+        const std::uint32_t span = NextPow2U32(static_cast<std::uint32_t>(hashes.size()));
+        while (hashes.size() < span) {
+            hashes.push_back(MerkleZeroHash(0U));
+        }
+        pit->second->QueueMessage(WireHashes{req.pieces_root, 0U, req.index, req.length,
+                                             req.proof_layers, std::move(hashes)});
+        FlushAndUpdatePeer(*pit->second);
+        return;
+    }
+
+    if (const auto* rr = std::get_if<DiskReadResult>(&comp)) {
+        if (!rr->data.has_value()) {
+            return;
+        }
+        const auto pit = peers_.find(rr->request_tag);
+        if (pit == peers_.end() || pit->second->State() != PeerState::Active ||
+            pit->second->am_choking) {
+            return;
+        }
+        const std::size_t n = rr->data->size();
+        pit->second->RecordUploadBytes(n);
+        uploaded_bytes_ += n;
+        pit->second->QueueMessage(WirePiece{rr->piece, rr->offset, *rr->data});
+        (void)pit->second->FlushSend();
+        (void)poller_->Update(pit->second->NativeHandle(), pit->second->DesiredPollEvents());
+        return;
+    }
+
+    if (const auto* cr = std::get_if<DiskCheckResult>(&comp)) {
+        if (!meta_.has_value() || !cr->have_pieces.has_value()) {
+            state_ = TorrentState::Error;
+            error_message_ = "Failed checking existing torrent files";
+            return;
+        }
+        picker_ = std::make_unique<PiecePicker>(*meta_, *cr->have_pieces, file_priorities_,
+                                                sequential_, first_last_piece_priority_);
+        if (!resume_after_check_) {
+            state_ = TorrentState::Paused;
+            announced_completed_ = picker_->IsComplete();
+            return;
+        }
+        state_ = picker_->IsComplete() ? TorrentState::Seeding : TorrentState::Downloading;
+        announced_completed_ = picker_->IsComplete();
+        std::vector<std::uint64_t> ids;
+        for (const auto& [pid, _] : peers_)
+            ids.push_back(pid);
+        for (std::uint64_t pid : ids) {
+            if (auto it = peers_.find(pid);
+                it != peers_.end() && it->second->State() == PeerState::Active) {
+                if (it->second->PeerHaveCount() > 0U) {
+                    picker_->AddPeerBitfield(it->second->PeerPieces());
+                }
+                SendBitfield(*it->second);
+                UpdateInterest(*it->second);
+                FillPipeline(*it->second);
+                FlushAndUpdatePeer(*it->second);
+            }
+        }
+        return;
+    }
+    if (const auto* fr = std::get_if<DiskFinalizeResult>(&comp)) {
+        if (fr->error.has_value()) {
+            state_ = TorrentState::Error;
+            error_message_ = fr->error->message;
+            return;
+        }
+        if (pending_finalize_) {
+            pending_finalize_ = false;
+            uses_incomplete_ext_ = false;
+            if (!final_save_path_.empty() && final_save_path_ != save_path_) {
+                MoveStorage(final_save_path_);
+            } else {
+                EmitCompletionNotice();
+            }
+        }
+        return;
+    }
+
+    if (const auto* mr = std::get_if<DiskMoveResult>(&comp)) {
+        if (mr->error.has_value()) {
+            state_ = TorrentState::Error;
+            error_message_ = mr->error->message;
+            return;
+        }
+        save_path_ = mr->new_save_path;
+        if (!final_save_path_.empty() && save_path_ == final_save_path_) {
+            final_save_path_.clear();
+        }
+        if (!resume_after_move_) {
+            state_ = TorrentState::Paused;
+        } else if (picker_ && picker_->IsComplete()) {
+            state_ = TorrentState::Seeding;
+            EmitCompletionNotice();
+        } else {
+            state_ = TorrentState::Downloading;
+            next_announce_ = std::chrono::steady_clock::now();
+        }
+        return;
+    }
+
+    if (const auto* rfr = std::get_if<DiskRenameFileResult>(&comp)) {
+        if (rfr->error.has_value()) {
+            error_message_ = rfr->error->message;
+            return;
+        }
+        if (meta_.has_value() && rfr->file_index < meta_->files.size()) {
+            meta_->files[rfr->file_index].relative_path = rfr->new_relative_path;
+            file_path_overrides_[rfr->file_index] = rfr->new_relative_path.generic_string();
+        }
+    }
+}
+
+void TorrentSession::OnTrackerResult(const TrackerAnnounceResult& res) {
+    if (res.response.has_value()) {
+        announce_interval_sec_ = std::max<std::uint32_t>(15U, res.response->interval_sec);
+        next_announce_ =
+            std::chrono::steady_clock::now() + std::chrono::seconds(announce_interval_sec_);
+        AddCandidatePeers(res.response->peers);
+        for (auto& ts : tracker_statuses_) {
+            if (ts.url == res.tracker_url) {
+                ts.status = "Working";
+                ts.seeders = res.response->seeders;
+                ts.leechers = res.response->leechers;
+                break;
+            }
+        }
+    } else {
+        next_announce_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        for (auto& ts : tracker_statuses_) {
+            if (ts.url == res.tracker_url) {
+                ts.status = res.response.error().message;
+                break;
+            }
+        }
+    }
+}
+
+void TorrentSession::RequestTrackerAnnounce(TrackerEvent event, std::uint16_t listen_port) {
+    if (tracker_tiers_.empty()) {
+        return;
+    }
+    TrackerAnnounceRequest req{};
+    req.info_hash = info_hash_;
+    req.peer_id = local_peer_id_;
+    req.port = listen_port;
+    req.uploaded = uploaded_bytes_;
+    req.downloaded = downloaded_bytes_;
+    req.left = ComputeLeftBytes();
+    req.event = event;
+    req.numwant = 50U;
+    trackers_->RequestAnnounce(id_, req);
+    if (const auto sec = SecondarySwarmHash(); sec.has_value()) {
+        req.info_hash = *sec;
+        trackers_->RequestAnnounce(id_, req);
+    }
+}
+
+std::uint64_t TorrentSession::ComputeLeftBytes() const noexcept {
+    if (!meta_.has_value() || !picker_) {
+        return 16384ULL;
+    }
+    const auto& have = picker_->HavePieces();
+    std::uint64_t left = 0ULL;
+    for (std::uint32_t i = 0; i < meta_->PieceCount(); ++i) {
+        if (!have[i]) {
+            left += meta_->PieceSize(i);
+        }
+    }
+    return left;
+}
+
+void TorrentSession::PumpWebSeeds(std::chrono::steady_clock::time_point now) {
+    if (web_seed_manager_ == nullptr || !meta_.has_value() || !picker_ ||
+        state_ != TorrentState::Downloading) {
+        return;
+    }
+    const std::uint32_t plen = meta_->piece_length;
+    if (plen == 0U) {
+        return;
+    }
+    for (auto& ws : web_seeds_) {
+        if (ws.in_flight || now < ws.retry_after) {
+            continue;
+        }
+        const bool throttled =
+            (dl_limiter_.LimitBytesPerSec() > 0ULL && dl_limiter_.TryConsume(0U) == 0U) ||
+            (global_dl_limiter_ != nullptr && global_dl_limiter_->LimitBytesPerSec() > 0ULL &&
+             global_dl_limiter_->TryConsume(0U) == 0U);
+        if (throttled) {
+            break;
+        }
+        auto piece = picker_->PickWholePieceForWebSeed(ws.virtual_peer_id);
+        if (!piece.has_value()) {
+            break;
+        }
+        ws.in_flight = true;
+        ws.active_piece = *piece;
+        ws.status = "Downloading";
+        web_seed_manager_->RequestPiece(id_, ws.url, *meta_, *piece);
+    }
+}
+
+void TorrentSession::OnWebSeedResult(const WebSeedPieceResult& res) {
+    auto it = std::ranges::find_if(web_seeds_, [&](const WebSeedEntry& e) {
+        return e.url == res.url && e.in_flight && e.active_piece == res.piece;
+    });
+    if (it == web_seeds_.end()) {
+        return;
+    }
+    it->in_flight = false;
+
+    if (!res.data.has_value() || !picker_ || !meta_.has_value() ||
+        state_ != TorrentState::Downloading) {
+        if (picker_) {
+            picker_->CancelPieceRequests(res.piece, it->virtual_peer_id);
+        }
+        it->status = res.data.has_value() ? "Idle" : res.data.error().message;
+        ++it->failures;
+        const std::uint32_t shift = std::min<std::uint32_t>(it->failures - 1U, 5U);
+        it->retry_after = std::chrono::steady_clock::now() + std::chrono::seconds(2U << shift);
+        return;
+    }
+
+    const auto& bytes = *res.data;
+    it->failures = 0U;
+    it->status = "Downloading";
+    it->downloaded_bytes += bytes.size();
+    it->bytes_window += bytes.size();
+    downloaded_bytes_ += bytes.size();
+    (void)AllowedDownloadBytes(bytes.size());
+
+    bool ready_verify = false;
+    for (std::uint32_t off = 0U; off < bytes.size(); off += kBlockSize) {
+        const std::uint32_t len =
+            std::min<std::uint32_t>(kBlockSize, static_cast<std::uint32_t>(bytes.size() - off));
+        std::vector<std::byte> block_vec(bytes.begin() + static_cast<std::ptrdiff_t>(off),
+                                         bytes.begin() + static_cast<std::ptrdiff_t>(off + len));
+        disk_->AsyncWriteBlock(id_, res.piece, off, std::move(block_vec));
+        if (picker_->MarkBlockReceived(res.piece, off)) {
+            ready_verify = true;
+        }
+    }
+    if (ready_verify) {
+        disk_->AsyncVerifyPiece(id_, res.piece);
+    }
+}
+
+} // namespace harbour

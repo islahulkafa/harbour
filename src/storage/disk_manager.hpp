@@ -76,6 +76,13 @@ struct DiskFinalizeResult {
     std::optional<Error> error;
 };
 
+struct DiskRenameFileResult {
+    TorrentId torrent_id{0};
+    std::size_t file_index{0};
+    std::filesystem::path new_relative_path;
+    std::optional<Error> error;
+};
+
 using DiskCompletion = std::variant<
     DiskWriteResult,
     DiskReadResult,
@@ -84,6 +91,7 @@ using DiskCompletion = std::variant<
     DiskFlushResult,
     DiskMoveResult,
     DiskFinalizeResult,
+    DiskRenameFileResult,
     DiskBlockHashesResult
 >;
 
@@ -142,6 +150,7 @@ public:
     void AsyncFinalizeFile(TorrentId id, std::size_t file_index);
     void AsyncFinalizeTorrent(TorrentId id);
     void AsyncMoveTorrent(TorrentId id, std::filesystem::path new_save_path);
+    void AsyncRenameFile(TorrentId id, std::size_t file_index, std::filesystem::path new_relative_path);
 
     [[nodiscard]] std::vector<DiskCompletion> PopCompletions();
 

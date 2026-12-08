@@ -20,7 +20,8 @@ public:
         TorrentMeta meta,
         std::vector<bool> initial_have,
         std::vector<FilePriority> priorities,
-        bool sequential = false
+        bool sequential = false,
+        bool first_last_piece_priority = false
     );
 
     void AddPeerBitfield(const std::vector<bool>& peer_pieces);
@@ -29,6 +30,10 @@ public:
 
     void SetFilePriorities(std::span<const FilePriority> priorities);
     void SetSequential(bool sequential) noexcept { sequential_ = sequential; }
+    void SetFirstLastPiecePriority(bool enabled);
+    [[nodiscard]] bool FirstLastPiecePriority() const noexcept {
+        return first_last_piece_priority_;
+    }
 
     [[nodiscard]] std::vector<BlockId> PickNextBlocks(
         std::uint64_t peer_id,
@@ -74,18 +79,22 @@ private:
 
     struct PieceState {
         bool wanted{true};
+        bool edge_priority{false};
         bool verifying{false};
         std::vector<BlockSlot> blocks;
         std::size_t received_count{0};
     };
 
     void RecomputeWantedCounts() noexcept;
+    void RecomputeEdgePriorities() noexcept;
 
     PieceMapper mapper_;
     std::vector<bool> have_;
     std::vector<std::uint32_t> availability_;
     std::vector<PieceState> pieces_;
+    std::vector<FilePriority> last_priorities_;
     bool sequential_{false};
+    bool first_last_piece_priority_{false};
     std::uint32_t wanted_count_{0};
     std::uint32_t have_wanted_count_{0};
 };

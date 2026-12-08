@@ -27,6 +27,7 @@
 #include "swarm/choker.hpp"
 #include "swarm/piece_picker.hpp"
 #include "swarm/rate_limiter.hpp"
+#include "swarm/super_seeder.hpp"
 #include "torrent/magnet_uri.hpp"
 #include "torrent/resume_data.hpp"
 #include "torrent/torrent_meta.hpp"
@@ -36,30 +37,25 @@ namespace harbour {
 
 class TorrentSession {
 public:
-    TorrentSession(
-        TorrentId id,
-        InfoHash info_hash,
-        std::string display_name,
-        std::filesystem::path save_path,
-        std::vector<std::vector<std::string>> tracker_tiers,
-        std::array<std::byte, 20> local_peer_id,
-        const SessionSettings& settings,
-        DiskManager& disk,
-        TrackerManager& trackers,
-        Poller& poller
-    );
+    TorrentSession(TorrentId id, InfoHash info_hash, std::string display_name,
+                   std::filesystem::path save_path,
+                   std::vector<std::vector<std::string>> tracker_tiers,
+                   std::array<std::byte, 20> local_peer_id, const SessionSettings& settings,
+                   DiskManager& disk, TrackerManager& trackers, Poller& poller);
 
-    void InitializeWithMeta(
-        TorrentMeta meta,
-        std::vector<FilePriority> priorities,
-        std::optional<ResumeData> resume = std::nullopt
-    );
+    void InitializeWithMeta(TorrentMeta meta, std::vector<FilePriority> priorities,
+                            std::optional<ResumeData> resume = std::nullopt);
 
     void Pause();
     void Resume();
     void SetQueued(bool queued);
     void SetFilePriorities(std::vector<FilePriority> priorities);
     void SetSequential(bool sequential);
+    void SetFirstLastPiecePriority(bool enabled);
+    void SetSuperSeeding(bool enabled);
+    void RenameDisplay(std::string new_name);
+    void RenameFile(std::size_t file_index, std::filesystem::path new_relative_path);
+    [[nodiscard]] Result<std::vector<std::byte>> ExportTorrentBytes() const;
     void ForceRecheck();
     void ForceReannounce(std::uint16_t listen_port);
     void MoveStorage(std::filesystem::path new_save_path);
@@ -73,9 +69,7 @@ public:
     [[nodiscard]] const std::vector<std::string>& Tags() const noexcept { return tags_; }
     [[nodiscard]] std::uint32_t QueuePosition() const noexcept { return queue_position_; }
     [[nodiscard]] bool IsUserPaused() const noexcept { return user_paused_; }
-    [[nodiscard]] bool IsSeedingStage() const noexcept {
-        return picker_ && picker_->IsComplete();
-    }
+    [[nodiscard]] bool IsSeedingStage() const noexcept { return picker_ && picker_->IsComplete(); }
     void SetUtpManager(UtpManager* utp_manager) noexcept { utp_manager_ = utp_manager; }
     void SetWebSeedManager(WebSeedManager* web_seed_manager) noexcept {
         web_seed_manager_ = web_seed_manager;
@@ -90,10 +84,8 @@ public:
     void AddManualPeer(const Endpoint& ep);
     void DisconnectPeersByIp(const IpAddress& ip);
     void OnWebSeedResult(const WebSeedPieceResult& res);
-    void SetIpFilter(
-        std::shared_ptr<const IpFilter> ip_filter,
-        std::atomic<std::uint64_t>* blocked_counter
-    ) noexcept {
+    void SetIpFilter(std::shared_ptr<const IpFilter> ip_filter,
+                     std::atomic<std::uint64_t>* blocked_counter) noexcept {
         ip_filter_ = std::move(ip_filter);
         blocked_counter_ = blocked_counter;
     }
@@ -104,12 +96,8 @@ public:
     void OnSocketReady(NativeSocketHandle handle, PollEvents events, std::uint16_t listen_port);
     void OnDiskCompletion(const DiskCompletion& comp);
     void OnTrackerResult(const TrackerAnnounceResult& res);
-    void OnTick(
-        std::chrono::steady_clock::time_point now,
-        std::uint16_t listen_port,
-        RateLimiter& global_dl_limiter,
-        RateLimiter& global_ul_limiter
-    );
+    void OnTick(std::chrono::steady_clock::time_point now, std::uint16_t listen_port,
+                RateLimiter& global_dl_limiter, RateLimiter& global_ul_limiter);
 
     [[nodiscard]] bool OwnsSocket(NativeSocketHandle handle) const noexcept;
     [[nodiscard]] TorrentId Id() const noexcept { return id_; }
@@ -118,17 +106,13 @@ public:
     [[nodiscard]] bool HasV2() const noexcept {
         return info_hash_v2_.has_value() || (meta_.has_value() && meta_->HasV2());
     }
-    void SetSwarmHashes(
-        std::optional<InfoHash> v1_hash,
-        std::optional<Sha256Hash> v2_hash
-    ) noexcept {
+    void SetSwarmHashes(std::optional<InfoHash> v1_hash,
+                        std::optional<Sha256Hash> v2_hash) noexcept {
         info_hash_v1_ = v1_hash;
         info_hash_v2_ = v2_hash;
     }
     [[nodiscard]] TorrentState State() const noexcept { return state_; }
-    [[nodiscard]] bool IsPrivate() const noexcept {
-        return meta_.has_value() && meta_->is_private;
-    }
+    [[nodiscard]] bool IsPrivate() const noexcept { return meta_.has_value() && meta_->is_private; }
     [[nodiscard]] const std::optional<TorrentMeta>& Meta() const noexcept { return meta_; }
     [[nodiscard]] std::size_t PeerCount() const noexcept { return peers_.size(); }
     [[nodiscard]] std::vector<Endpoint> ConnectedPeerEndpoints() const;
@@ -139,7 +123,8 @@ public:
 
 private:
     void StartOutgoingConnections();
-    void PumpVirtualTransports(std::chrono::steady_clock::time_point now, std::uint16_t listen_port);
+    void PumpVirtualTransports(std::chrono::steady_clock::time_point now,
+                               std::uint16_t listen_port);
     void PumpWebSeeds(std::chrono::steady_clock::time_point now);
     [[nodiscard]] std::size_t AllowedDownloadBytes(std::size_t desired) noexcept;
     [[nodiscard]] std::size_t AllowedUploadBytes(std::size_t desired) noexcept;
@@ -156,6 +141,8 @@ private:
     void FinalizeCompletedFilesForPiece(std::uint32_t piece);
     void InitMissingPieceLayers();
     void RequestMissingPieceLayers(PeerConnection& peer);
+    void MaybeOfferSuperSeedPiece(PeerConnection& peer);
+    void EnsureSuperSeederInitialized();
     void FlushAndUpdatePeer(PeerConnection& peer);
     void RemovePeer(std::uint64_t peer_id);
     void RequestTrackerAnnounce(TrackerEvent event, std::uint16_t listen_port);
@@ -185,12 +172,17 @@ private:
     std::optional<TorrentMeta> meta_;
     std::vector<FilePriority> file_priorities_;
     std::unique_ptr<PiecePicker> picker_;
+    std::unique_ptr<SuperSeeder> super_seeder_;
+    std::unordered_set<std::uint64_t> super_seeding_peers_;
+    std::map<std::size_t, std::string> file_path_overrides_;
     std::unique_ptr<MetadataFetcher> metadata_fetcher_;
     PexState pex_state_;
     Choker choker_;
     RateLimiter dl_limiter_;
     RateLimiter ul_limiter_;
     bool sequential_{false};
+    bool first_last_piece_priority_{false};
+    bool super_seeding_{false};
     bool user_paused_{false};
     bool resume_after_check_{true};
     bool resume_after_move_{true};
@@ -239,7 +231,8 @@ private:
     bool announced_completed_{false};
     std::chrono::steady_clock::time_point next_announce_{std::chrono::steady_clock::now()};
     std::chrono::steady_clock::time_point next_choke_{std::chrono::steady_clock::now()};
-    std::chrono::steady_clock::time_point next_pex_{std::chrono::steady_clock::now() + std::chrono::seconds(60)};
+    std::chrono::steady_clock::time_point next_pex_{std::chrono::steady_clock::now() +
+                                                    std::chrono::seconds(60)};
     std::chrono::steady_clock::time_point last_tick_{std::chrono::steady_clock::now()};
     std::uint32_t announce_interval_sec_{60};
 

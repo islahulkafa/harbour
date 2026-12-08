@@ -54,6 +54,7 @@ add_library(harbour_core STATIC
     peer/extension_protocol.cpp
     peer/mse_handshake.cpp
     swarm/piece_picker.cpp
+    swarm/super_seeder.cpp
     swarm/choker.cpp
     swarm/rate_limiter.cpp
     session/settings.cpp
@@ -61,7 +62,12 @@ add_library(harbour_core STATIC
     session/lsd_service.cpp
     session/port_mapper.cpp
     session/torrent_session.cpp
+    session/torrent_session_io.cpp
+    session/torrent_session_peers.cpp
+    session/torrent_session_wire.cpp
     session/session.cpp
+    session/session_commands.cpp
+    session/session_persistence.cpp
 )
 
 target_compile_features(harbour_core PUBLIC cxx_std_23)
@@ -87,10 +93,10 @@ target_link_libraries(harbour_cli
 )
 
 add_library(harbour_ui_layout STATIC
-    ui/theme.cpp
-    ui/ui_state.cpp
-    ui/yoga_node.cpp
-    ui/widget_state.cpp
+    ui/layout/theme.cpp
+    ui/layout/ui_state.cpp
+    ui/layout/yoga_node.cpp
+    ui/layout/widget_state.cpp
 )
 target_compile_features(harbour_ui_layout PUBLIC cxx_std_23)
 target_include_directories(harbour_ui_layout PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -105,20 +111,27 @@ target_link_libraries(harbour_ui_layout
 
 if(WIN32 AND HARBOUR_HAS_SKIA)
     add_executable(harbour WIN32
-        ui/win32_window.cpp
-        ui/d3d12_skia_backend.cpp
-        ui/icons.cpp
-        ui/widgets.cpp
-        ui/piece_heatmap.cpp
-        ui/speed_chart.cpp
-        ui/add_torrent_dialog.cpp
-        ui/create_torrent_dialog.cpp
-        ui/label_dialog.cpp
-        ui/remove_torrent_dialog.cpp
-        ui/settings_dialog.cpp
-        ui/torrent_options_dialog.cpp
-        ui/windows_integration.cpp
+        ui/platform/win32_window.cpp
+        ui/platform/d3d12_skia_backend.cpp
+        ui/platform/windows_integration.cpp
+        ui/widgets/icons.cpp
+        ui/widgets/widgets.cpp
+        ui/widgets/piece_heatmap.cpp
+        ui/widgets/speed_chart.cpp
+        ui/dialogs/about_dialog.cpp
+        ui/dialogs/add_torrent_dialog.cpp
+        ui/dialogs/create_torrent_dialog.cpp
+        ui/dialogs/label_dialog.cpp
+        ui/dialogs/remove_torrent_dialog.cpp
+        ui/dialogs/settings_dialog.cpp
+        ui/dialogs/settings_dialog_input.cpp
+        ui/dialogs/settings_dialog_tabs.cpp
+        ui/dialogs/torrent_options_dialog.cpp
         ui/app.cpp
+        ui/app_dialogs.cpp
+        ui/app_input.cpp
+        ui/app_menus.cpp
+        ui/app_render.cpp
         ui/main.cpp
     )
     target_compile_features(harbour PRIVATE cxx_std_23)

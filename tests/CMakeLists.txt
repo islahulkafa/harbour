@@ -20,6 +20,7 @@ set(UNIT_TEST_SOURCES
     unit/test_web_seed.cpp
     unit/test_automation.cpp
     unit/test_merkle_v2.cpp
+    unit/test_power_features.cpp
     unit/test_ui_layout.cpp
 )
 
@@ -53,6 +54,7 @@ set(INTEGRATION_TEST_SOURCES
     integration/test_protocol_controls.cpp
     integration/test_automation_workflows.cpp
     integration/test_bittorrent_v2.cpp
+    integration/test_power_features_integration.cpp
 )
 
 add_executable(integration_tests ${INTEGRATION_TEST_SOURCES})

@@ -1,0 +1,799 @@
+#include "ui/app.hpp"
+#include "ui/app_helpers.hpp"
+
+#include "platform/file.hpp"
+#include "torrent/torrent_meta.hpp"
+#include "ui/widgets/widgets.hpp"
+
+#include <algorithm>
+
+namespace harbour {
+using namespace ui_detail;
+
+void HarbourApp::OpenTorrentFromPath(const std::filesystem::path& path) {
+    if (!session_) {
+        return;
+    }
+    auto file = NativeFile::OpenReadOnly(path);
+    if (!file) {
+        return;
+    }
+    auto sz = file->Size();
+    if (!sz || *sz == 0 || *sz > (32ULL * 1024ULL * 1024ULL)) {
+        return;
+    }
+    std::vector<std::byte> bytes(static_cast<std::size_t>(*sz));
+    auto rd = file->ReadAt(0, bytes);
+    if (!rd || *rd != bytes.size()) {
+        return;
+    }
+    auto meta = ParseTorrentBytes(bytes);
+    if (!meta) {
+        return;
+    }
+    CloseSecondaryHost(add_host_);
+    const auto cur_cfg = session_->CurrentSettings();
+    add_dialog_.OpenTorrent(path, std::move(*meta), cur_cfg.download_dir, cur_cfg.categories);
+    ResetCursorBlink();
+
+    Win32Callbacks cb = MakeBaseDialogCallbacks(add_host_, add_dialog_);
+    cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
+        if (!down || btn != MouseButton::Left) {
+            return;
+        }
+        const float dpi = std::max(1.0F, add_host_.window.DpiScale());
+        auto pick_folder = [this]() {
+            return Win32Window::BrowseFolderDialog(add_host_.window.Hwnd());
+        };
+        add_dialog_.OnMouseDown(px / dpi, py / dpi, pick_folder);
+        ApplyPendingDialogSubmissions();
+        if (!add_dialog_.IsOpen()) {
+            CloseSecondaryHost(add_host_);
+            window_.RequestRedraw();
+        } else {
+            ResetCursorBlink();
+            add_host_.window.RequestRedraw();
+        }
+    };
+    cb.on_mouse_wheel = [this](float delta_y, float, float, bool) {
+        if (add_dialog_.OnMouseWheel(delta_y)) {
+            add_host_.window.RequestRedraw();
+        }
+    };
+    cb.on_key = [this](std::uint32_t vk, bool down, bool ctrl, bool shift, bool) {
+        if (!down) {
+            return;
+        }
+        auto get_clip = [this]() { return Win32Window::GetClipboardText(add_host_.window.Hwnd()); };
+        if (add_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+            ApplyPendingDialogSubmissions();
+            if (!add_dialog_.IsOpen()) {
+                CloseSecondaryHost(add_host_);
+                window_.RequestRedraw();
+            } else {
+                ResetCursorBlink();
+                add_host_.window.RequestRedraw();
+            }
+        }
+    };
+
+    if (EnsureSecondaryHost(add_host_, L"Add Torrent", 820, 460, std::move(cb), true)) {
+        RenderDialogHost(add_host_, add_dialog_);
+    }
+}
+
+void HarbourApp::OpenMagnetWindow(std::string initial_text) {
+    if (!session_) {
+        return;
+    }
+    CloseSecondaryHost(add_host_);
+    const auto cur_cfg = session_->CurrentSettings();
+    add_dialog_.OpenMagnet(cur_cfg.download_dir, std::move(initial_text), cur_cfg.categories);
+    ResetCursorBlink();
+
+    Win32Callbacks cb = MakeBaseDialogCallbacks(add_host_, add_dialog_);
+    cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
+        if (!down || btn != MouseButton::Left) {
+            return;
+        }
+        const float dpi = std::max(1.0F, add_host_.window.DpiScale());
+        auto pick_folder = [this]() {
+            return Win32Window::BrowseFolderDialog(add_host_.window.Hwnd());
+        };
+        add_dialog_.OnMouseDown(px / dpi, py / dpi, pick_folder);
+        ApplyPendingDialogSubmissions();
+        if (!add_dialog_.IsOpen()) {
+            CloseSecondaryHost(add_host_);
+            window_.RequestRedraw();
+        } else {
+            ResetCursorBlink();
+            add_host_.window.RequestRedraw();
+        }
+    };
+    cb.on_key = [this](std::uint32_t vk, bool down, bool ctrl, bool shift, bool) {
+        if (!down) {
+            return;
+        }
+        auto get_clip = [this]() { return Win32Window::GetClipboardText(add_host_.window.Hwnd()); };
+        if (add_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+            ApplyPendingDialogSubmissions();
+            if (!add_dialog_.IsOpen()) {
+                CloseSecondaryHost(add_host_);
+                window_.RequestRedraw();
+            } else {
+                ResetCursorBlink();
+                add_host_.window.RequestRedraw();
+            }
+        }
+    };
+
+    if (EnsureSecondaryHost(add_host_, L"Add Magnet", 820, 460, std::move(cb), true)) {
+        RenderDialogHost(add_host_, add_dialog_);
+    }
+}
+
+void HarbourApp::OpenSettingsWindow() {
+    if (!session_) {
+        return;
+    }
+    if (settings_host_.active && settings_host_.window.Hwnd() != nullptr) {
+        settings_host_.window.ShowAndRestore();
+        SetForegroundWindow(settings_host_.window.Hwnd());
+        settings_host_.window.RequestRedraw();
+        return;
+    }
+    auto cur = session_->CurrentSettings();
+    cur.theme_mode = theme_mode_;
+    cur.dark_theme = dark_theme_;
+    cur.close_to_tray = close_to_tray_;
+    pre_settings_theme_mode_ = theme_mode_;
+    const std::size_t filter_rules = snapshot_ ? snapshot_->ip_filter_rules : 0U;
+    settings_dialog_.Open(cur, AreShellAssociationsRegistered(), filter_rules);
+    ResetCursorBlink();
+
+    Win32Callbacks cb = MakeBaseDialogCallbacks(settings_host_, settings_dialog_);
+    cb.on_mouse_move = [this](float px, float py) {
+        const float dpi = std::max(1.0F, settings_host_.window.DpiScale());
+        const float lx = px / dpi;
+        const float ly = py / dpi;
+        if (settings_dialog_.OnMouseMove(lx, ly)) {
+            settings_host_.window.SetCursorShape(settings_dialog_.CursorForPoint(lx, ly));
+            if (settings_dialog_.HasPendingTooltip()) {
+                settings_host_.window.ScheduleHoverTimer(410);
+            } else {
+                settings_host_.window.CancelHoverTimer();
+            }
+            settings_host_.window.RequestRedraw();
+        }
+    };
+    cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
+        if (!down || btn != MouseButton::Left) {
+            return;
+        }
+        const float dpi = std::max(1.0F, settings_host_.window.DpiScale());
+        const ThemeMode was_mode = settings_dialog_.DraftThemeMode();
+        auto pick_folder = [this]() {
+            return Win32Window::BrowseFolderDialog(settings_host_.window.Hwnd());
+        };
+        auto pick_filter_file = [this]() {
+            return Win32Window::BrowseFileDialog(
+                settings_host_.window.Hwnd(), L"Select IP Blocklist File",
+                L"IP Blocklists (*.p2p;*.dat;*.txt)", L"*.p2p;*.dat;*.txt");
+        };
+        auto set_associations = [](bool enable) {
+            if (enable) {
+                (void)RegisterShellAssociations();
+            } else {
+                (void)UnregisterShellAssociations();
+            }
+            return AreShellAssociationsRegistered();
+        };
+        auto clear_banned = [this]() {
+            if (session_) {
+                session_->ClearBannedPeers();
+            }
+        };
+        settings_dialog_.OnMouseDown(px / dpi, py / dpi, pick_folder, pick_filter_file,
+                                     set_associations, clear_banned);
+        const bool saved = ApplyPendingDialogSubmissions();
+        if (!settings_dialog_.IsOpen()) {
+            if (!saved) {
+                ApplyThemeMode(pre_settings_theme_mode_);
+            }
+            CloseSecondaryHost(settings_host_);
+            window_.RequestRedraw();
+        } else {
+            if (settings_dialog_.DraftThemeMode() != was_mode) {
+                ApplyThemeMode(settings_dialog_.DraftThemeMode());
+            }
+            ResetCursorBlink();
+            RenderDialogHost(settings_host_, settings_dialog_);
+        }
+    };
+    cb.on_key = [this](std::uint32_t vk, bool down, bool ctrl, bool shift, bool) {
+        if (!down) {
+            return;
+        }
+        auto get_clip = [this]() {
+            return Win32Window::GetClipboardText(settings_host_.window.Hwnd());
+        };
+        if (settings_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+            const bool saved = ApplyPendingDialogSubmissions();
+            if (!settings_dialog_.IsOpen()) {
+                if (!saved) {
+                    ApplyThemeMode(pre_settings_theme_mode_);
+                }
+                CloseSecondaryHost(settings_host_);
+                window_.RequestRedraw();
+            } else {
+                ResetCursorBlink();
+                RenderDialogHost(settings_host_, settings_dialog_);
+            }
+        }
+    };
+    cb.on_close_requested = [this]() {
+        settings_dialog_.Close();
+        ApplyThemeMode(pre_settings_theme_mode_);
+        CloseSecondaryHost(settings_host_);
+        return true;
+    };
+
+    if (EnsureSecondaryHost(settings_host_, L"Settings", 620, 520, std::move(cb), false)) {
+        RenderDialogHost(settings_host_, settings_dialog_);
+    }
+}
+
+void HarbourApp::OpenCreateTorrentWindow() {
+    if (!session_) {
+        return;
+    }
+    if (create_host_.active && create_host_.window.Hwnd() != nullptr) {
+        create_host_.window.ShowAndRestore();
+        SetForegroundWindow(create_host_.window.Hwnd());
+        create_host_.window.RequestRedraw();
+        return;
+    }
+    create_dialog_.SetProgressWakeCallback([this]() {
+        if (create_host_.active && create_host_.window.Hwnd() != nullptr) {
+            create_host_.window.PostWake();
+        }
+    });
+    create_dialog_.Open();
+    ResetCursorBlink();
+
+    Win32Callbacks cb = MakeBaseDialogCallbacks(create_host_, create_dialog_);
+    cb.on_wake = [this]() {
+        ApplyPendingDialogSubmissions();
+        if (!create_dialog_.IsOpen() && create_host_.active) {
+            CloseSecondaryHost(create_host_);
+            window_.RequestRedraw();
+        } else if (create_host_.active) {
+            RenderDialogHost(create_host_, create_dialog_);
+        }
+    };
+    cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
+        if (!down || btn != MouseButton::Left) {
+            return;
+        }
+        const float dpi = std::max(1.0F, create_host_.window.DpiScale());
+        auto pick_file = [this]() {
+            return Win32Window::BrowseFileDialog(create_host_.window.Hwnd(), L"Select Source File",
+                                                 L"All Files (*.*)", L"*.*");
+        };
+        auto pick_folder = [this]() {
+            return Win32Window::BrowseFolderDialog(create_host_.window.Hwnd());
+        };
+        auto pick_save = [this](const std::wstring& def_name) {
+            return Win32Window::SaveTorrentFileDialog(create_host_.window.Hwnd(), def_name);
+        };
+        create_dialog_.OnMouseDown(px / dpi, py / dpi, pick_file, pick_folder, pick_save);
+        ApplyPendingDialogSubmissions();
+        if (!create_dialog_.IsOpen()) {
+            CloseSecondaryHost(create_host_);
+            window_.RequestRedraw();
+        } else {
+            ResetCursorBlink();
+            RenderDialogHost(create_host_, create_dialog_);
+        }
+    };
+    cb.on_key = [this](std::uint32_t vk, bool down, bool ctrl, bool shift, bool) {
+        if (!down) {
+            return;
+        }
+        auto get_clip = [this]() {
+            return Win32Window::GetClipboardText(create_host_.window.Hwnd());
+        };
+        if (create_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+            ApplyPendingDialogSubmissions();
+            if (!create_dialog_.IsOpen()) {
+                CloseSecondaryHost(create_host_);
+                window_.RequestRedraw();
+            } else {
+                ResetCursorBlink();
+                RenderDialogHost(create_host_, create_dialog_);
+            }
+        }
+    };
+
+    if (EnsureSecondaryHost(create_host_, L"Create Torrent", 560, 490, std::move(cb), false)) {
+        RenderDialogHost(create_host_, create_dialog_);
+    }
+}
+
+void HarbourApp::OpenLabelWindow(bool is_category) {
+    if (!session_) {
+        return;
+    }
+    CloseSecondaryHost(label_host_);
+    if (is_category) {
+        label_dialog_.OpenCategory();
+    } else {
+        label_dialog_.OpenTag();
+    }
+    ResetCursorBlink();
+
+    Win32Callbacks cb = MakeBaseDialogCallbacks(label_host_, label_dialog_);
+    cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
+        if (!down || btn != MouseButton::Left) {
+            return;
+        }
+        const float dpi = std::max(1.0F, label_host_.window.DpiScale());
+        auto pick_folder = [this]() {
+            return Win32Window::BrowseFolderDialog(label_host_.window.Hwnd());
+        };
+        label_dialog_.OnMouseDown(px / dpi, py / dpi, pick_folder);
+        ApplyPendingDialogSubmissions();
+        if (!label_dialog_.IsOpen()) {
+            CloseSecondaryHost(label_host_);
+            window_.RequestRedraw();
+        } else {
+            ResetCursorBlink();
+            RenderDialogHost(label_host_, label_dialog_);
+        }
+    };
+    cb.on_key = [this](std::uint32_t vk, bool down, bool ctrl, bool shift, bool) {
+        if (!down) {
+            return;
+        }
+        auto get_clip = [this]() {
+            return Win32Window::GetClipboardText(label_host_.window.Hwnd());
+        };
+        if (label_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+            ApplyPendingDialogSubmissions();
+            if (!label_dialog_.IsOpen()) {
+                CloseSecondaryHost(label_host_);
+                window_.RequestRedraw();
+            } else {
+                ResetCursorBlink();
+                RenderDialogHost(label_host_, label_dialog_);
+            }
+        }
+    };
+
+    const std::wstring title = is_category ? L"Add Category" : L"Add Tag";
+    const int height = is_category ? 204 : 152;
+    if (EnsureSecondaryHost(label_host_, title, 440, height, std::move(cb), false)) {
+        RenderDialogHost(label_host_, label_dialog_);
+    }
+}
+
+void HarbourApp::OpenRenameWindow(TorrentId torrent_id, std::string current_name,
+                                  std::optional<std::size_t> file_index) {
+    if (!session_) {
+        return;
+    }
+    CloseSecondaryHost(label_host_);
+    label_dialog_.OpenRename(std::move(current_name), torrent_id, file_index);
+    ResetCursorBlink();
+
+    Win32Callbacks cb = MakeBaseDialogCallbacks(label_host_, label_dialog_);
+    cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
+        if (!down || btn != MouseButton::Left) {
+            return;
+        }
+        const float dpi = std::max(1.0F, label_host_.window.DpiScale());
+        label_dialog_.OnMouseDown(px / dpi, py / dpi, {});
+        ApplyPendingDialogSubmissions();
+        if (!label_dialog_.IsOpen()) {
+            CloseSecondaryHost(label_host_);
+            window_.RequestRedraw();
+        } else {
+            ResetCursorBlink();
+            RenderDialogHost(label_host_, label_dialog_);
+        }
+    };
+    cb.on_key = [this](std::uint32_t vk, bool down, bool ctrl, bool shift, bool) {
+        if (!down) {
+            return;
+        }
+        auto get_clip = [this]() {
+            return Win32Window::GetClipboardText(label_host_.window.Hwnd());
+        };
+        if (label_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+            ApplyPendingDialogSubmissions();
+            if (!label_dialog_.IsOpen()) {
+                CloseSecondaryHost(label_host_);
+                window_.RequestRedraw();
+            } else {
+                ResetCursorBlink();
+                RenderDialogHost(label_host_, label_dialog_);
+            }
+        }
+    };
+
+    const std::wstring title = file_index.has_value() ? L"Rename File" : L"Rename Torrent";
+    if (EnsureSecondaryHost(label_host_, title, 440, 152, std::move(cb), false)) {
+        RenderDialogHost(label_host_, label_dialog_);
+    }
+}
+
+void HarbourApp::OpenOptionsWindow() {
+    if (!session_ || !snapshot_) {
+        return;
+    }
+    const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_);
+    if (sel == nullptr) {
+        return;
+    }
+    CloseSecondaryHost(options_host_);
+    options_dialog_.Open(*sel);
+    ResetCursorBlink();
+
+    Win32Callbacks cb = MakeBaseDialogCallbacks(options_host_, options_dialog_);
+    cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
+        if (!down || btn != MouseButton::Left) {
+            return;
+        }
+        const float dpi = std::max(1.0F, options_host_.window.DpiScale());
+        options_dialog_.OnMouseDown(px / dpi, py / dpi);
+        ApplyPendingDialogSubmissions();
+        if (!options_dialog_.IsOpen()) {
+            CloseSecondaryHost(options_host_);
+            window_.RequestRedraw();
+        } else {
+            ResetCursorBlink();
+            RenderDialogHost(options_host_, options_dialog_);
+        }
+    };
+    cb.on_mouse_wheel = [this](float delta_y, float, float, bool) {
+        if (options_dialog_.OnMouseWheel(delta_y)) {
+            options_host_.window.RequestRedraw();
+        }
+    };
+    cb.on_key = [this](std::uint32_t vk, bool down, bool ctrl, bool shift, bool) {
+        if (!down) {
+            return;
+        }
+        auto get_clip = [this]() {
+            return Win32Window::GetClipboardText(options_host_.window.Hwnd());
+        };
+        if (options_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+            ApplyPendingDialogSubmissions();
+            if (!options_dialog_.IsOpen()) {
+                CloseSecondaryHost(options_host_);
+                window_.RequestRedraw();
+            } else {
+                ResetCursorBlink();
+                RenderDialogHost(options_host_, options_dialog_);
+            }
+        }
+    };
+
+    if (EnsureSecondaryHost(options_host_, L"Torrent Options", 560, 450, std::move(cb), false)) {
+        RenderDialogHost(options_host_, options_dialog_);
+    }
+}
+
+bool HarbourApp::EnsureSecondaryHost(SecondaryHost& host, const std::wstring& title, int width,
+                                     int height, Win32Callbacks callbacks, bool resizable) {
+    if (host.active && host.window.Hwnd() != nullptr) {
+        host.window.SetWindowTitle(title);
+        host.window.SetDarkTitleBar(dark_theme_);
+        host.window.ShowAndRestore();
+        SetForegroundWindow(host.window.Hwnd());
+        return true;
+    }
+    Win32WindowOptions opts;
+    opts.is_main_window = false;
+    opts.resizable = resizable;
+    opts.owner = window_.Hwnd();
+    if (!host.window.Create(title, width, height, std::move(callbacks), opts)) {
+        return false;
+    }
+    host.window.SetDarkTitleBar(dark_theme_);
+    if (!host.backend.Initialize(host.window.Hwnd(), host.window.ClientWidth(),
+                                 host.window.ClientHeight())) {
+        host.window.Destroy();
+        return false;
+    }
+    host.active = true;
+    return true;
+}
+
+void HarbourApp::CloseSecondaryHost(SecondaryHost& host) noexcept {
+    if (!host.active && host.window.Hwnd() == nullptr) {
+        return;
+    }
+    host.active = false;
+    host.backend.Shutdown();
+    host.window.Destroy();
+}
+
+template <typename Dialog> void HarbourApp::RenderDialogHost(SecondaryHost& host, Dialog& dialog) {
+    if (!host.active || host.window.IsMinimized() || !dialog.IsOpen()) {
+        return;
+    }
+    SkCanvas* canvas = host.backend.BeginFrame();
+    if (canvas == nullptr) {
+        return;
+    }
+    const float dpi = std::max(1.0F, host.window.DpiScale());
+    const float logical_w = static_cast<float>(host.backend.Width()) / dpi;
+    const float logical_h = static_cast<float>(host.backend.Height()) / dpi;
+
+    canvas->save();
+    canvas->scale(dpi, dpi);
+    if constexpr (requires {
+                      dialog.Draw(canvas, logical_w, logical_h, font_body_, palette_,
+                                  cursor_visible_);
+                  }) {
+        dialog.Draw(canvas, logical_w, logical_h, font_body_, palette_, cursor_visible_);
+    } else {
+        dialog.Draw(canvas, logical_w, logical_h, font_body_, palette_);
+    }
+    canvas->restore();
+    host.backend.EndFrame();
+    if constexpr (requires { dialog.IsAnimating(); }) {
+        host.window.SetAnimationActive(dialog.IsAnimating());
+    }
+}
+
+template <typename Dialog>
+Win32Callbacks HarbourApp::MakeBaseDialogCallbacks(SecondaryHost& host, Dialog& dialog) {
+    Win32Callbacks cb;
+    cb.on_resize = [this, &host, &dialog](int w, int h, bool minimized) {
+        if (!minimized && host.active) {
+            host.backend.Resize(w, h);
+            RenderDialogHost(host, dialog);
+        }
+    };
+    cb.on_dpi_changed = [this, &host, &dialog](float) {
+        if (host.active) {
+            host.backend.Resize(host.window.ClientWidth(), host.window.ClientHeight());
+            RenderDialogHost(host, dialog);
+        }
+    };
+    cb.on_paint = [this, &host, &dialog]() { RenderDialogHost(host, dialog); };
+    if constexpr (requires(float dt) { dialog.StepAnimation(dt, animations_enabled_); }) {
+        cb.on_animation_tick = [this, &host, &dialog]() {
+            static auto prev = std::chrono::steady_clock::now();
+            const auto now = std::chrono::steady_clock::now();
+            const float dt = std::chrono::duration<float>(now - prev).count();
+            prev = now;
+            const bool active = dialog.StepAnimation(dt, animations_enabled_);
+            host.window.SetAnimationActive(active);
+            RenderDialogHost(host, dialog);
+        };
+    }
+    cb.on_mouse_move = [&host, &dialog](float px, float py) {
+        const float dpi = std::max(1.0F, host.window.DpiScale());
+        const float lx = px / dpi;
+        const float ly = py / dpi;
+        if (dialog.OnMouseMove(lx, ly)) {
+            host.window.SetCursorShape(dialog.CursorForPoint(lx, ly));
+            host.window.RequestRedraw();
+        }
+    };
+    if constexpr (requires(std::uint32_t cp) { dialog.OnChar(cp); }) {
+        cb.on_char = [this, &host, &dialog](std::uint32_t codepoint) {
+            if (dialog.OnChar(codepoint)) {
+                ResetCursorBlink();
+                host.window.RequestRedraw();
+            }
+        };
+    }
+    cb.on_close_requested = [this, &host, &dialog]() {
+        dialog.Close();
+        CloseSecondaryHost(host);
+        return true;
+    };
+    cb.on_destroyed = [&host]() { host.active = false; };
+    return cb;
+}
+
+void HarbourApp::OpenRemoveWindow(bool default_delete_files) {
+    if (!session_ || !snapshot_ || selected_ids_.empty()) {
+        return;
+    }
+    std::vector<TorrentId> ids;
+    std::string summary_name;
+    for (const auto& t : snapshot_->torrents) {
+        if (selected_ids_.contains(t.id)) {
+            if (summary_name.empty()) {
+                summary_name = t.name;
+            }
+            ids.push_back(t.id);
+        }
+    }
+    if (ids.empty()) {
+        return;
+    }
+    CloseSecondaryHost(remove_host_);
+    remove_dialog_.Open(std::move(ids), std::move(summary_name), default_delete_files);
+
+    Win32Callbacks cb = MakeBaseDialogCallbacks(remove_host_, remove_dialog_);
+    cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
+        if (!down || btn != MouseButton::Left) {
+            return;
+        }
+        const float dpi = std::max(1.0F, remove_host_.window.DpiScale());
+        remove_dialog_.OnMouseDown(px / dpi, py / dpi);
+        ApplyPendingDialogSubmissions();
+        if (!remove_dialog_.IsOpen()) {
+            CloseSecondaryHost(remove_host_);
+            window_.RequestRedraw();
+        } else {
+            remove_host_.window.RequestRedraw();
+        }
+    };
+    cb.on_key = [this](std::uint32_t vk, bool down, bool, bool, bool) {
+        if (!down) {
+            return;
+        }
+        if (remove_dialog_.OnKeyDown(vk)) {
+            ApplyPendingDialogSubmissions();
+            if (!remove_dialog_.IsOpen()) {
+                CloseSecondaryHost(remove_host_);
+                window_.RequestRedraw();
+            } else {
+                remove_host_.window.RequestRedraw();
+            }
+        }
+    };
+
+    if (EnsureSecondaryHost(remove_host_, L"Remove Torrent", 420, 160, std::move(cb), false)) {
+        SetForegroundWindow(remove_host_.window.Hwnd());
+        RenderDialogHost(remove_host_, remove_dialog_);
+    }
+}
+
+void HarbourApp::OpenAboutWindow() {
+    CloseSecondaryHost(about_host_);
+    about_dialog_.Open();
+
+    Win32Callbacks cb;
+    cb.on_resize = [this](int w, int h, bool minimized) {
+        if (!minimized && about_host_.active) {
+            about_host_.backend.Resize(w, h);
+            RenderAboutWindow();
+        }
+    };
+    cb.on_dpi_changed = [this](float) {
+        if (about_host_.active) {
+            about_host_.backend.Resize(about_host_.window.ClientWidth(),
+                                       about_host_.window.ClientHeight());
+            RenderAboutWindow();
+        }
+    };
+    cb.on_paint = [this]() { RenderAboutWindow(); };
+    cb.on_mouse_move = [this](float px, float py) {
+        const float dpi = std::max(1.0F, about_host_.window.DpiScale());
+        const float lx = px / dpi;
+        const float ly = py / dpi;
+        if (about_dialog_.OnMouseMove(lx, ly)) {
+            about_host_.window.SetCursorShape(about_dialog_.CursorForPoint(lx, ly));
+            about_host_.window.RequestRedraw();
+        }
+    };
+    cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
+        if (!down || btn != MouseButton::Left) {
+            return;
+        }
+        const float dpi = std::max(1.0F, about_host_.window.DpiScale());
+        if (about_dialog_.OnMouseDown(px / dpi, py / dpi)) {
+            CloseSecondaryHost(about_host_);
+        }
+    };
+    cb.on_key = [this](std::uint32_t vk, bool down, bool, bool, bool) {
+        if (down && about_dialog_.OnKeyDown(vk)) {
+            CloseSecondaryHost(about_host_);
+        }
+    };
+    cb.on_close_requested = [this]() {
+        about_dialog_.Close();
+        CloseSecondaryHost(about_host_);
+        return true;
+    };
+    cb.on_destroyed = [this]() { about_host_.active = false; };
+
+    if (EnsureSecondaryHost(about_host_, L"About Harbour", 400, 210, std::move(cb), false)) {
+        RenderAboutWindow();
+    }
+}
+
+void HarbourApp::RenderAboutWindow() {
+    if (!about_host_.active || about_host_.window.IsMinimized() || !about_dialog_.IsOpen()) {
+        return;
+    }
+    SkCanvas* canvas = about_host_.backend.BeginFrame();
+    if (canvas == nullptr) {
+        return;
+    }
+    const float dpi = std::max(1.0F, about_host_.window.DpiScale());
+    const float w = static_cast<float>(about_host_.backend.Width()) / dpi;
+    const float h = static_cast<float>(about_host_.backend.Height()) / dpi;
+
+    canvas->save();
+    canvas->scale(dpi, dpi);
+    about_dialog_.Draw(canvas, w, h, font_header_, font_body_, font_small_, palette_);
+    canvas->restore();
+    about_host_.backend.EndFrame();
+}
+
+bool HarbourApp::ApplyPendingDialogSubmissions() {
+    if (!session_) {
+        return false;
+    }
+    bool settings_saved = false;
+    if (auto sub = add_dialog_.TakeSubmission()) {
+        if (sub->is_magnet) {
+            if (auto res = session_->AddMagnet(sub->magnet_uri, sub->save_dir, sub->category)) {
+                selected_ids_.clear();
+                selected_ids_.insert(*res);
+            }
+        } else {
+            if (auto res = session_->AddTorrentFile(sub->torrent_path, sub->save_dir,
+                                                    sub->priorities, sub->category)) {
+                selected_ids_.clear();
+                selected_ids_.insert(*res);
+            }
+        }
+    }
+    if (auto csub = create_dialog_.TakeSubmission()) {
+        if (csub->start_seeding) {
+            if (auto res = session_->AddTorrentBytes(csub->torrent_bytes, csub->source_save_dir)) {
+                selected_ids_.clear();
+                selected_ids_.insert(*res);
+            }
+        }
+    }
+    if (auto lsub = label_dialog_.TakeSubmission()) {
+        if (lsub->mode == LabelDialogMode::Category) {
+            session_->AddCategory(
+                CategoryConfig{std::move(lsub->name), std::move(lsub->save_path)});
+        } else if (lsub->mode == LabelDialogMode::Tag) {
+            session_->AddGlobalTag(std::move(lsub->name));
+        } else if (lsub->mode == LabelDialogMode::RenameTorrent) {
+            session_->RenameTorrent(lsub->torrent_id, std::move(lsub->name));
+        } else if (lsub->mode == LabelDialogMode::RenameFile && lsub->file_index.has_value()) {
+            session_->RenameTorrentFile(lsub->torrent_id, *lsub->file_index, std::move(lsub->name));
+        }
+    }
+    if (auto osub = options_dialog_.TakeSubmission()) {
+        session_->SetTorrentRateLimits(osub->torrent_id, osub->download_limit_bps,
+                                       osub->upload_limit_bps);
+        session_->SetTorrentSeedingOverrides(osub->torrent_id, osub->seed_ratio_override,
+                                             osub->seed_time_override_minutes);
+        session_->SetTorrentTrackers(osub->torrent_id, std::move(osub->trackers));
+        session_->SetTorrentWebSeeds(osub->torrent_id, std::move(osub->web_seeds));
+        if (osub->manual_peer.has_value()) {
+            session_->AddTorrentPeer(osub->torrent_id, *osub->manual_peer);
+        }
+    }
+    if (auto cfg = settings_dialog_.TakeSavedSettings()) {
+        close_to_tray_ = cfg->close_to_tray;
+        ApplyThemeMode(cfg->theme_mode);
+        cfg->dark_theme = dark_theme_;
+        session_->UpdateSettings(std::move(*cfg));
+        settings_saved = true;
+    }
+    if (auto dec = remove_dialog_.TakeDecision()) {
+        for (TorrentId id : dec->ids) {
+            session_->RemoveTorrent(id, dec->delete_files);
+            selected_ids_.erase(id);
+        }
+    }
+    return settings_saved;
+}
+
+} // namespace harbour

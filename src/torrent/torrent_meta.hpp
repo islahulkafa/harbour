@@ -78,5 +78,6 @@ struct TorrentMeta {
 [[nodiscard]] std::string ToHex(std::span<const std::byte> bytes);
 [[nodiscard]] Result<TorrentMeta> ParseTorrentBytes(std::span<const std::byte> data);
 [[nodiscard]] Result<TorrentMeta> ParseInfoDictionary(std::span<const std::byte> raw_info);
+[[nodiscard]] Result<std::vector<std::byte>> ExportTorrentBytes(const TorrentMeta& meta);
 
 } // namespace harbour

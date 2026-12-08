@@ -39,6 +39,9 @@ struct ResumeData {
     std::int32_t seed_time_override_minutes{-1};
     std::string final_save_path;
     bool uses_incomplete_ext{false};
+    bool first_last_piece_priority{false};
+    bool super_seeding{false};
+    std::map<std::size_t, std::string> file_path_overrides;
 };
 
 [[nodiscard]] std::vector<std::byte> EncodeResumeData(const ResumeData& resume);

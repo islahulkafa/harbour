@@ -1,5 +1,5 @@
-#include "ui/app.hpp"
-#include "ui/windows_integration.hpp"
+﻿#include "ui/app.hpp"
+#include "ui/platform/windows_integration.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -24,14 +24,12 @@ namespace {
     }
     for (int i = 1; i < argc; ++i) {
         const std::wstring_view w(argv[i]);
-        const int needed = WideCharToMultiByte(
-            CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr
-        );
+        const int needed = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                                               nullptr, 0, nullptr, nullptr);
         if (needed > 0) {
             std::string s(static_cast<std::size_t>(needed), '\0');
-            WideCharToMultiByte(
-                CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), needed, nullptr, nullptr
-            );
+            WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), needed,
+                                nullptr, nullptr);
             args.push_back(std::move(s));
         }
     }

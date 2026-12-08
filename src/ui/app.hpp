@@ -1,24 +1,25 @@
-#pragma once
+﻿#pragma once
 
 #include "session/session.hpp"
 #include "session/snapshot.hpp"
-#include "ui/add_torrent_dialog.hpp"
-#include "ui/animation.hpp"
-#include "ui/create_torrent_dialog.hpp"
-#include "ui/d3d12_skia_backend.hpp"
-#include "ui/icons.hpp"
-#include "ui/label_dialog.hpp"
-#include "ui/remove_torrent_dialog.hpp"
-#include "ui/settings_dialog.hpp"
-#include "ui/torrent_options_dialog.hpp"
-#include "ui/speed_chart.hpp"
-#include "ui/theme.hpp"
-#include "ui/ui_state.hpp"
-#include "ui/widgets.hpp"
-#include "ui/windows_integration.hpp"
-#include "ui/widget_state.hpp"
-#include "ui/win32_window.hpp"
-#include "ui/yoga_node.hpp"
+#include "ui/dialogs/about_dialog.hpp"
+#include "ui/dialogs/add_torrent_dialog.hpp"
+#include "ui/dialogs/create_torrent_dialog.hpp"
+#include "ui/dialogs/label_dialog.hpp"
+#include "ui/dialogs/remove_torrent_dialog.hpp"
+#include "ui/dialogs/settings_dialog.hpp"
+#include "ui/dialogs/torrent_options_dialog.hpp"
+#include "ui/layout/animation.hpp"
+#include "ui/layout/theme.hpp"
+#include "ui/layout/ui_state.hpp"
+#include "ui/layout/widget_state.hpp"
+#include "ui/layout/yoga_node.hpp"
+#include "ui/platform/d3d12_skia_backend.hpp"
+#include "ui/platform/win32_window.hpp"
+#include "ui/platform/windows_integration.hpp"
+#include "ui/widgets/icons.hpp"
+#include "ui/widgets/speed_chart.hpp"
+#include "ui/widgets/widgets.hpp"
 
 #include "include/core/SkFont.h"
 #include "include/core/SkRect.h"
@@ -110,14 +111,8 @@ private:
     void OpenMenuDropdown(std::size_t menu_idx);
 
     void OnMouseMove(float phys_x, float phys_y);
-    void OnMouseButton(
-        MouseButton btn,
-        bool down,
-        float phys_x,
-        float phys_y,
-        bool ctrl,
-        bool shift
-    );
+    void OnMouseButton(MouseButton btn, bool down, float phys_x, float phys_y, bool ctrl,
+                       bool shift);
     void OnMouseWheel(float delta_y, float phys_x, float phys_y, bool ctrl);
     void OnKey(std::uint32_t vk, bool down, bool ctrl, bool shift, bool alt);
     void OnChar(std::uint32_t codepoint);
@@ -129,24 +124,19 @@ private:
     void OpenMagnetWindow(std::string initial_text = {});
     void OpenCreateTorrentWindow();
     void OpenLabelWindow(bool is_category);
+    void OpenRenameWindow(TorrentId torrent_id, std::string current_name,
+                          std::optional<std::size_t> file_index = std::nullopt);
     void OpenOptionsWindow();
     void OpenSettingsWindow();
     void OpenRemoveWindow(bool default_delete_files);
-    bool EnsureSecondaryHost(
-        SecondaryHost& host,
-        const std::wstring& title,
-        int width,
-        int height,
-        Win32Callbacks callbacks,
-        bool resizable
-    );
+    bool EnsureSecondaryHost(SecondaryHost& host, const std::wstring& title, int width, int height,
+                             Win32Callbacks callbacks, bool resizable);
     void CloseSecondaryHost(SecondaryHost& host) noexcept;
-    void RenderAddWindow();
-    void RenderCreateWindow();
-    void RenderLabelWindow();
-    void RenderOptionsWindow();
-    void RenderSettingsWindow();
-    void RenderRemoveWindow();
+    template <typename Dialog> void RenderDialogHost(SecondaryHost& host, Dialog& dialog);
+    template <typename Dialog>
+    Win32Callbacks MakeBaseDialogCallbacks(SecondaryHost& host, Dialog& dialog);
+    void OpenAboutWindow();
+    void RenderAboutWindow();
     void OpenHeaderColumnMenu(float x, float y);
     void OpenRowContextMenu(float x, float y);
     void ScrollTableRowIntoView(std::size_t row_idx) noexcept;
@@ -159,12 +149,9 @@ private:
     void ResumeSelected();
     void RemoveSelected(bool delete_files);
     void ExecuteContextAction(int action);
-    [[nodiscard]] std::vector<const TorrentSnapshot*> FilteredAndSortedRows(
-        const SessionSnapshot& snap
-    ) const;
-    [[nodiscard]] const TorrentSnapshot* PrimarySelectedTorrent(
-        const SessionSnapshot& snap
-    ) const;
+    [[nodiscard]] std::vector<const TorrentSnapshot*>
+    FilteredAndSortedRows(const SessionSnapshot& snap) const;
+    [[nodiscard]] const TorrentSnapshot* PrimarySelectedTorrent(const SessionSnapshot& snap) const;
     bool ApplyPendingDialogSubmissions();
 
     Win32Window window_;
@@ -237,13 +224,11 @@ private:
     std::string active_tracker_;
 
     ScrollState table_scroll_;
-    std::vector<float> col_widths_{
-        36.0F, 240.0F, 76.0F, 124.0F, 96.0F, 72.0F, 72.0F, 84.0F, 84.0F, 64.0F, 52.0F, 84.0F
-    };
+    std::vector<float> col_widths_{36.0F, 240.0F, 76.0F, 124.0F, 96.0F, 72.0F,
+                                   72.0F, 84.0F,  84.0F, 64.0F,  52.0F, 84.0F};
     std::array<float, 12> custom_col_widths_{};
-    std::array<bool, 12> visible_cols_{
-        true, true, true, true, true, true, true, true, true, true, true, true
-    };
+    std::array<bool, 12> visible_cols_{true, true, true, true, true, true,
+                                       true, true, true, true, true, true};
     std::optional<std::size_t> resizing_col_;
     float resize_start_x_{0.0F};
     float resize_start_width_{0.0F};
@@ -261,9 +246,13 @@ private:
     std::array<SkRect, 6> inspector_tab_rects_{};
     SkRect inspector_tab_bar_rect_{};
     SkRect inspector_seq_checkbox_rect_{};
+    SkRect inspector_first_last_rect_{};
+    SkRect inspector_super_seed_rect_{};
     ScrollState inspector_scroll_;
     std::vector<SkRect> file_checkbox_rects_;
     std::vector<SkRect> file_priority_rects_;
+    std::vector<SkRect> file_row_rects_;
+    std::optional<std::size_t> context_file_index_;
     std::vector<SidebarLabelItem> peer_row_rects_;
     std::string context_peer_address_;
 
@@ -281,6 +270,8 @@ private:
     AnimatedFloat tooltip_fade_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
     AnimatedFloat context_menu_reveal_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
     AnimatedFloat seq_checkbox_anim_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
+    AnimatedFloat first_last_anim_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
+    AnimatedFloat super_seed_anim_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
     std::vector<AnimatedFloat> file_check_anims_;
     std::optional<TorrentId> file_anim_torrent_id_;
 
@@ -296,12 +287,14 @@ private:
     TorrentOptionsDialog options_dialog_;
     SettingsDialog settings_dialog_;
     RemoveTorrentDialog remove_dialog_;
+    AboutDialog about_dialog_;
     SecondaryHost add_host_;
     SecondaryHost create_host_;
     SecondaryHost label_host_;
     SecondaryHost options_host_;
     SecondaryHost settings_host_;
     SecondaryHost remove_host_;
+    SecondaryHost about_host_;
     std::filesystem::path ui_state_path_;
 
     float mouse_x_{-1.0F};

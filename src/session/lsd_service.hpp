@@ -28,17 +28,13 @@ public:
     void Announce(std::uint16_t listen_port, std::span<const InfoHash> public_hashes);
     [[nodiscard]] std::vector<std::pair<InfoHash, Endpoint>> OnReadable();
 
-    [[nodiscard]] static std::vector<std::byte> BuildAnnouncePacket(
-        std::uint16_t listen_port,
-        std::span<const InfoHash> hashes,
-        std::string_view cookie
-    );
+    [[nodiscard]] static std::vector<std::byte>
+    BuildAnnouncePacket(std::uint16_t listen_port, std::span<const InfoHash> hashes,
+                        std::string_view cookie);
 
-    [[nodiscard]] static std::vector<std::pair<InfoHash, Endpoint>> ParseAnnouncePacket(
-        std::span<const std::byte> data,
-        const IpAddress& source_ip,
-        std::string_view local_cookie
-    );
+    [[nodiscard]] static std::vector<std::pair<InfoHash, Endpoint>>
+    ParseAnnouncePacket(std::span<const std::byte> data, const IpAddress& source_ip,
+                        std::string_view local_cookie);
 
 private:
     LsdService(NativeSocket socket, std::string cookie);

@@ -6,6 +6,58 @@ namespace harbour {
 
 PieceMapper::PieceMapper(TorrentMeta meta) : meta_(std::move(meta)) {}
 
+Result<std::filesystem::path> ValidateSafeRelativePath(std::string_view rel_path) {
+    if (rel_path.empty()) {
+        return MakeError(ErrorCode::InvalidArgument, "File path cannot be empty");
+    }
+    if (rel_path.front() == '/' || rel_path.front() == '\\' || rel_path.find(':') != std::string_view::npos) {
+        return MakeError(ErrorCode::InvalidArgument, "Absolute or drive-qualified file paths are not allowed");
+    }
+    std::filesystem::path out;
+    std::size_t pos = 0;
+    while (pos <= rel_path.size()) {
+        const std::size_t next = rel_path.find_first_of("/\\", pos);
+        const std::size_t end = (next == std::string_view::npos) ? rel_path.size() : next;
+        const std::string_view seg = rel_path.substr(pos, end - pos);
+        if (seg.empty() || seg == "." || seg == "..") {
+            return MakeError(ErrorCode::InvalidArgument, "File path contains invalid or traversal segment");
+        }
+        for (unsigned char ch : seg) {
+            if (ch < 0x20U || ch == '<' || ch == '>' || ch == '"' || ch == '|' || ch == '?' || ch == '*') {
+                return MakeError(ErrorCode::InvalidArgument, "File path contains forbidden characters");
+            }
+        }
+        out /= std::string(seg);
+        if (next == std::string_view::npos) {
+            break;
+        }
+        pos = next + 1U;
+    }
+    return out;
+}
+
+Result<void> PieceMapper::UpdateFilePath(
+    std::size_t file_index,
+    std::filesystem::path new_relative_path
+) {
+    if (file_index >= meta_.files.size() || meta_.files[file_index].is_pad) {
+        return MakeError(ErrorCode::InvalidArgument, "Invalid target file index");
+    }
+    auto validated = ValidateSafeRelativePath(new_relative_path.generic_string());
+    if (!validated) {
+        return std::unexpected(validated.error());
+    }
+    new_relative_path = std::move(*validated);
+    for (std::size_t i = 0; i < meta_.files.size(); ++i) {
+        if (i != file_index && !meta_.files[i].is_pad &&
+            meta_.files[i].relative_path == new_relative_path) {
+            return MakeError(ErrorCode::InvalidArgument, "A file with that path already exists in torrent");
+        }
+    }
+    meta_.files[file_index].relative_path = std::move(new_relative_path);
+    return {};
+}
+
 std::vector<FileSlice> PieceMapper::MapPieceRange(
     std::uint32_t piece,
     std::uint32_t offset,

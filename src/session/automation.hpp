@@ -22,11 +22,8 @@ public:
     [[nodiscard]] bool Evaluate(std::chrono::system_clock::time_point now) noexcept;
     [[nodiscard]] bool IsAltSpeedActive() const noexcept { return active_; }
 
-    [[nodiscard]] static bool IsScheduleActive(
-        const AltSpeedSettings& cfg,
-        int weekday_0_sun,
-        int minute_of_day
-    ) noexcept;
+    [[nodiscard]] static bool IsScheduleActive(const AltSpeedSettings& cfg, int weekday_0_sun,
+                                               int minute_of_day) noexcept;
 
 private:
     AltSpeedSettings settings_{};
@@ -38,16 +35,11 @@ private:
 
 class WatchFolderScanner {
 public:
-    using AddTorrentFn = std::function<bool(
-        const std::vector<std::byte>& bytes,
-        std::filesystem::path save_path,
-        std::string category
-    )>;
+    using AddTorrentFn = std::function<bool(const std::vector<std::byte>& bytes,
+                                            std::filesystem::path save_path, std::string category)>;
 
-    [[nodiscard]] static std::size_t ScanOnce(
-        const std::vector<WatchFolderConfig>& folders,
-        const AddTorrentFn& add_fn
-    );
+    [[nodiscard]] static std::size_t ScanOnce(const std::vector<WatchFolderConfig>& folders,
+                                              const AddTorrentFn& add_fn);
 };
 
 class CompletionCommandRunner {
@@ -63,10 +55,8 @@ public:
     void RequestStop() noexcept { stop_requested_.store(true, std::memory_order_relaxed); }
     void RunAsync(std::string command_template, const CompletionNotice& notice);
 
-    [[nodiscard]] static std::string ExpandCommandTemplate(
-        std::string_view tmpl,
-        const CompletionNotice& notice
-    );
+    [[nodiscard]] static std::string ExpandCommandTemplate(std::string_view tmpl,
+                                                           const CompletionNotice& notice);
 
 private:
     std::atomic<bool> stop_requested_{false};

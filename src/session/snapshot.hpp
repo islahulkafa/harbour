@@ -11,15 +11,7 @@
 
 namespace harbour {
 
-enum class TorrentState {
-    Checking,
-    FetchingMetadata,
-    Downloading,
-    Seeding,
-    Queued,
-    Paused,
-    Error
-};
+enum class TorrentState { Checking, FetchingMetadata, Downloading, Seeding, Queued, Paused, Error };
 
 struct PeerSnapshot {
     std::string address;
@@ -83,6 +75,8 @@ struct TorrentSnapshot {
     std::uint32_t piece_length{0};
     bool is_private{false};
     bool sequential{false};
+    bool first_last_piece_priority{false};
+    bool super_seeding{false};
     std::string category;
     std::vector<std::string> tags;
     std::uint32_t queue_position{0};

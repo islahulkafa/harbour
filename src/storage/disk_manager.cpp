@@ -738,6 +738,90 @@ void DiskManager::AsyncFinalizeTorrent(TorrentId id) {
     });
 }
 
+void DiskManager::AsyncRenameFile(
+    TorrentId id,
+    std::size_t file_index,
+    std::filesystem::path new_relative_path
+) {
+    pool_.Enqueue([this, id, file_index, dst_rel = std::move(new_relative_path)]() mutable {
+        std::shared_ptr<TorrentStorage> st;
+        {
+            std::scoped_lock lock(registry_mutex_);
+            if (auto it = torrents_.find(id); it != torrents_.end()) {
+                st = it->second;
+            }
+        }
+        if (!st) {
+            return;
+        }
+        if (file_index >= st->mapper.Meta().files.size() || st->mapper.Meta().files[file_index].is_pad) {
+            PushCompletion(DiskRenameFileResult{
+                id, file_index, std::move(dst_rel), Error{ErrorCode::InvalidArgument, "Invalid file index"}
+            });
+            return;
+        }
+
+        const auto dirty = st->cache.DrainDirty();
+        for (const auto& blk : dirty) {
+            if (auto wr = WriteRangeToStorage(*st, blk.piece, blk.offset, blk.data); !wr) {
+                PushCompletion(DiskRenameFileResult{id, file_index, std::move(dst_rel), wr.error()});
+                return;
+            }
+        }
+
+        if (file_index < st->files.size() && st->files[file_index].has_value()) {
+            (void)st->files[file_index]->Flush();
+            st->files[file_index].reset();
+        }
+
+        const std::filesystem::path old_rel = st->mapper.Meta().files[file_index].relative_path;
+        if (auto upd = st->mapper.UpdateFilePath(file_index, dst_rel); !upd) {
+            PushCompletion(DiskRenameFileResult{id, file_index, std::move(dst_rel), upd.error()});
+            return;
+        }
+
+        const bool use_inc =
+            st->use_incomplete_ext && file_index < st->file_finalized.size() && !st->file_finalized[file_index];
+        std::filesystem::path src = st->save_path / old_rel;
+        std::filesystem::path dst = st->save_path / dst_rel;
+        if (use_inc) {
+            src += ".!hb";
+            dst += ".!hb";
+        }
+
+        std::error_code ec;
+        if (std::filesystem::exists(src, ec)) {
+            if (!dst.parent_path().empty()) {
+                std::filesystem::create_directories(dst.parent_path(), ec);
+                if (ec) {
+                    (void)st->mapper.UpdateFilePath(file_index, old_rel);
+                    PushCompletion(DiskRenameFileResult{
+                        id, file_index, std::move(dst_rel), Error{ErrorCode::IoError, ec.message()}
+                    });
+                    return;
+                }
+            }
+            if (std::filesystem::exists(dst, ec)) {
+                (void)st->mapper.UpdateFilePath(file_index, old_rel);
+                PushCompletion(DiskRenameFileResult{
+                    id, file_index, std::move(dst_rel), Error{ErrorCode::IoError, "Destination file already exists"}
+                });
+                return;
+            }
+            std::filesystem::rename(src, dst, ec);
+            if (ec) {
+                (void)st->mapper.UpdateFilePath(file_index, old_rel);
+                PushCompletion(DiskRenameFileResult{
+                    id, file_index, std::move(dst_rel), Error{ErrorCode::IoError, ec.message()}
+                });
+                return;
+            }
+        }
+
+        PushCompletion(DiskRenameFileResult{id, file_index, std::move(dst_rel), std::nullopt});
+    });
+}
+
 void DiskManager::PushCompletion(DiskCompletion completion) {
     {
         std::scoped_lock lock(completion_mutex_);
