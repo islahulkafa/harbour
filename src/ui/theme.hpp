@@ -19,17 +19,21 @@ struct ColorRgba {
 };
 
 struct ThemePalette {
+    ColorRgba bg_sidebar;
     ColorRgba bg_canvas;
     ColorRgba bg_surface;
     ColorRgba bg_elevated;
     ColorRgba bg_selected;
     ColorRgba border_subtle;
+    ColorRgba border_strong;
     ColorRgba text_primary;
     ColorRgba text_secondary;
+    ColorRgba text_muted;
     ColorRgba accent_primary;
     ColorRgba text_on_accent;
     ColorRgba status_downloading;
     ColorRgba status_seeding;
+    ColorRgba status_warning;
     ColorRgba status_paused;
     ColorRgba status_error;
 

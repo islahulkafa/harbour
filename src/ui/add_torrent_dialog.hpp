@@ -1,5 +1,6 @@
 #pragma once
 
+#include "session/settings.hpp"
 #include "storage/disk_manager.hpp"
 #include "torrent/torrent_meta.hpp"
 #include "ui/animation.hpp"
@@ -23,6 +24,7 @@ struct AddTorrentSubmission {
     std::filesystem::path torrent_path;
     std::string magnet_uri;
     std::filesystem::path save_dir;
+    std::string category;
     std::vector<FilePriority> priorities;
 };
 
@@ -33,9 +35,14 @@ public:
     void OpenTorrent(
         std::filesystem::path torrent_path,
         TorrentMeta meta,
-        std::filesystem::path default_save_dir
+        std::filesystem::path default_save_dir,
+        std::vector<CategoryConfig> categories = {}
     );
-    void OpenMagnet(std::filesystem::path default_save_dir, std::string initial_text = {});
+    void OpenMagnet(
+        std::filesystem::path default_save_dir,
+        std::string initial_text = {},
+        std::vector<CategoryConfig> categories = {}
+    );
     void Close() noexcept;
 
     [[nodiscard]] bool IsOpen() const noexcept { return mode_ != Mode::Hidden; }
@@ -76,6 +83,9 @@ private:
     TorrentMeta meta_;
     std::vector<bool> selected_files_;
     std::vector<AnimatedFloat> file_anims_;
+    std::vector<CategoryConfig> categories_;
+    std::size_t selected_category_idx_{0};
+    std::filesystem::path default_save_dir_;
     TextInputState save_dir_input_;
     TextInputState magnet_input_;
     ScrollState file_scroll_;
@@ -83,6 +93,7 @@ private:
     std::optional<AddTorrentSubmission> submission_;
 
     SkRect browse_btn_{};
+    SkRect category_btn_{};
     SkRect select_all_btn_{};
     SkRect select_none_btn_{};
     SkRect ok_btn_{};

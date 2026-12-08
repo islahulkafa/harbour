@@ -36,6 +36,7 @@ struct TorrentMeta {
     std::uint64_t total_length{0};
     std::vector<TorrentFileEntry> files;
     std::vector<std::vector<std::string>> tracker_tiers;
+    std::vector<std::string> web_seeds;
     bool is_private{false};
     std::vector<std::byte> raw_info_bytes;
 

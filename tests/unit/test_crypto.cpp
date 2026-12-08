@@ -114,6 +114,14 @@ TEST(BigIntTest, ComputesSmallModPowAnd768BitMseDiffieHellman) {
     const auto b = BigUint::FromBigEndianBytes(FromHex("fedcba9876543210fedcba9876543210fedcba98"));
 
     const auto ya = BigUint::ModPow(g, a, p);
+    EXPECT_EQ(
+        ya.ToBigEndianBytes(96),
+        FromHex(
+            "0ac686f018c221e32d3267dabc909c7571d6daac3a982ff99474cd5f0a22dc56"
+            "db7b038471dd21fda504be65097fc946114b8101a427a5235102bf2252bb3678"
+            "67770711d3ac421c9a8fbd8f282f35e4b849828f205338607d6b5229fbd887e5"
+        )
+    );
     const auto yb = BigUint::ModPow(g, b, p);
     const auto s1 = BigUint::ModPow(yb, a, p).ToBigEndianBytes(96);
     const auto s2 = BigUint::ModPow(ya, b, p).ToBigEndianBytes(96);

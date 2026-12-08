@@ -24,7 +24,8 @@ Result<void> DiskManager::RegisterTorrent(
     TorrentId id,
     TorrentMeta meta,
     std::filesystem::path save_path,
-    std::vector<FilePriority> priorities
+    std::vector<FilePriority> priorities,
+    bool use_incomplete_ext
 ) {
     if (priorities.empty()) {
         priorities.assign(meta.files.size(), FilePriority::Normal);
@@ -33,10 +34,66 @@ Result<void> DiskManager::RegisterTorrent(
         std::move(meta),
         std::move(save_path),
         std::move(priorities),
-        cache_bytes_per_torrent_
+        cache_bytes_per_torrent_,
+        use_incomplete_ext
     );
     std::scoped_lock lock(registry_mutex_);
     torrents_.insert_or_assign(id, std::move(st));
+    return {};
+}
+
+std::filesystem::path DiskManager::ResolvePhysicalPath(
+    TorrentStorage& st,
+    std::size_t file_index,
+    bool for_write
+) const {
+    const std::filesystem::path final_path =
+        st.save_path / st.mapper.Meta().files[file_index].relative_path;
+    if (!st.use_incomplete_ext ||
+        (file_index < st.file_finalized.size() && st.file_finalized[file_index])) {
+        return final_path;
+    }
+    std::error_code ec;
+    if (std::filesystem::exists(final_path, ec)) {
+        if (file_index < st.file_finalized.size()) {
+            st.file_finalized[file_index] = true;
+        }
+        return final_path;
+    }
+    std::filesystem::path inc_path = final_path;
+    inc_path += ".!hb";
+    if (!for_write && !std::filesystem::exists(inc_path, ec)) {
+        return final_path;
+    }
+    return inc_path;
+}
+
+Result<void> DiskManager::FinalizeFileLocked(TorrentStorage& st, std::size_t file_index) {
+    if (file_index >= st.mapper.Meta().files.size()) {
+        return {};
+    }
+    if (!st.use_incomplete_ext ||
+        (file_index < st.file_finalized.size() && st.file_finalized[file_index])) {
+        return {};
+    }
+    if (st.files[file_index].has_value()) {
+        (void)st.files[file_index]->Flush();
+        st.files[file_index].reset();
+    }
+    const std::filesystem::path final_path =
+        st.save_path / st.mapper.Meta().files[file_index].relative_path;
+    std::filesystem::path inc_path = final_path;
+    inc_path += ".!hb";
+    std::error_code ec;
+    if (std::filesystem::exists(inc_path, ec)) {
+        std::filesystem::rename(inc_path, final_path, ec);
+        if (ec) {
+            return MakeError(ErrorCode::IoError, ec.message());
+        }
+    }
+    if (file_index < st.file_finalized.size()) {
+        st.file_finalized[file_index] = true;
+    }
     return {};
 }
 
@@ -126,8 +183,7 @@ Result<void> DiskManager::WriteRangeToStorage(
             }
         } else {
             if (!st.files[s.file_index].has_value()) {
-                const auto full_path =
-                    st.save_path / st.mapper.Meta().files[s.file_index].relative_path;
+                const auto full_path = ResolvePhysicalPath(st, s.file_index, true);
                 auto f = NativeFile::OpenReadWrite(full_path, true);
                 if (!f) {
                     return std::unexpected(f.error());
@@ -188,8 +244,7 @@ Result<std::vector<std::byte>> DiskManager::ReadRangeFromStorage(
             }
         } else {
             if (!st.files[s.file_index].has_value()) {
-                const auto full_path =
-                    st.save_path / st.mapper.Meta().files[s.file_index].relative_path;
+                const auto full_path = ResolvePhysicalPath(st, s.file_index, false);
                 if (read_only_existing && !std::filesystem::exists(full_path)) {
                     return MakeError(ErrorCode::NotFound, "File does not exist on disk");
                 }
@@ -441,10 +496,19 @@ void DiskManager::AsyncMoveTorrent(TorrentId id, std::filesystem::path new_save_
         std::vector<MoveItem> items;
         std::error_code ec;
 
-        for (const auto& f : st->mapper.Meta().files) {
-            const std::filesystem::path src = old_root / f.relative_path;
-            if (std::filesystem::exists(src, ec)) {
-                items.push_back(MoveItem{src, dst_root / f.relative_path, false});
+        for (std::size_t i = 0; i < st->mapper.Meta().files.size(); ++i) {
+            const auto& f = st->mapper.Meta().files[i];
+            const std::filesystem::path final_src = old_root / f.relative_path;
+            std::filesystem::path inc_src = final_src;
+            inc_src += ".!hb";
+            if (std::filesystem::exists(final_src, ec)) {
+                items.push_back(MoveItem{final_src, dst_root / f.relative_path, false});
+            } else if (std::filesystem::exists(inc_src, ec)) {
+                std::filesystem::path dst_path = dst_root / f.relative_path;
+                if (st->use_incomplete_ext && i < st->file_finalized.size() && !st->file_finalized[i]) {
+                    dst_path += ".!hb";
+                }
+                items.push_back(MoveItem{inc_src, std::move(dst_path), false});
             }
         }
         const std::filesystem::path parts_rel =
@@ -506,6 +570,56 @@ void DiskManager::AsyncMoveTorrent(TorrentId id, std::filesystem::path new_save_
 
         st->save_path = dst_root;
         PushCompletion(DiskMoveResult{id, std::move(dst_root), std::nullopt});
+    });
+}
+
+void DiskManager::AsyncFinalizeFile(TorrentId id, std::size_t file_index) {
+    pool_.Enqueue([this, id, file_index]() {
+        std::shared_ptr<TorrentStorage> st;
+        {
+            std::scoped_lock lock(registry_mutex_);
+            if (auto it = torrents_.find(id); it != torrents_.end()) {
+                st = it->second;
+            }
+        }
+        if (!st) {
+            return;
+        }
+        const auto dirty = st->cache.DrainDirty();
+        for (const auto& blk : dirty) {
+            (void)WriteRangeToStorage(*st, blk.piece, blk.offset, blk.data);
+        }
+        auto fin = FinalizeFileLocked(*st, file_index);
+        if (!fin) {
+            PushCompletion(DiskFinalizeResult{id, fin.error()});
+        }
+    });
+}
+
+void DiskManager::AsyncFinalizeTorrent(TorrentId id) {
+    pool_.Enqueue([this, id]() {
+        std::shared_ptr<TorrentStorage> st;
+        {
+            std::scoped_lock lock(registry_mutex_);
+            if (auto it = torrents_.find(id); it != torrents_.end()) {
+                st = it->second;
+            }
+        }
+        if (!st) {
+            return;
+        }
+        const auto dirty = st->cache.DrainDirty();
+        for (const auto& blk : dirty) {
+            (void)WriteRangeToStorage(*st, blk.piece, blk.offset, blk.data);
+        }
+        for (std::size_t i = 0; i < st->mapper.Meta().files.size(); ++i) {
+            auto fin = FinalizeFileLocked(*st, i);
+            if (!fin) {
+                PushCompletion(DiskFinalizeResult{id, fin.error()});
+                return;
+            }
+        }
+        PushCompletion(DiskFinalizeResult{id, std::nullopt});
     });
 }
 

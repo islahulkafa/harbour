@@ -28,6 +28,10 @@ enum class IconId {
     Refresh,
     Folder,
     Copy,
+    PackagePlus,
+    Tag,
+    Plus,
+    SpeedLimit,
 };
 
 void DrawIcon(
@@ -35,7 +39,7 @@ void DrawIcon(
     IconId id,
     SkRect bounds,
     ColorRgba color,
-    float stroke_width = 2.0F
+    float stroke_width = 1.5F
 );
 
 } // namespace harbour

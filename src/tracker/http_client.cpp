@@ -8,6 +8,7 @@
 #include <format>
 #include <variant>
 
+#include "net/socks5.hpp"
 #include "platform/endpoint.hpp"
 #include "platform/poller.hpp"
 #include "platform/socket.hpp"
@@ -179,9 +180,11 @@ Result<HttpResponse> ParseHttpResponse(std::span<const std::byte> raw_bytes) {
 Result<HttpResponse> HttpClient::Get(
     std::string_view url,
     std::chrono::milliseconds timeout,
-    int max_redirects
+    int max_redirects,
+    const ProxySettings* proxy,
+    const IpFilter* ip_filter
 ) {
-    return Request("GET", url, {}, {}, timeout, max_redirects);
+    return Request("GET", url, {}, {}, timeout, max_redirects, proxy, ip_filter);
 }
 
 Result<HttpResponse> HttpClient::Request(
@@ -190,7 +193,9 @@ Result<HttpResponse> HttpClient::Request(
     const std::vector<std::pair<std::string, std::string>>& extra_headers,
     std::span<const std::byte> body,
     std::chrono::milliseconds timeout,
-    int max_redirects
+    int max_redirects,
+    const ProxySettings* proxy,
+    const IpFilter* ip_filter
 ) {
     std::string current_url(url);
     for (int hop = 0; hop <= max_redirects; ++hop) {
@@ -203,37 +208,66 @@ Result<HttpResponse> HttpClient::Request(
         }
         const bool use_tls = (parsed->scheme == "https");
 
-        auto endpoints = ResolveHost(parsed->host, parsed->port);
-        if (!endpoints || endpoints->empty()) {
-            return MakeError(ErrorCode::NetworkError, "Failed to resolve HTTP host");
-        }
-
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         std::optional<NativeSocket> connected_sock;
-        for (const auto& ep : *endpoints) {
-            auto sock = NativeSocket::CreateTcp(ep.ip.IsV6());
-            if (!sock) continue;
-            if (!sock->SetNonBlocking(true)) continue;
-            auto conn = sock->Connect(ep);
-            if (!conn) continue;
-            if (*conn) {
-                connected_sock = std::move(*sock);
-                break;
+        if (proxy != nullptr && proxy->enabled) {
+            if (ip_filter != nullptr) {
+                if (auto ip = IpAddress::Parse(parsed->host); ip && ip_filter->IsBlocked(*ip)) {
+                    return MakeError(ErrorCode::PermissionDenied, "Tracker IP blocked by IP filter");
+                }
             }
-            auto poller = Poller::Create();
-            if (!poller || !poller->Add(sock->NativeHandle(), PollEvents::Write)) continue;
-
             const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
                 deadline - std::chrono::steady_clock::now()
             );
-            if (rem.count() <= 0) break;
-            auto ready = poller->Poll(rem);
-            if (ready && !ready->empty()) {
-                auto so_err = sock->GetSocketError();
-                if (so_err && *so_err == 0 && !HasEvent((*ready)[0].events, PollEvents::Error)) {
+            auto proxied = Socks5ConnectBlocking(
+                *proxy,
+                parsed->host,
+                parsed->port,
+                rem.count() > 0 ? rem : std::chrono::milliseconds(1)
+            );
+            if (!proxied) {
+                return std::unexpected(proxied.error());
+            }
+            connected_sock = std::move(*proxied);
+        } else {
+            auto endpoints = ResolveHost(parsed->host, parsed->port);
+            if (!endpoints || endpoints->empty()) {
+                return MakeError(ErrorCode::NetworkError, "Failed to resolve HTTP host");
+            }
+
+            bool all_blocked = (ip_filter != nullptr);
+            for (const auto& ep : *endpoints) {
+                if (ip_filter != nullptr && ip_filter->IsBlocked(ep.ip)) {
+                    continue;
+                }
+                all_blocked = false;
+                auto sock = NativeSocket::CreateTcp(ep.ip.IsV6());
+                if (!sock) continue;
+                if (!sock->SetNonBlocking(true)) continue;
+                auto conn = sock->Connect(ep);
+                if (!conn) continue;
+                if (*conn) {
                     connected_sock = std::move(*sock);
                     break;
                 }
+                auto poller = Poller::Create();
+                if (!poller || !poller->Add(sock->NativeHandle(), PollEvents::Write)) continue;
+
+                const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - std::chrono::steady_clock::now()
+                );
+                if (rem.count() <= 0) break;
+                auto ready = poller->Poll(rem);
+                if (ready && !ready->empty()) {
+                    auto so_err = sock->GetSocketError();
+                    if (so_err && *so_err == 0 && !HasEvent((*ready)[0].events, PollEvents::Error)) {
+                        connected_sock = std::move(*sock);
+                        break;
+                    }
+                }
+            }
+            if (!connected_sock && all_blocked) {
+                return MakeError(ErrorCode::PermissionDenied, "Tracker IP blocked by IP filter");
             }
         }
         if (!connected_sock) {

@@ -56,6 +56,10 @@ int main(int argc, char** argv) {
             settings.listen_port = static_cast<std::uint16_t>(ParseIntOr(argv[++i], 51413));
         } else if (arg == "--seed-seconds" && i + 1 < argc) {
             seed_seconds = ParseIntOr(argv[++i], 0);
+        } else if (arg == "--tcp") {
+            settings.transport_mode = harbour::TransportMode::TcpOnly;
+        } else if (arg == "--no-mse") {
+            settings.encryption = harbour::EncryptionPolicy::Disable;
         } else {
             PrintUsage();
             return 1;
@@ -88,13 +92,19 @@ int main(int argc, char** argv) {
         const auto snap = session.GetSnapshot();
         if (!snap->torrents.empty()) {
             const auto& t = snap->torrents.front();
+            std::string tr_info = "none";
+            if (!t.trackers.empty()) {
+                tr_info = t.trackers[0].status + " (" + std::to_string(t.trackers[0].seeders) + "/" +
+                    std::to_string(t.trackers[0].leechers) + ")";
+            }
             std::cout << std::format(
-                "\r[{}] {:5.1f}% | DL {} | UL {} | Peers {}   ",
+                "\r[{}] {:5.1f}% | DL {} | UL {} | Peers {} | Tr: {}   ",
                 t.name,
                 t.progress * 100.0,
                 FormatRate(t.download_bps),
                 FormatRate(t.upload_bps),
-                t.connected_peers
+                t.connected_peers,
+                tr_info
             ) << std::flush;
 
             if (t.state == harbour::TorrentState::Seeding) {

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -34,11 +35,13 @@ public:
         const std::vector<bool>& peer_pieces,
         std::size_t max_blocks
     );
+    [[nodiscard]] std::optional<std::uint32_t> PickWholePieceForWebSeed(std::uint64_t webseed_peer_id);
 
     [[nodiscard]] bool MarkBlockReceived(std::uint32_t piece, std::uint32_t offset);
     void MarkPieceVerified(std::uint32_t piece);
     void MarkPieceFailed(std::uint32_t piece);
     void CancelPeerRequests(std::uint64_t peer_id);
+    void CancelPieceRequests(std::uint32_t piece, std::uint64_t peer_id);
 
     [[nodiscard]] std::vector<std::pair<std::uint64_t, BlockId>> TakeEndgameCancellations(
         std::uint32_t piece,

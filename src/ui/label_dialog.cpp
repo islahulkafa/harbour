@@ -1,0 +1,276 @@
+#include "ui/label_dialog.hpp"
+
+#include "ui/widgets.hpp"
+
+#include <algorithm>
+#include <array>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+namespace harbour {
+
+void LabelDialog::OpenCategory(std::filesystem::path default_save_dir) {
+    is_category_ = true;
+    name_input_.SetText({});
+    name_input_.placeholder = "Category name (e.g. Movies)";
+    name_input_.Focus(true);
+    path_input_.SetText(default_save_dir.string());
+    path_input_.placeholder = "Optional save folder (leave blank for default)";
+    path_input_.Blur();
+    error_text_.clear();
+    result_.reset();
+    open_ = true;
+}
+
+void LabelDialog::OpenTag() {
+    is_category_ = false;
+    name_input_.SetText({});
+    name_input_.placeholder = "Tag name (e.g. Linux)";
+    name_input_.Focus(true);
+    path_input_.SetText({});
+    path_input_.Blur();
+    error_text_.clear();
+    result_.reset();
+    open_ = true;
+}
+
+void LabelDialog::Draw(
+    SkCanvas* canvas,
+    float win_w,
+    float win_h,
+    const SkFont& body_font,
+    const ThemePalette& palette,
+    bool cursor_visible
+) {
+    if (!open_ || canvas == nullptr) {
+        return;
+    }
+    canvas->clear(ToSkColor(palette.bg_surface));
+    const SkRect content =
+        SkRect::MakeLTRB(20.0F, 16.0F, std::max(40.0F, win_w - 20.0F), std::max(40.0F, win_h - 16.0F));
+
+    float y = content.top();
+    DrawTextBox(
+        canvas,
+        is_category_ ? "Category name" : "Tag name",
+        body_font,
+        palette.text_secondary,
+        SkRect::MakeXYWH(content.left(), y, content.width(), 16.0F)
+    );
+    y += 20.0F;
+    name_rect_ = SkRect::MakeXYWH(content.left(), y, content.width(), 32.0F);
+    DrawSearchInput(canvas, name_rect_, name_input_, body_font, palette, cursor_visible);
+    y += 40.0F;
+
+    if (is_category_) {
+        DrawTextBox(
+            canvas,
+            "Save folder (optional)",
+            body_font,
+            palette.text_secondary,
+            SkRect::MakeXYWH(content.left(), y, content.width(), 16.0F)
+        );
+        y += 20.0F;
+        path_rect_ = SkRect::MakeXYWH(content.left(), y, content.width() - 96.0F, 32.0F);
+        browse_btn_ = SkRect::MakeXYWH(path_rect_.right() + 8.0F, y, 88.0F, 32.0F);
+        DrawSearchInput(canvas, path_rect_, path_input_, body_font, palette, cursor_visible);
+        DrawToolbarButton(
+            canvas,
+            browse_btn_,
+            "Browse",
+            body_font,
+            palette,
+            browse_btn_.contains(mouse_x_, mouse_y_),
+            false,
+            true
+        );
+    } else {
+        path_rect_ = SkRect::MakeEmpty();
+        browse_btn_ = SkRect::MakeEmpty();
+    }
+
+    ok_btn_ = SkRect::MakeXYWH(content.right() - 96.0F, content.bottom() - 32.0F, 96.0F, 32.0F);
+    cancel_btn_ = SkRect::MakeXYWH(ok_btn_.left() - 104.0F, content.bottom() - 32.0F, 96.0F, 32.0F);
+
+    DrawDialogFooter(canvas, content, ok_btn_.top() - 12.0F, palette);
+
+    if (!error_text_.empty()) {
+        DrawTextBox(
+            canvas,
+            error_text_,
+            body_font,
+            palette.status_error,
+            SkRect::MakeLTRB(content.left(), ok_btn_.top(), cancel_btn_.left() - 8.0F, ok_btn_.bottom()),
+            TextAlign::Left,
+            true
+        );
+    }
+
+    DrawToolbarButton(
+        canvas,
+        cancel_btn_,
+        "Cancel",
+        body_font,
+        palette,
+        cancel_btn_.contains(mouse_x_, mouse_y_),
+        false,
+        true
+    );
+    DrawToolbarButton(
+        canvas,
+        ok_btn_,
+        "Add",
+        body_font,
+        palette,
+        ok_btn_.contains(mouse_x_, mouse_y_),
+        false,
+        true,
+        true
+    );
+}
+
+bool LabelDialog::OnMouseMove(float x, float y) {
+    if (!open_) {
+        return false;
+    }
+    mouse_x_ = x;
+    mouse_y_ = y;
+    return true;
+}
+
+bool LabelDialog::OnMouseDown(
+    float x,
+    float y,
+    const std::function<std::optional<std::filesystem::path>()>& pick_folder
+) {
+    if (!open_) {
+        return false;
+    }
+    mouse_x_ = x;
+    mouse_y_ = y;
+
+    if (name_rect_.contains(x, y)) {
+        name_input_.Focus();
+        path_input_.Blur();
+        return true;
+    }
+    if (is_category_ && path_rect_.contains(x, y)) {
+        path_input_.Focus();
+        name_input_.Blur();
+        return true;
+    }
+    if (is_category_ && browse_btn_.contains(x, y) && pick_folder) {
+        if (auto dir = pick_folder()) {
+            path_input_.SetText(dir->string());
+        }
+        return true;
+    }
+    if (cancel_btn_.contains(x, y)) {
+        Close();
+        return true;
+    }
+    if (ok_btn_.contains(x, y)) {
+        TrySubmit();
+        return true;
+    }
+    return true;
+}
+
+void LabelDialog::TrySubmit() {
+    std::string trimmed = name_input_.text;
+    while (!trimmed.empty() && trimmed.front() == ' ') {
+        trimmed.erase(trimmed.begin());
+    }
+    while (!trimmed.empty() && trimmed.back() == ' ') {
+        trimmed.pop_back();
+    }
+    if (trimmed.empty()) {
+        error_text_ = "Name cannot be empty";
+        return;
+    }
+    LabelSubmission sub;
+    sub.is_category = is_category_;
+    sub.name = std::move(trimmed);
+    if (is_category_ && !path_input_.text.empty()) {
+        sub.save_path = std::filesystem::path(path_input_.text);
+    }
+    result_ = std::move(sub);
+    Close();
+}
+
+bool LabelDialog::OnKeyDown(
+    std::uint32_t vk,
+    bool ctrl,
+    bool shift,
+    const std::function<std::string()>& get_clipboard
+) {
+    if (!open_) {
+        return false;
+    }
+    if (vk == VK_ESCAPE) {
+        Close();
+        return true;
+    }
+    if (vk == VK_RETURN) {
+        TrySubmit();
+        return true;
+    }
+    if (vk == VK_TAB && is_category_) {
+        if (name_input_.focused) {
+            name_input_.Blur();
+            path_input_.Focus(true);
+        } else {
+            path_input_.Blur();
+            name_input_.Focus(true);
+        }
+        return true;
+    }
+    TextInputState* active = name_input_.focused ? &name_input_ : (path_input_.focused ? &path_input_ : nullptr);
+    if (active == nullptr) {
+        return true;
+    }
+    if (ctrl && vk == 'V' && get_clipboard) {
+        active->InsertText(get_clipboard());
+    } else if (ctrl && vk == 'A') {
+        active->SelectAll();
+    } else if (vk == VK_BACK) {
+        active->Backspace();
+    } else if (vk == VK_DELETE) {
+        active->DeleteForward();
+    } else if (vk == VK_LEFT) {
+        active->MoveLeft(shift);
+    } else if (vk == VK_RIGHT) {
+        active->MoveRight(shift);
+    } else if (vk == VK_HOME) {
+        active->MoveHome(shift);
+    } else if (vk == VK_END) {
+        active->MoveEnd(shift);
+    }
+    return true;
+}
+
+bool LabelDialog::OnChar(std::uint32_t codepoint) {
+    if (!open_) {
+        return false;
+    }
+    if (name_input_.focused) {
+        name_input_.InsertChar(codepoint);
+    } else if (path_input_.focused) {
+        path_input_.InsertChar(codepoint);
+    }
+    return true;
+}
+
+std::optional<LabelSubmission> LabelDialog::TakeSubmission() {
+    auto out = std::move(result_);
+    result_.reset();
+    return out;
+}
+
+} // namespace harbour

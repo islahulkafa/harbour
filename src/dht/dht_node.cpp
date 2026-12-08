@@ -10,13 +10,43 @@
 
 namespace harbour {
 
-DhtNode::DhtNode(NativeSocket socket, Endpoint local_ep, NodeId self_id, PeerCallback on_peers)
+DhtNode::DhtNode(
+    NativeSocket socket,
+    Endpoint local_ep,
+    NodeId self_id,
+    PeerCallback on_peers,
+    SendCallback send_fn
+)
     : socket_(std::move(socket)),
       local_ep_(local_ep),
       table_(self_id),
-      on_peers_(std::move(on_peers)) {
+      on_peers_(std::move(on_peers)),
+      send_fn_(std::move(send_fn)) {
     (void)FillRandomBytes(secret_cur_);
     secret_prev_ = secret_cur_;
+}
+
+std::unique_ptr<DhtNode> DhtNode::CreateShared(
+    const Endpoint& local_ep,
+    SendCallback send_fn,
+    PeerCallback on_peers
+) {
+    NodeId self_id{};
+    (void)FillRandomBytes(self_id);
+    return std::unique_ptr<DhtNode>(new DhtNode(
+        NativeSocket{},
+        local_ep,
+        self_id,
+        std::move(on_peers),
+        std::move(send_fn)
+    ));
+}
+
+bool DhtNode::SendPacket(std::span<const std::byte> data, const Endpoint& ep) {
+    if (send_fn_) {
+        return send_fn_(data, ep);
+    }
+    return socket_.SendTo(data, ep).has_value();
 }
 
 Result<std::unique_ptr<DhtNode>> DhtNode::Create(const Endpoint& bind_ep, PeerCallback on_peers) {
@@ -88,7 +118,7 @@ void DhtNode::BootstrapFrom(std::span<const Endpoint> seeds) {
     for (const auto& ep : seeds) {
         const std::string tx = NextTxId();
         const auto pkt = KrpcCodec::BuildFindNodeQuery(tx, table_.SelfId(), table_.SelfId());
-        if (socket_.SendTo(pkt, ep).has_value()) {
+        if (SendPacket(pkt, ep)) {
             pending_queries_.insert_or_assign(
                 tx,
                 PendingQuery{"find_node", table_.SelfId(), ep, std::nullopt, 0ULL, std::chrono::steady_clock::now()}
@@ -100,7 +130,7 @@ void DhtNode::BootstrapFrom(std::span<const Endpoint> seeds) {
 void DhtNode::Ping(const Endpoint& ep) {
     const std::string tx = NextTxId();
     const auto pkt = KrpcCodec::BuildPingQuery(tx, table_.SelfId());
-    if (socket_.SendTo(pkt, ep).has_value()) {
+    if (SendPacket(pkt, ep)) {
         pending_queries_.insert_or_assign(
             tx,
             PendingQuery{"ping", {}, ep, std::nullopt, 0ULL, std::chrono::steady_clock::now()}
@@ -147,7 +177,7 @@ void DhtNode::AdvanceLookup(LookupState& lookup) {
         lookup.queried_eps.insert(cand.ep);
         const std::string tx = NextTxId();
         const auto pkt = KrpcCodec::BuildGetPeersQuery(tx, table_.SelfId(), lookup.info_hash);
-        if (socket_.SendTo(pkt, cand.ep).has_value()) {
+        if (SendPacket(pkt, cand.ep)) {
             pending_queries_.insert_or_assign(
                 tx,
                 PendingQuery{
@@ -172,15 +202,19 @@ void DhtNode::OnReadable() {
             break;
         }
         const auto [len, from] = **rec;
-        auto parsed = KrpcCodec::Parse(std::span<const std::byte>(buf.data(), len));
-        if (!parsed) {
-            continue;
-        }
-        if (parsed->type == KrpcType::Query) {
-            HandleQuery(*parsed, from);
-        } else if (parsed->type == KrpcType::Response) {
-            HandleResponse(*parsed, from);
-        }
+        HandleDatagram(std::span<const std::byte>(buf.data(), len), from);
+    }
+}
+
+void DhtNode::HandleDatagram(std::span<const std::byte> data, const Endpoint& from) {
+    auto parsed = KrpcCodec::Parse(data);
+    if (!parsed) {
+        return;
+    }
+    if (parsed->type == KrpcType::Query) {
+        HandleQuery(*parsed, from);
+    } else if (parsed->type == KrpcType::Response) {
+        HandleResponse(*parsed, from);
     }
 }
 
@@ -188,7 +222,7 @@ void DhtNode::HandleQuery(const KrpcMessage& msg, const Endpoint& from) {
     (void)table_.InsertOrUpdate(msg.sender_id, from, std::chrono::steady_clock::now());
 
     if (msg.method == "ping") {
-        (void)socket_.SendTo(KrpcCodec::BuildPingResponse(msg.transaction_id, table_.SelfId()), from);
+        (void)SendPacket(KrpcCodec::BuildPingResponse(msg.transaction_id, table_.SelfId()), from);
         return;
     }
     if (msg.method == "find_node") {
@@ -198,7 +232,7 @@ void DhtNode::HandleQuery(const KrpcMessage& msg, const Endpoint& from) {
         for (const auto& c : closest) {
             nodes.push_back(DhtNodeInfo{c.id, c.ep});
         }
-        (void)socket_.SendTo(
+        (void)SendPacket(
             KrpcCodec::BuildFindNodeResponse(msg.transaction_id, table_.SelfId(), nodes),
             from
         );
@@ -216,7 +250,7 @@ void DhtNode::HandleQuery(const KrpcMessage& msg, const Endpoint& from) {
         for (const auto& c : closest) {
             nodes.push_back(DhtNodeInfo{c.id, c.ep});
         }
-        (void)socket_.SendTo(
+        (void)SendPacket(
             KrpcCodec::BuildGetPeersResponse(msg.transaction_id, table_.SelfId(), tok, peers, nodes),
             from
         );
@@ -224,7 +258,7 @@ void DhtNode::HandleQuery(const KrpcMessage& msg, const Endpoint& from) {
     }
     if (msg.method == "announce_peer") {
         if (!VerifyToken(from.ip, msg.token)) {
-            (void)socket_.SendTo(
+            (void)SendPacket(
                 KrpcCodec::BuildErrorResponse(msg.transaction_id, 203, "Invalid write token"),
                 from
             );
@@ -241,7 +275,7 @@ void DhtNode::HandleQuery(const KrpcMessage& msg, const Endpoint& from) {
                 list.push_back(ep);
             }
         }
-        (void)socket_.SendTo(KrpcCodec::BuildPingResponse(msg.transaction_id, table_.SelfId()), from);
+        (void)SendPacket(KrpcCodec::BuildPingResponse(msg.transaction_id, table_.SelfId()), from);
     }
 }
 
@@ -279,7 +313,7 @@ void DhtNode::HandleResponse(const KrpcMessage& msg, const Endpoint& from) {
                     msg.token,
                     false
                 );
-                (void)socket_.SendTo(apkt, from);
+                (void)SendPacket(apkt, from);
             }
             for (const auto& n : msg.nodes) {
                 if (!lookup.queried_eps.contains(n.ep)) {

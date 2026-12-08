@@ -14,6 +14,7 @@ public:
 
     [[nodiscard]] static Result<TcpTransport> ConnectNonBlocking(const Endpoint& remote);
 
+    [[nodiscard]] TransportKind Kind() const noexcept override { return TransportKind::Tcp; }
     [[nodiscard]] NativeSocketHandle NativeHandle() const noexcept override;
     [[nodiscard]] Endpoint RemoteEndpoint() const noexcept override { return remote_; }
     [[nodiscard]] bool IsConnected() const noexcept override { return connected_; }

@@ -3,7 +3,10 @@
 #include <array>
 #include <cstddef>
 
+#include "bencode/bencode.hpp"
+#include "session/settings.hpp"
 #include "ui/animation.hpp"
+#include "ui/ipc_codec.hpp"
 #include "ui/table_model.hpp"
 #include "ui/theme.hpp"
 #include "ui/ui_state.hpp"
@@ -12,12 +15,16 @@
 
 TEST(UiThemeTest, MeetsWcagContrastForDarkAndLightPalettes) {
     for (const auto& palette : {harbour::ThemePalette::Dark(), harbour::ThemePalette::Light()}) {
+        EXPECT_GE(harbour::ContrastRatio(palette.text_primary, palette.bg_sidebar), 7.0);
         EXPECT_GE(harbour::ContrastRatio(palette.text_primary, palette.bg_canvas), 7.0);
         EXPECT_GE(harbour::ContrastRatio(palette.text_primary, palette.bg_surface), 7.0);
         EXPECT_GE(harbour::ContrastRatio(palette.text_secondary, palette.bg_surface), 4.5);
+        EXPECT_GE(harbour::ContrastRatio(palette.text_muted, palette.bg_surface), 4.5);
+        EXPECT_GE(harbour::ContrastRatio(palette.text_muted, palette.bg_sidebar), 4.5);
         EXPECT_GE(harbour::ContrastRatio(palette.text_on_accent, palette.accent_primary), 4.5);
         EXPECT_GE(harbour::ContrastRatio(palette.status_downloading, palette.bg_surface), 3.0);
         EXPECT_GE(harbour::ContrastRatio(palette.status_seeding, palette.bg_surface), 3.0);
+        EXPECT_GE(harbour::ContrastRatio(palette.status_warning, palette.bg_surface), 3.0);
         EXPECT_GE(harbour::ContrastRatio(palette.status_error, palette.bg_surface), 3.0);
     }
 }
@@ -141,7 +148,7 @@ TEST(UiTableModelTest, ComputesResponsiveColumnWidthsWithoutOverflow) {
         wide_sum += w;
     }
     EXPECT_LE(wide_sum, 1080.0F + 0.01F);
-    EXPECT_GE(wide[0], 200.0F);
+    EXPECT_GE(wide[1], 200.0F);
 
     const auto narrow = harbour::ComputeTableColumnWidths(600.0F);
     float narrow_sum = 0.0F;
@@ -149,27 +156,31 @@ TEST(UiTableModelTest, ComputesResponsiveColumnWidthsWithoutOverflow) {
         narrow_sum += w;
     }
     EXPECT_LE(narrow_sum, 600.0F + 0.01F);
-    EXPECT_GE(narrow[0], 140.0F);
+    EXPECT_GE(narrow[1], 140.0F);
 }
 
 TEST(UiTableModelTest, ResizesColumnsAndRespectsHiddenColumnMask) {
-    std::array<float, 9> custom{};
-    std::array<bool, 9> visible{false, true, true, true, true, true, false, false, false};
+    std::array<float, 11> custom{};
+    std::array<bool, 11> visible{
+        false, false, true, true, true, true, true, false, false, false, false
+    };
     const auto base = harbour::ComputeTableColumnWidths(900.0F, custom, visible);
-    EXPECT_GT(base[0], 120.0F);
-    EXPECT_FLOAT_EQ(base[6], 0.0F);
+    EXPECT_GT(base[1], 120.0F);
+    EXPECT_FLOAT_EQ(base[0], 0.0F);
     EXPECT_FLOAT_EQ(base[7], 0.0F);
     EXPECT_FLOAT_EQ(base[8], 0.0F);
+    EXPECT_FLOAT_EQ(base[9], 0.0F);
+    EXPECT_FLOAT_EQ(base[10], 0.0F);
 
-    const auto div0 = harbour::HitTestColumnDivider(base[0], base);
-    ASSERT_TRUE(div0.has_value());
-    EXPECT_EQ(*div0, 0U);
-    EXPECT_FALSE(harbour::HitTestColumnDivider(base[0] + 20.0F, base).has_value());
+    const auto div1 = harbour::HitTestColumnDivider(base[1], base);
+    ASSERT_TRUE(div1.has_value());
+    EXPECT_EQ(*div1, 1U);
+    EXPECT_FALSE(harbour::HitTestColumnDivider(base[1] + 20.0F, base).has_value());
 
-    harbour::ResizeTableColumn(custom, base, 0U, 280.0F, 900.0F);
+    harbour::ResizeTableColumn(custom, base, 1U, 280.0F, 900.0F);
     const auto resized = harbour::ComputeTableColumnWidths(900.0F, custom, visible);
-    EXPECT_NEAR(resized[0], 280.0F, 0.5F);
-    EXPECT_LT(resized[1], base[1]);
+    EXPECT_NEAR(resized[1], 280.0F, 0.5F);
+    EXPECT_LT(resized[2], base[2]);
     float sum = 0.0F;
     for (float w : resized) {
         sum += w;
@@ -191,8 +202,12 @@ TEST(UiStateTest, RoundTripsWindowAndTablePersistence) {
     orig.split_bottom_height = 280.0F;
     orig.sort_column = 4U;
     orig.sort_ascending = false;
-    orig.custom_col_widths = {260.0F, 92.0F, 140.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
-    orig.visible_cols = {true, true, true, true, true, true, false, true, false};
+    orig.custom_col_widths = {
+        44.0F, 260.0F, 92.0F, 140.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 96.0F
+    };
+    orig.visible_cols = {
+        true, true, true, true, true, true, true, false, true, false, true
+    };
 
     ASSERT_TRUE(harbour::SaveUiStateAtomic(path, orig).has_value());
     const auto loaded = harbour::LoadUiState(path);
@@ -206,9 +221,10 @@ TEST(UiStateTest, RoundTripsWindowAndTablePersistence) {
     EXPECT_FLOAT_EQ(loaded->split_bottom_height, 280.0F);
     EXPECT_EQ(loaded->sort_column, 4U);
     EXPECT_FALSE(loaded->sort_ascending);
-    EXPECT_FLOAT_EQ(loaded->custom_col_widths[0], 260.0F);
-    EXPECT_FALSE(loaded->visible_cols[6]);
-    EXPECT_FALSE(loaded->visible_cols[8]);
+    EXPECT_FLOAT_EQ(loaded->custom_col_widths[1], 260.0F);
+    EXPECT_FLOAT_EQ(loaded->custom_col_widths[10], 96.0F);
+    EXPECT_FALSE(loaded->visible_cols[7]);
+    EXPECT_FALSE(loaded->visible_cols[9]);
 
     std::filesystem::remove(path);
 }
@@ -269,4 +285,100 @@ TEST(UiAnimationTest, SmoothScrollConvergesAndClampsToBounds) {
 
     scroll.SmoothScrollBy(5000.0F, true);
     EXPECT_FLOAT_EQ(scroll.target_offset_y, 750.0F);
+}
+
+TEST(UiIpcCodecTest, RoundTripsEmptyAndSpecialCharacterArgs) {
+    const std::vector<std::string> empty_args;
+    EXPECT_TRUE(harbour::DecodeIpcArgs(harbour::EncodeIpcArgs(empty_args)).empty());
+
+    const std::vector<std::string> args{
+        "C:\\Downloads\\My Torrent (2026)\\file.torrent",
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu%20ISO&tr=udp://a:1",
+        "path/with/unicode_\xE2\x9C\x93"
+    };
+    const std::string encoded = harbour::EncodeIpcArgs(args);
+    const auto decoded = harbour::DecodeIpcArgs(encoded);
+    EXPECT_EQ(decoded, args);
+
+    EXPECT_TRUE(harbour::DecodeIpcArgs(std::string_view(encoded).substr(0, encoded.size() - 3U)).empty());
+}
+
+TEST(SettingsTest, RoundTripsThemeModeAndCloseToTrayAndLegacyDarkTheme) {
+    harbour::SessionSettings cfg;
+    cfg.theme_mode = harbour::ThemeMode::Light;
+    cfg.dark_theme = false;
+    cfg.close_to_tray = true;
+    const auto bytes = harbour::EncodeSettings(cfg);
+    const auto decoded = harbour::DecodeSettings(bytes);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->theme_mode, harbour::ThemeMode::Light);
+    EXPECT_FALSE(decoded->dark_theme);
+    EXPECT_TRUE(decoded->close_to_tray);
+
+    // Legacy settings without theme_mode fall back to dark_theme
+    harbour::BencodeDict legacy;
+    legacy.emplace("dark_theme", harbour::BencodeValue{std::int64_t{0}});
+    const auto legacy_bytes = harbour::EncodeBencode(harbour::BencodeValue{std::move(legacy)});
+    const auto legacy_decoded = harbour::DecodeSettings(legacy_bytes);
+    ASSERT_TRUE(legacy_decoded.has_value());
+    EXPECT_EQ(legacy_decoded->theme_mode, harbour::ThemeMode::Light);
+    EXPECT_FALSE(legacy_decoded->close_to_tray);
+    EXPECT_EQ(legacy_decoded->transport_mode, harbour::TransportMode::PreferUtp);
+    EXPECT_FALSE(legacy_decoded->proxy.enabled);
+    EXPECT_TRUE(legacy_decoded->proxy.strict_leak_guard);
+    EXPECT_FALSE(legacy_decoded->ip_filter.enabled);
+}
+
+TEST(SettingsTest, RoundTripsTransportProxyAndIpFilterSettings) {
+    harbour::SessionSettings cfg;
+    cfg.transport_mode = harbour::TransportMode::UtpOnly;
+    cfg.proxy.enabled = true;
+    cfg.proxy.host = "127.0.0.1";
+    cfg.proxy.port = 9050;
+    cfg.proxy.username = "tor";
+    cfg.proxy.password = "pw";
+    cfg.proxy.strict_leak_guard = false;
+    cfg.ip_filter.enabled = true;
+    cfg.ip_filter.file_path = "filters/block.p2p";
+    cfg.ip_filter.filter_trackers = true;
+
+    const auto bytes = harbour::EncodeSettings(cfg);
+    const auto decoded = harbour::DecodeSettings(bytes);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->transport_mode, harbour::TransportMode::UtpOnly);
+    EXPECT_EQ(decoded->proxy, cfg.proxy);
+    EXPECT_EQ(decoded->ip_filter, cfg.ip_filter);
+}
+
+TEST(SettingsTest, RoundTripsCategoriesTagsAndQueueSettings) {
+    harbour::SessionSettings cfg;
+    cfg.seed_ratio_limit = 1.75;
+    cfg.seed_time_limit_minutes = 90U;
+    cfg.queue.enabled = true;
+    cfg.queue.max_active_downloads = 2U;
+    cfg.queue.max_active_seeds = 4U;
+    cfg.queue.max_active_total = 5U;
+    cfg.categories = {
+        harbour::CategoryConfig{"Linux", "downloads/linux"},
+        harbour::CategoryConfig{"Media", {}}
+    };
+    cfg.tags = {"fast", "iso"};
+
+    const auto bytes = harbour::EncodeSettings(cfg);
+    const auto decoded = harbour::DecodeSettings(bytes);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_DOUBLE_EQ(decoded->seed_ratio_limit, 1.75);
+    EXPECT_EQ(decoded->seed_time_limit_minutes, 90U);
+    EXPECT_EQ(decoded->queue, cfg.queue);
+    EXPECT_EQ(decoded->categories, cfg.categories);
+    EXPECT_EQ(decoded->tags, cfg.tags);
+}
+
+TEST(SettingsTest, RoundTripsBannedIps) {
+    harbour::SessionSettings cfg;
+    cfg.banned_ips = {"10.0.0.5", "192.168.1.99"};
+    const auto bytes = harbour::EncodeSettings(cfg);
+    const auto decoded = harbour::DecodeSettings(bytes);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->banned_ips, cfg.banned_ips);
 }

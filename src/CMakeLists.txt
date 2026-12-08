@@ -26,6 +26,7 @@ add_library(harbour_core STATIC
     crypto/random.cpp
     bencode/bencode.cpp
     torrent/torrent_meta.cpp
+    torrent/torrent_creator.cpp
     torrent/magnet_uri.cpp
     torrent/resume_data.cpp
     storage/piece_mapper.cpp
@@ -39,7 +40,14 @@ add_library(harbour_core STATIC
     dht/routing_table.cpp
     dht/krpc_codec.cpp
     dht/dht_node.cpp
+    net/ip_filter.cpp
+    net/socks5.cpp
+    net/utp_codec.cpp
+    net/utp_manager.cpp
+    net/web_seed_manager.cpp
     peer/tcp_transport.cpp
+    peer/socks5_transport.cpp
+    peer/utp_transport.cpp
     peer/peer_codec.cpp
     peer/peer_connection.cpp
     peer/extension_protocol.cpp
@@ -48,6 +56,7 @@ add_library(harbour_core STATIC
     swarm/choker.cpp
     swarm/rate_limiter.cpp
     session/settings.cpp
+    session/automation.cpp
     session/lsd_service.cpp
     session/port_mapper.cpp
     session/torrent_session.cpp
@@ -102,8 +111,12 @@ if(WIN32 AND HARBOUR_HAS_SKIA)
         ui/piece_heatmap.cpp
         ui/speed_chart.cpp
         ui/add_torrent_dialog.cpp
+        ui/create_torrent_dialog.cpp
+        ui/label_dialog.cpp
         ui/remove_torrent_dialog.cpp
         ui/settings_dialog.cpp
+        ui/torrent_options_dialog.cpp
+        ui/windows_integration.cpp
         ui/app.cpp
         ui/main.cpp
     )
@@ -114,6 +127,7 @@ if(WIN32 AND HARBOUR_HAS_SKIA)
             harbour_core
             harbour_ui_layout
             harbour_skia
+            advapi32
             dwmapi
             dxguid
             shell32

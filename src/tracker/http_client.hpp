@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "crypto/error.hpp"
+#include "net/ip_filter.hpp"
+#include "session/settings.hpp"
 
 namespace harbour {
 
@@ -26,7 +28,9 @@ public:
     [[nodiscard]] static Result<HttpResponse> Get(
         std::string_view url,
         std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
-        int max_redirects = 3
+        int max_redirects = 3,
+        const ProxySettings* proxy = nullptr,
+        const IpFilter* ip_filter = nullptr
     );
 
     [[nodiscard]] static Result<HttpResponse> Request(
@@ -35,7 +39,9 @@ public:
         const std::vector<std::pair<std::string, std::string>>& extra_headers,
         std::span<const std::byte> body,
         std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
-        int max_redirects = 3
+        int max_redirects = 3,
+        const ProxySettings* proxy = nullptr,
+        const IpFilter* ip_filter = nullptr
     );
 };
 

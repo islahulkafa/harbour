@@ -18,10 +18,12 @@ struct UiState {
     int window_h{760};
     bool window_maximized{false};
     float split_bottom_height{240.0F};
-    std::size_t sort_column{0};
+    std::size_t sort_column{1};
     bool sort_ascending{true};
-    std::array<float, 9> custom_col_widths{};
-    std::array<bool, 9> visible_cols{true, true, true, true, true, true, true, true, true};
+    std::array<float, 11> custom_col_widths{};
+    std::array<bool, 11> visible_cols{
+        true, true, true, true, true, true, true, true, true, true, true
+    };
 };
 
 [[nodiscard]] std::vector<std::byte> EncodeUiState(const UiState& state);

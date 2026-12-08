@@ -24,9 +24,15 @@ namespace harbour {
 class DhtNode {
 public:
     using PeerCallback = std::function<void(const InfoHash&, std::span<const Endpoint>)>;
+    using SendCallback = std::function<bool(std::span<const std::byte>, const Endpoint&)>;
 
     [[nodiscard]] static Result<std::unique_ptr<DhtNode>> Create(
         const Endpoint& bind_ep,
+        PeerCallback on_peers
+    );
+    [[nodiscard]] static std::unique_ptr<DhtNode> CreateShared(
+        const Endpoint& local_ep,
+        SendCallback send_fn,
         PeerCallback on_peers
     );
 
@@ -47,6 +53,7 @@ public:
     );
 
     void OnReadable();
+    void HandleDatagram(std::span<const std::byte> data, const Endpoint& from);
     void OnTick(std::chrono::steady_clock::time_point now);
 
 private:
@@ -70,7 +77,14 @@ private:
         std::chrono::steady_clock::time_point started_at;
     };
 
-    DhtNode(NativeSocket socket, Endpoint local_ep, NodeId self_id, PeerCallback on_peers);
+    DhtNode(
+        NativeSocket socket,
+        Endpoint local_ep,
+        NodeId self_id,
+        PeerCallback on_peers,
+        SendCallback send_fn = {}
+    );
+    bool SendPacket(std::span<const std::byte> data, const Endpoint& ep);
 
     [[nodiscard]] std::string NextTxId();
     [[nodiscard]] std::string ComputeToken(
@@ -86,6 +100,7 @@ private:
     Endpoint local_ep_;
     RoutingTable table_;
     PeerCallback on_peers_;
+    SendCallback send_fn_;
 
     std::uint32_t tx_seq_{1};
     std::uint64_t next_lookup_id_{1};

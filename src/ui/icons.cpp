@@ -329,6 +329,65 @@ void DrawIcon(
         canvas->drawPath(pb.detach(), stroke);
         break;
     }
+    case IconId::PackagePlus: {
+        SkPathBuilder pb;
+        pb.moveTo(16.0F, 16.0F);
+        pb.lineTo(22.0F, 16.0F);
+        pb.moveTo(19.0F, 13.0F);
+        pb.lineTo(19.0F, 19.0F);
+        pb.moveTo(20.0F, 10.5F);
+        pb.lineTo(20.0F, 8.0F);
+        pb.quadTo(20.0F, 6.8F, 19.0F, 6.2F);
+        pb.lineTo(13.0F, 2.8F);
+        pb.quadTo(12.0F, 2.2F, 11.0F, 2.8F);
+        pb.lineTo(5.0F, 6.2F);
+        pb.quadTo(4.0F, 6.8F, 4.0F, 8.0F);
+        pb.lineTo(4.0F, 16.0F);
+        pb.quadTo(4.0F, 17.2F, 5.0F, 17.8F);
+        pb.lineTo(11.0F, 21.2F);
+        pb.quadTo(12.0F, 21.8F, 13.0F, 21.2F);
+        pb.lineTo(14.5F, 20.3F);
+        pb.moveTo(4.5F, 7.2F);
+        pb.lineTo(12.0F, 11.5F);
+        pb.lineTo(19.5F, 7.2F);
+        pb.moveTo(12.0F, 11.5F);
+        pb.lineTo(12.0F, 21.0F);
+        canvas->drawPath(pb.detach(), stroke);
+        break;
+    }
+    case IconId::Tag: {
+        SkPathBuilder pb;
+        pb.moveTo(12.0F, 3.0F);
+        pb.lineTo(4.5F, 3.0F);
+        pb.quadTo(3.0F, 3.0F, 3.0F, 4.5F);
+        pb.lineTo(3.0F, 12.0F);
+        pb.lineTo(12.0F, 21.0F);
+        pb.quadTo(13.0F, 22.0F, 14.0F, 21.0F);
+        pb.lineTo(21.0F, 14.0F);
+        pb.quadTo(22.0F, 13.0F, 21.0F, 12.0F);
+        pb.close();
+        canvas->drawPath(pb.detach(), stroke);
+        canvas->drawCircle(7.5F, 7.5F, 1.2F, stroke);
+        break;
+    }
+    case IconId::Plus: {
+        SkPathBuilder pb;
+        pb.moveTo(12.0F, 5.0F);
+        pb.lineTo(12.0F, 19.0F);
+        pb.moveTo(5.0F, 12.0F);
+        pb.lineTo(19.0F, 12.0F);
+        canvas->drawPath(pb.detach(), stroke);
+        break;
+    }
+    case IconId::SpeedLimit: {
+        SkPathBuilder pb;
+        pb.addArc(SkRect::MakeXYWH(3.5F, 4.5F, 17.0F, 17.0F), 155.0F, 230.0F);
+        pb.moveTo(12.0F, 13.5F);
+        pb.lineTo(16.5F, 9.0F);
+        canvas->drawPath(pb.detach(), stroke);
+        canvas->drawCircle(12.0F, 13.5F, 1.5F, stroke);
+        break;
+    }
     }
 
     canvas->restore();

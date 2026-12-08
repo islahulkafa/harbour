@@ -50,6 +50,7 @@ struct Win32Callbacks {
     std::function<void(std::uint32_t vk, bool down, bool ctrl, bool shift, bool alt)> on_key;
     std::function<void(std::uint32_t codepoint)> on_char;
     std::function<void(std::vector<std::filesystem::path>)> on_drop_files;
+    std::function<void(std::vector<std::string>)> on_ipc_args;
     std::function<void()> on_tray_activate;
     std::function<void(std::uint32_t command_id)> on_tray_command;
     std::function<bool()> on_close_requested;
@@ -108,7 +109,17 @@ public:
     [[nodiscard]] bool IsMinimized() const noexcept { return minimized_; }
 
     [[nodiscard]] static std::optional<std::filesystem::path> OpenTorrentFileDialog(HWND owner);
+    [[nodiscard]] static std::optional<std::filesystem::path> SaveTorrentFileDialog(
+        HWND owner,
+        const std::wstring& default_name
+    );
     [[nodiscard]] static std::optional<std::filesystem::path> BrowseFolderDialog(HWND owner);
+    [[nodiscard]] static std::optional<std::filesystem::path> BrowseFileDialog(
+        HWND owner,
+        const wchar_t* title,
+        const wchar_t* filter_name,
+        const wchar_t* filter_spec
+    );
     [[nodiscard]] static std::string GetClipboardText(HWND owner);
     static void SetClipboardText(HWND owner, std::string_view utf8);
 

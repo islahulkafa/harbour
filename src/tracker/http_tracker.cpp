@@ -140,10 +140,12 @@ Result<TrackerResponse> ParseHttpTrackerResponse(std::span<const std::byte> benc
 Result<TrackerResponse> AnnounceHttpTracker(
     std::string_view url,
     const TrackerAnnounceRequest& req,
-    std::chrono::milliseconds timeout
+    std::chrono::milliseconds timeout,
+    const ProxySettings* proxy,
+    const IpFilter* ip_filter
 ) {
     const std::string full_url = BuildHttpAnnounceUrl(url, req);
-    auto http_resp = HttpClient::Get(full_url, timeout);
+    auto http_resp = HttpClient::Get(full_url, timeout, 3, proxy, ip_filter);
     if (!http_resp) {
         return std::unexpected(http_resp.error());
     }

@@ -1,6 +1,8 @@
 #include "ui/win32_window.hpp"
 
 #include "ui/com_ptr.hpp"
+#include "ui/ipc_codec.hpp"
+#include "ui/windows_integration.hpp"
 
 #include <algorithm>
 #include <dwmapi.h>
@@ -406,6 +408,44 @@ std::optional<std::filesystem::path> Win32Window::OpenTorrentFileDialog(HWND own
     return result;
 }
 
+std::optional<std::filesystem::path> Win32Window::SaveTorrentFileDialog(
+    HWND owner,
+    const std::wstring& default_name
+) {
+    ComPtr<IFileSaveDialog> dialog;
+    if (FAILED(CoCreateInstance(
+            CLSID_FileSaveDialog, nullptr, CLSCTX_ALL, IID_IFileSaveDialog, dialog.PutVoid()
+        ))) {
+        return std::nullopt;
+    }
+    const COMDLG_FILTERSPEC spec[] = {
+        {L"Torrent Files (*.torrent)", L"*.torrent"}
+    };
+    dialog->SetFileTypes(1, spec);
+    dialog->SetDefaultExtension(L"torrent");
+    if (!default_name.empty()) {
+        dialog->SetFileName(default_name.c_str());
+    }
+    DWORD options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options))) {
+        dialog->SetOptions(options | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST);
+    }
+    if (FAILED(dialog->Show(owner))) {
+        return std::nullopt;
+    }
+    ComPtr<IShellItem> item;
+    if (FAILED(dialog->GetResult(item.Put()))) {
+        return std::nullopt;
+    }
+    PWSTR raw_path = nullptr;
+    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw_path)) || raw_path == nullptr) {
+        return std::nullopt;
+    }
+    std::filesystem::path result(raw_path);
+    CoTaskMemFree(raw_path);
+    return result;
+}
+
 std::optional<std::filesystem::path> Win32Window::BrowseFolderDialog(HWND owner) {
     ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(
@@ -418,6 +458,40 @@ std::optional<std::filesystem::path> Win32Window::BrowseFolderDialog(HWND owner)
         dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST);
     }
     dialog->SetTitle(L"Select Download Folder");
+    if (FAILED(dialog->Show(owner))) {
+        return std::nullopt;
+    }
+    ComPtr<IShellItem> item;
+    if (FAILED(dialog->GetResult(item.Put()))) {
+        return std::nullopt;
+    }
+    PWSTR raw_path = nullptr;
+    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw_path)) || raw_path == nullptr) {
+        return std::nullopt;
+    }
+    std::filesystem::path result(raw_path);
+    CoTaskMemFree(raw_path);
+    return result;
+}
+
+std::optional<std::filesystem::path> Win32Window::BrowseFileDialog(
+    HWND owner,
+    const wchar_t* title,
+    const wchar_t* filter_name,
+    const wchar_t* filter_spec
+) {
+    ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(
+            CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_IFileOpenDialog, dialog.PutVoid()
+        ))) {
+        return std::nullopt;
+    }
+    const COMDLG_FILTERSPEC spec[] = {
+        {filter_name, filter_spec},
+        {L"All Files", L"*.*"}
+    };
+    dialog->SetFileTypes(2, spec);
+    dialog->SetTitle(title);
     if (FAILED(dialog->Show(owner))) {
         return std::nullopt;
     }
@@ -654,12 +728,27 @@ LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         }
         return 0;
     }
-    case WM_SYSCOMMAND: {
-        if ((wparam & 0xFFF0U) == SC_MINIMIZE && tray_added_) {
-            MinimizeToTray();
-            return 0;
+    case WM_COPYDATA: {
+        if (!is_main_window_) {
+            return FALSE;
         }
-        break;
+        const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+        if (cds == nullptr || cds->dwData != kHarbourIpcCopyDataMagic ||
+            cds->cbData > kMaxIpcPayloadBytes) {
+            return FALSE;
+        }
+        std::vector<std::string> args;
+        if (cds->cbData > 0 && cds->lpData != nullptr) {
+            args = DecodeIpcArgs(std::string_view(
+                static_cast<const char*>(cds->lpData), cds->cbData
+            ));
+        }
+        ShowAndRestore();
+        SetForegroundWindow(hwnd);
+        if (callbacks_.on_ipc_args) {
+            callbacks_.on_ipc_args(std::move(args));
+        }
+        return TRUE;
     }
     case kWmTrayCallback: {
         if (lparam == WM_LBUTTONUP || lparam == WM_LBUTTONDBLCLK) {

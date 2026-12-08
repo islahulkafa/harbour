@@ -19,17 +19,21 @@ namespace {
 
 ThemePalette ThemePalette::Dark() noexcept {
     return ThemePalette{
-        .bg_canvas = {18, 18, 21, 255},
-        .bg_surface = {25, 26, 30, 255},
-        .bg_elevated = {35, 36, 42, 255},
+        .bg_sidebar = {14, 15, 18, 255},
+        .bg_canvas = {19, 20, 24, 255},
+        .bg_surface = {25, 26, 31, 255},
+        .bg_elevated = {34, 36, 43, 255},
         .bg_selected = {34, 44, 62, 255},
-        .border_subtle = {46, 48, 56, 255},
-        .text_primary = {236, 237, 240, 255},
-        .text_secondary = {161, 165, 175, 255},
+        .border_subtle = {237, 238, 241, 22},
+        .border_strong = {237, 238, 241, 44},
+        .text_primary = {237, 238, 241, 255},
+        .text_secondary = {166, 170, 180, 255},
+        .text_muted = {134, 140, 152, 255},
         .accent_primary = {37, 99, 235, 255},
         .text_on_accent = {255, 255, 255, 255},
         .status_downloading = {79, 143, 247, 255},
         .status_seeding = {74, 201, 134, 255},
+        .status_warning = {229, 168, 56, 255},
         .status_paused = {142, 146, 156, 255},
         .status_error = {239, 102, 102, 255}
     };
@@ -37,17 +41,21 @@ ThemePalette ThemePalette::Dark() noexcept {
 
 ThemePalette ThemePalette::Light() noexcept {
     return ThemePalette{
-        .bg_canvas = {245, 246, 248, 255},
+        .bg_sidebar = {241, 243, 246, 255},
+        .bg_canvas = {247, 248, 250, 255},
         .bg_surface = {255, 255, 255, 255},
         .bg_elevated = {236, 238, 242, 255},
         .bg_selected = {226, 235, 251, 255},
-        .border_subtle = {214, 217, 224, 255},
+        .border_subtle = {20, 22, 27, 22},
+        .border_strong = {20, 22, 27, 44},
         .text_primary = {20, 22, 27, 255},
         .text_secondary = {82, 87, 98, 255},
+        .text_muted = {104, 110, 122, 255},
         .accent_primary = {37, 99, 235, 255},
         .text_on_accent = {255, 255, 255, 255},
         .status_downloading = {37, 99, 235, 255},
         .status_seeding = {22, 132, 74, 255},
+        .status_warning = {180, 118, 12, 255},
         .status_paused = {96, 101, 112, 255},
         .status_error = {204, 51, 51, 255}
     };

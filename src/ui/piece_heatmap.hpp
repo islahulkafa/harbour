@@ -3,6 +3,7 @@
 #include "ui/theme.hpp"
 
 #include "include/core/SkCanvas.h"
+#include "include/core/SkFont.h"
 #include "include/core/SkRect.h"
 
 #include <cstdint>
@@ -15,7 +16,8 @@ void DrawPieceHeatmap(
     SkRect rect,
     const std::vector<bool>& have_pieces,
     const std::vector<std::uint32_t>& availability,
-    const ThemePalette& palette
+    const ThemePalette& palette,
+    const SkFont* label_font = nullptr
 );
 
 } // namespace harbour

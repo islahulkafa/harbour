@@ -5,7 +5,9 @@
 #include <ctime>
 #include <ranges>
 
+#include "peer/socks5_transport.hpp"
 #include "peer/tcp_transport.hpp"
+#include "peer/utp_transport.hpp"
 
 namespace harbour {
 
@@ -79,14 +81,51 @@ void TorrentSession::InitializeWithMeta(
         have_valid_resume = true;
     }
 
+    if (resume.has_value()) {
+        category_ = resume->category;
+        tags_ = resume->tags;
+        if (resume->queue_position > 0U) {
+            queue_position_ = resume->queue_position;
+        }
+        seeding_seconds_ = resume->seeding_seconds;
+        seed_ratio_override_ = resume->seed_ratio_override;
+        seed_time_override_minutes_ = resume->seed_time_override_minutes;
+        if (!resume->final_save_path.empty()) {
+            final_save_path_ = resume->final_save_path;
+        }
+        uses_incomplete_ext_ = resume->uses_incomplete_ext;
+        if (resume->download_limit_bps > 0ULL || resume->upload_limit_bps > 0ULL) {
+            SetRateLimits(resume->download_limit_bps, resume->upload_limit_bps);
+        }
+        if (!resume->web_seeds.empty()) {
+            SetWebSeeds(resume->web_seeds);
+        }
+    } else {
+        uses_incomplete_ext_ = settings_->storage_staging.append_incomplete_ext;
+        if (settings_->storage_staging.use_incomplete_dir &&
+            !settings_->storage_staging.incomplete_dir.empty() &&
+            save_path_ != settings_->storage_staging.incomplete_dir) {
+            final_save_path_ = save_path_;
+            save_path_ = settings_->storage_staging.incomplete_dir;
+        }
+    }
+
     meta_ = std::move(meta);
     metadata_fetcher_.reset();
     picker_ = std::make_unique<PiecePicker>(*meta_, initial_have, file_priorities_, sequential_);
-    (void)disk_->RegisterTorrent(id_, *meta_, save_path_, file_priorities_);
+    (void)disk_->RegisterTorrent(
+        id_, *meta_, save_path_, file_priorities_, uses_incomplete_ext_
+    );
+
+    if (web_seeds_.empty() && !meta_->web_seeds.empty()) {
+        SetWebSeeds(meta_->web_seeds);
+    }
 
     if (resume.has_value() && resume->paused) {
+        user_paused_ = true;
         state_ = TorrentState::Paused;
     } else if (have_valid_resume) {
+        user_paused_ = false;
         state_ = picker_->IsComplete() ? TorrentState::Seeding : TorrentState::Downloading;
         announced_completed_ = picker_->IsComplete();
     } else {
@@ -121,6 +160,7 @@ void TorrentSession::InitializeWithMeta(
 }
 
 void TorrentSession::Pause() {
+    user_paused_ = true;
     if (state_ == TorrentState::Paused) {
         return;
     }
@@ -130,7 +170,8 @@ void TorrentSession::Pause() {
 }
 
 void TorrentSession::Resume() {
-    if (state_ != TorrentState::Paused) {
+    user_paused_ = false;
+    if (state_ != TorrentState::Paused && state_ != TorrentState::Queued) {
         return;
     }
     if (!meta_.has_value()) {
@@ -141,6 +182,134 @@ void TorrentSession::Resume() {
         state_ = TorrentState::Downloading;
     }
     next_announce_ = std::chrono::steady_clock::now();
+}
+
+void TorrentSession::SetQueued(bool queued) {
+    if (user_paused_ || state_ == TorrentState::Checking || state_ == TorrentState::Error) {
+        return;
+    }
+    if (queued) {
+        if (state_ == TorrentState::Queued) {
+            return;
+        }
+        state_ = TorrentState::Queued;
+        ShutdownAllPeers();
+        disk_->AsyncFlushTorrent(id_);
+    } else if (state_ == TorrentState::Queued) {
+        if (!meta_.has_value()) {
+            state_ = TorrentState::FetchingMetadata;
+        } else if (picker_ && picker_->IsComplete()) {
+            state_ = TorrentState::Seeding;
+        } else {
+            state_ = TorrentState::Downloading;
+        }
+        next_announce_ = std::chrono::steady_clock::now();
+    }
+}
+
+void TorrentSession::AddTag(const std::string& tag) {
+    if (tag.empty()) {
+        return;
+    }
+    if (std::ranges::find(tags_, tag) == tags_.end()) {
+        tags_.push_back(tag);
+    }
+}
+
+void TorrentSession::RemoveTag(const std::string& tag) {
+    std::erase(tags_, tag);
+}
+
+void TorrentSession::SetRateLimits(std::uint64_t download_bps, std::uint64_t upload_bps) noexcept {
+    dl_limiter_.SetLimitBytesPerSec(download_bps);
+    ul_limiter_.SetLimitBytesPerSec(upload_bps);
+}
+
+void TorrentSession::SetSeedingOverrides(double ratio, std::int32_t time_minutes) noexcept {
+    seed_ratio_override_ = ratio < 0.0 ? -1.0 : ratio;
+    seed_time_override_minutes_ = time_minutes < 0 ? -1 : time_minutes;
+}
+
+void TorrentSession::SetTrackers(std::vector<std::vector<std::string>> tiers) {
+    tracker_tiers_ = std::move(tiers);
+    tracker_statuses_.clear();
+    for (const auto& tier : tracker_tiers_) {
+        for (const auto& url : tier) {
+            tracker_statuses_.push_back(TrackerSnapshot{url, "Pending", 0U, 0U});
+        }
+    }
+    trackers_->RegisterTorrent(id_, tracker_tiers_);
+    next_announce_ = std::chrono::steady_clock::now();
+}
+
+void TorrentSession::SetWebSeeds(std::vector<std::string> urls) {
+    if (picker_) {
+        for (const auto& ws : web_seeds_) {
+            if (ws.in_flight) {
+                picker_->CancelPieceRequests(ws.active_piece, ws.virtual_peer_id);
+            }
+        }
+    }
+    web_seeds_.clear();
+    std::uint64_t idx = 0U;
+    for (auto& u : urls) {
+        if (!u.starts_with("http://") && !u.starts_with("https://")) {
+            continue;
+        }
+        const bool dup = std::ranges::any_of(web_seeds_, [&](const WebSeedEntry& e) {
+            return e.url == u;
+        });
+        if (dup) {
+            continue;
+        }
+        web_seeds_.push_back(WebSeedEntry{
+            .url = std::move(u),
+            .virtual_peer_id = 0x8000000000000000ULL + idx++
+        });
+    }
+}
+
+void TorrentSession::AddManualPeer(const Endpoint& ep) {
+    if (ep.port == 0U) {
+        return;
+    }
+    if (ip_filter_ && ip_filter_->IsBlocked(ep.ip)) {
+        if (blocked_counter_ != nullptr) {
+            blocked_counter_->fetch_add(1U, std::memory_order_relaxed);
+        }
+        return;
+    }
+    known_candidates_.insert(ep);
+    candidate_peers_.push_front(ep);
+    StartOutgoingConnections();
+}
+
+void TorrentSession::DisconnectPeersByIp(const IpAddress& ip) {
+    std::vector<std::uint64_t> to_remove;
+    for (const auto& [pid, peer] : peers_) {
+        if (peer->RemoteEndpoint().ip == ip) {
+            to_remove.push_back(pid);
+        }
+    }
+    for (std::uint64_t pid : to_remove) {
+        RemovePeer(pid);
+    }
+}
+
+std::size_t TorrentSession::AllowedDownloadBytes(std::size_t desired) noexcept {
+    std::size_t budget = dl_limiter_.TryConsume(desired);
+    if (global_dl_limiter_ != nullptr) {
+        budget = std::min(budget, global_dl_limiter_->TryConsume(budget));
+    }
+    return budget;
+}
+
+std::size_t TorrentSession::AllowedUploadBytes(std::size_t desired) noexcept {
+    std::size_t budget = ul_limiter_.TryConsume(desired);
+    if (global_ul_limiter_ != nullptr) {
+        budget = std::min(budget, global_ul_limiter_->TryConsume(budget));
+    }
+    return budget;
 }
 
 void TorrentSession::SetFilePriorities(std::vector<FilePriority> priorities) {
@@ -240,6 +409,12 @@ void TorrentSession::AddCandidatePeers(std::span<const Endpoint> peers) {
         if (ep.port == 0U) {
             continue;
         }
+        if (ip_filter_ && ip_filter_->IsBlocked(ep.ip)) {
+            if (blocked_counter_ != nullptr) {
+                blocked_counter_->fetch_add(1U, std::memory_order_relaxed);
+            }
+            continue;
+        }
         if (known_candidates_.insert(ep).second) {
             candidate_peers_.push_back(ep);
         }
@@ -247,7 +422,7 @@ void TorrentSession::AddCandidatePeers(std::span<const Endpoint> peers) {
 }
 
 void TorrentSession::AttachInboundPeer(std::unique_ptr<PeerConnection> peer) {
-    if (state_ == TorrentState::Paused ||
+    if (state_ == TorrentState::Paused || state_ == TorrentState::Queued ||
         peers_.size() >= settings_->max_connections_per_torrent) {
         peer->Close();
         return;
@@ -258,8 +433,10 @@ void TorrentSession::AttachInboundPeer(std::unique_ptr<PeerConnection> peer) {
     if (meta_.has_value()) {
         peer->InitBitfield(meta_->PieceCount());
     }
-    (void)poller_->Add(h, peer->DesiredPollEvents());
-    handle_to_peer_.insert_or_assign(h, pid);
+    if (h != kInvalidSocket) {
+        (void)poller_->Add(h, peer->DesiredPollEvents());
+        handle_to_peer_.insert_or_assign(h, pid);
+    }
     auto* ptr = peer.get();
     peers_.insert_or_assign(pid, std::move(peer));
     if (meta_.has_value()) {
@@ -273,7 +450,9 @@ void TorrentSession::AttachInboundPeer(std::unique_ptr<PeerConnection> peer) {
     }
     if (ptr->HasPendingWrite()) {
         (void)ptr->FlushSend();
-        (void)poller_->Update(h, ptr->DesiredPollEvents());
+        if (h != kInvalidSocket) {
+            (void)poller_->Update(h, ptr->DesiredPollEvents());
+        }
     }
 }
 
@@ -282,13 +461,20 @@ bool TorrentSession::OwnsSocket(NativeSocketHandle handle) const noexcept {
 }
 
 void TorrentSession::StartOutgoingConnections() {
-    if (state_ == TorrentState::Paused || state_ == TorrentState::Checking ||
-        state_ == TorrentState::Error) {
+    if (state_ == TorrentState::Paused || state_ == TorrentState::Queued ||
+        state_ == TorrentState::Checking || state_ == TorrentState::Error) {
         return;
     }
     while (!candidate_peers_.empty() && peers_.size() < settings_->max_connections_per_torrent) {
         const Endpoint ep = candidate_peers_.front();
         candidate_peers_.pop_front();
+
+        if (ip_filter_ && ip_filter_->IsBlocked(ep.ip)) {
+            if (blocked_counter_ != nullptr) {
+                blocked_counter_->fetch_add(1U, std::memory_order_relaxed);
+            }
+            continue;
+        }
 
         bool already_connected = false;
         for (const auto& [_, p] : peers_) {
@@ -301,23 +487,130 @@ void TorrentSession::StartOutgoingConnections() {
             continue;
         }
 
-        auto transport = TcpTransport::ConnectNonBlocking(ep);
-        if (!transport) {
-            continue;
+        std::unique_ptr<PeerWireTransport> transport;
+        if (settings_->proxy.enabled) {
+            auto socks = Socks5Transport::ConnectNonBlocking(settings_->proxy, ep);
+            if (!socks) {
+                continue;
+            }
+            transport = std::make_unique<Socks5Transport>(std::move(*socks));
+        } else {
+            const bool can_utp = utp_manager_ != nullptr &&
+                (settings_->transport_mode == TransportMode::UtpOnly ||
+                 (settings_->transport_mode == TransportMode::PreferUtp &&
+                  !utp_failed_endpoints_.contains(ep)));
+            if (can_utp) {
+                const UtpStreamId sid = utp_manager_->Connect(ep);
+                transport = std::make_unique<UtpTransport>(*utp_manager_, sid, ep);
+            } else if (settings_->transport_mode != TransportMode::UtpOnly) {
+                auto tcp = TcpTransport::ConnectNonBlocking(ep);
+                if (!tcp) {
+                    continue;
+                }
+                transport = std::make_unique<TcpTransport>(std::move(*tcp));
+            } else {
+                continue;
+            }
         }
+
         const std::uint64_t pid = next_peer_id_++;
-        auto peer = std::make_unique<PeerConnection>(
-            pid,
-            std::make_unique<TcpTransport>(std::move(*transport)),
-            false
-        );
+        auto peer = std::make_unique<PeerConnection>(pid, std::move(transport), false);
         if (meta_.has_value()) {
             peer->InitBitfield(meta_->PieceCount());
         }
         const NativeSocketHandle h = peer->NativeHandle();
-        (void)poller_->Add(h, peer->DesiredPollEvents());
-        handle_to_peer_.insert_or_assign(h, pid);
+        if (h != kInvalidSocket) {
+            (void)poller_->Add(h, peer->DesiredPollEvents());
+            handle_to_peer_.insert_or_assign(h, pid);
+        }
         peers_.insert_or_assign(pid, std::move(peer));
+    }
+}
+
+void TorrentSession::InitiateOutboundHandshake(PeerConnection& peer, std::uint16_t listen_port) {
+    if (settings_->encryption == EncryptionPolicy::Disable ||
+        (settings_->encryption == EncryptionPolicy::Prefer &&
+         mse_failed_endpoints_.contains(peer.RemoteEndpoint()))) {
+        SendHandshake(peer, listen_port);
+        (void)peer.FlushSend();
+    } else {
+        PeerHandshake hs{};
+        hs.SetSupportsExtensions(true);
+        hs.SetSupportsDht(!IsPrivate() && settings_->enable_dht);
+        hs.info_hash = info_hash_;
+        hs.peer_id = local_peer_id_;
+        const auto raw_hs = EncodeHandshake(hs);
+        peer.mse_initiator = std::make_unique<MseInitiator>(info_hash_, raw_hs);
+        peer.SetState(PeerState::MseHandshaking);
+        peer.QueueRawSend(peer.mse_initiator->Start());
+        peer.MarkHandshakeSent();
+        (void)peer.FlushSend();
+    }
+}
+
+void TorrentSession::PumpVirtualTransports(
+    std::chrono::steady_clock::time_point /*now*/,
+    std::uint16_t listen_port
+) {
+    std::vector<std::uint64_t> virtual_ids;
+    for (const auto& [pid, p] : peers_) {
+        if (p->NativeHandle() == kInvalidSocket) {
+            virtual_ids.push_back(pid);
+        }
+    }
+
+    for (std::uint64_t pid : virtual_ids) {
+        const auto pit = peers_.find(pid);
+        if (pit == peers_.end()) {
+            continue;
+        }
+        PeerConnection& peer = *pit->second;
+        if (peer.State() == PeerState::Connecting) {
+            auto flushed = peer.FlushSend();
+            if (!flushed) {
+                const Endpoint ep = peer.RemoteEndpoint();
+                const bool should_fallback = !peer.IsIncoming() &&
+                    !settings_->proxy.enabled &&
+                    settings_->transport_mode == TransportMode::PreferUtp &&
+                    peer.Transport() == TransportKind::Utp &&
+                    utp_failed_endpoints_.insert(ep).second;
+                RemovePeer(pid);
+                if (should_fallback) {
+                    candidate_peers_.push_front(ep);
+                }
+                continue;
+            }
+            if (peer.State() == PeerState::Handshaking) {
+                InitiateOutboundHandshake(peer, listen_port);
+            }
+            continue;
+        }
+
+        const std::size_t dl_budget = AllowedDownloadBytes(65536U);
+        if (dl_budget > 0U) {
+            auto rec = peer.PumpRecv(dl_budget);
+            if (!rec) {
+                RemovePeer(pid);
+                continue;
+            }
+            if (rec.value() > 0U || !peer.RxBuffer().empty()) {
+                ProcessPeerRx(peer);
+                if (!peers_.contains(pid)) {
+                    continue;
+                }
+            }
+        }
+        if (peer.State() == PeerState::Closing) {
+            RemovePeer(pid);
+            continue;
+        }
+        if (peer.HasPendingWrite()) {
+            const std::size_t ul_budget = AllowedUploadBytes(65536U);
+            if (ul_budget > 0U && !peer.FlushSend(ul_budget)) {
+                RemovePeer(pid);
+                continue;
+            }
+        }
     }
 }
 
@@ -383,60 +676,63 @@ void TorrentSession::OnSocketReady(
     PeerConnection& peer = *pit->second;
 
     if (HasEvent(events, PollEvents::Error) ||
-        (peer.State() == PeerState::Connecting && HasEvent(events, PollEvents::HangUp))) {
+        (HasEvent(events, PollEvents::HangUp) && !HasEvent(events, PollEvents::Read))) {
         RemovePeer(pid);
         return;
     }
 
     if (HasEvent(events, PollEvents::Write) || peer.State() == PeerState::Connecting) {
         const auto prev_state = peer.State();
-        auto flushed = peer.FlushSend();
-        if (!flushed) {
-            RemovePeer(pid);
-            return;
-        }
-        if (prev_state == PeerState::Connecting && peer.State() == PeerState::Handshaking) {
-            if (settings_->encryption == EncryptionPolicy::Disable) {
-                SendHandshake(peer, listen_port);
-                (void)peer.FlushSend();
-            } else {
-                PeerHandshake hs{};
-                hs.SetSupportsExtensions(true);
-                hs.SetSupportsDht(!IsPrivate() && settings_->enable_dht);
-                hs.info_hash = info_hash_;
-                hs.peer_id = local_peer_id_;
-                const auto raw_hs = EncodeHandshake(hs);
-                peer.mse_initiator = std::make_unique<MseInitiator>(info_hash_, raw_hs);
-                peer.SetState(PeerState::MseHandshaking);
-                peer.QueueRawSend(peer.mse_initiator->Start());
-                peer.MarkHandshakeSent();
-                (void)peer.FlushSend();
+        const std::size_t ul_budget =
+            peer.State() == PeerState::Connecting ? 65536U : AllowedUploadBytes(65536U);
+        if (ul_budget > 0U) {
+            auto flushed = peer.FlushSend(ul_budget);
+            if (!flushed) {
+                RemovePeer(pid);
+                return;
+            }
+            if (prev_state == PeerState::Connecting && peer.State() == PeerState::Handshaking) {
+                InitiateOutboundHandshake(peer, listen_port);
             }
         }
     }
 
     if (HasEvent(events, PollEvents::Read) && peer.State() != PeerState::Connecting) {
-        auto rec = peer.PumpRecv();
-        if (!rec) {
-            RemovePeer(pid);
-            return;
-        }
-        ProcessPeerRx(peer);
-        if (peer.State() == PeerState::Closing) {
-            RemovePeer(pid);
-            return;
+        const std::size_t dl_budget = AllowedDownloadBytes(65536U);
+        if (dl_budget > 0U) {
+            auto rec = peer.PumpRecv(dl_budget);
+            if (!rec) {
+                RemovePeer(pid);
+                return;
+            }
+            ProcessPeerRx(peer);
+            if (peer.State() == PeerState::Closing) {
+                RemovePeer(pid);
+                return;
+            }
         }
     }
 
     if (peer.HasPendingWrite()) {
-        if (auto flushed = peer.FlushSend(); !flushed) {
-            RemovePeer(pid);
-            return;
+        const std::size_t ul_budget = AllowedUploadBytes(65536U);
+        if (ul_budget > 0U) {
+            if (auto flushed = peer.FlushSend(ul_budget); !flushed) {
+                RemovePeer(pid);
+                return;
+            }
         }
     }
 
     if (peers_.contains(pid)) {
-        (void)poller_->Update(handle, peer.DesiredPollEvents());
+        PollEvents desired = peer.DesiredPollEvents();
+        if ((dl_limiter_.LimitBytesPerSec() > 0ULL && dl_limiter_.TryConsume(0U) == 0U) ||
+            (global_dl_limiter_ != nullptr && global_dl_limiter_->LimitBytesPerSec() > 0ULL &&
+             global_dl_limiter_->TryConsume(0U) == 0U)) {
+            desired = static_cast<PollEvents>(
+                static_cast<std::uint8_t>(desired) & ~static_cast<std::uint8_t>(PollEvents::Read)
+            );
+        }
+        (void)poller_->Update(handle, desired);
     }
 }
 
@@ -458,7 +754,9 @@ void TorrentSession::ProcessPeerRx(PeerConnection& peer) {
             if (peer.mse_initiator->UseRc4()) {
                 auto [tx_c, rx_c] = peer.mse_initiator->TakeCiphers();
                 if (!rx_tmp.empty()) {
+                    peer.ConsumeRx(rx_tmp.size());
                     rx_c.ApplyInPlace(rx_tmp);
+                    peer.PrependRx(rx_tmp);
                 }
                 peer.EnableEncryption(tx_c, rx_c);
             }
@@ -767,7 +1065,7 @@ void TorrentSession::FlushAndUpdatePeer(PeerConnection& peer) {
             return;
         }
     }
-    if (peers_.contains(peer.Id())) {
+    if (peers_.contains(peer.Id()) && peer.NativeHandle() != kInvalidSocket) {
         (void)poller_->Update(peer.NativeHandle(), peer.DesiredPollEvents());
     }
 }
@@ -792,23 +1090,36 @@ void TorrentSession::RemovePeer(std::uint64_t peer_id) {
     if (pit == peers_.end()) {
         return;
     }
-    const NativeSocketHandle h = pit->second->NativeHandle();
+    const PeerConnection& pc = *pit->second;
+    const bool mse_fallback = !pc.IsIncoming() &&
+        pc.State() == PeerState::MseHandshaking &&
+        settings_->encryption == EncryptionPolicy::Prefer &&
+        mse_failed_endpoints_.insert(pc.RemoteEndpoint()).second;
+    const Endpoint ep = pc.RemoteEndpoint();
+    const NativeSocketHandle h = pc.NativeHandle();
     if (metadata_fetcher_) {
         metadata_fetcher_->CancelPeer(peer_id);
     }
     if (picker_) {
         picker_->CancelPeerRequests(peer_id);
-        picker_->OnPeerRemoved(pit->second->PeerPieces());
+        picker_->OnPeerRemoved(pc.PeerPieces());
     }
-    (void)poller_->Remove(h);
-    handle_to_peer_.erase(h);
+    if (h != kInvalidSocket) {
+        (void)poller_->Remove(h);
+        handle_to_peer_.erase(h);
+    }
     pit->second->Close();
     peers_.erase(pit);
+    if (mse_fallback) {
+        candidate_peers_.push_front(ep);
+    }
 }
 
 void TorrentSession::ShutdownAllPeers() {
     for (auto& [_, peer] : peers_) {
-        (void)poller_->Remove(peer->NativeHandle());
+        if (peer->NativeHandle() != kInvalidSocket) {
+            (void)poller_->Remove(peer->NativeHandle());
+        }
         peer->Close();
     }
     handle_to_peer_.clear();
@@ -821,9 +1132,20 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
         if (vr->passed) {
             picker_->MarkPieceVerified(vr->piece);
             BroadcastHave(vr->piece);
+            if (uses_incomplete_ext_) {
+                FinalizeCompletedFilesForPiece(vr->piece);
+            }
             if (picker_->IsComplete() && state_ == TorrentState::Downloading) {
                 state_ = TorrentState::Seeding;
                 disk_->AsyncFlushTorrent(id_);
+                if (uses_incomplete_ext_) {
+                    pending_finalize_ = true;
+                    disk_->AsyncFinalizeTorrent(id_);
+                } else if (!final_save_path_.empty() && final_save_path_ != save_path_) {
+                    MoveStorage(final_save_path_);
+                } else {
+                    EmitCompletionNotice();
+                }
             }
         } else {
             picker_->MarkPieceFailed(vr->piece);
@@ -888,6 +1210,24 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
         }
         return;
     }
+    if (const auto* fr = std::get_if<DiskFinalizeResult>(&comp)) {
+        if (fr->error.has_value()) {
+            state_ = TorrentState::Error;
+            error_message_ = fr->error->message;
+            return;
+        }
+        if (pending_finalize_) {
+            pending_finalize_ = false;
+            uses_incomplete_ext_ = false;
+            if (!final_save_path_.empty() && final_save_path_ != save_path_) {
+                MoveStorage(final_save_path_);
+            } else {
+                EmitCompletionNotice();
+            }
+        }
+        return;
+    }
+
     if (const auto* mr = std::get_if<DiskMoveResult>(&comp)) {
         if (mr->error.has_value()) {
             state_ = TorrentState::Error;
@@ -895,10 +1235,14 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
             return;
         }
         save_path_ = mr->new_save_path;
+        if (!final_save_path_.empty() && save_path_ == final_save_path_) {
+            final_save_path_.clear();
+        }
         if (!resume_after_move_) {
             state_ = TorrentState::Paused;
         } else if (picker_ && picker_->IsComplete()) {
             state_ = TorrentState::Seeding;
+            EmitCompletionNotice();
         } else {
             state_ = TorrentState::Downloading;
             next_announce_ = std::chrono::steady_clock::now();
@@ -949,7 +1293,7 @@ void TorrentSession::RequestTrackerAnnounce(TrackerEvent event, std::uint16_t li
 
 std::uint64_t TorrentSession::ComputeLeftBytes() const noexcept {
     if (!meta_.has_value() || !picker_) {
-        return 0ULL;
+        return 16384ULL;
     }
     const auto& have = picker_->HavePieces();
     std::uint64_t left = 0ULL;
@@ -961,19 +1305,112 @@ std::uint64_t TorrentSession::ComputeLeftBytes() const noexcept {
     return left;
 }
 
+void TorrentSession::PumpWebSeeds(std::chrono::steady_clock::time_point now) {
+    if (web_seed_manager_ == nullptr || !meta_.has_value() || !picker_ ||
+        state_ != TorrentState::Downloading) {
+        return;
+    }
+    const std::uint32_t plen = meta_->piece_length;
+    if (plen == 0U) {
+        return;
+    }
+    for (auto& ws : web_seeds_) {
+        if (ws.in_flight || now < ws.retry_after) {
+            continue;
+        }
+        const bool throttled =
+            (dl_limiter_.LimitBytesPerSec() > 0ULL && dl_limiter_.TryConsume(0U) == 0U) ||
+            (global_dl_limiter_ != nullptr && global_dl_limiter_->LimitBytesPerSec() > 0ULL &&
+             global_dl_limiter_->TryConsume(0U) == 0U);
+        if (throttled) {
+            break;
+        }
+        auto piece = picker_->PickWholePieceForWebSeed(ws.virtual_peer_id);
+        if (!piece.has_value()) {
+            break;
+        }
+        ws.in_flight = true;
+        ws.active_piece = *piece;
+        ws.status = "Downloading";
+        web_seed_manager_->RequestPiece(id_, ws.url, *meta_, *piece);
+    }
+}
+
+void TorrentSession::OnWebSeedResult(const WebSeedPieceResult& res) {
+    auto it = std::ranges::find_if(web_seeds_, [&](const WebSeedEntry& e) {
+        return e.url == res.url && e.in_flight && e.active_piece == res.piece;
+    });
+    if (it == web_seeds_.end()) {
+        return;
+    }
+    it->in_flight = false;
+
+    if (!res.data.has_value() || !picker_ || !meta_.has_value() ||
+        state_ != TorrentState::Downloading) {
+        if (picker_) {
+            picker_->CancelPieceRequests(res.piece, it->virtual_peer_id);
+        }
+        it->status = res.data.has_value() ? "Idle" : res.data.error().message;
+        ++it->failures;
+        const std::uint32_t shift = std::min<std::uint32_t>(it->failures - 1U, 5U);
+        it->retry_after =
+            std::chrono::steady_clock::now() + std::chrono::seconds(2U << shift);
+        return;
+    }
+
+    const auto& bytes = *res.data;
+    it->failures = 0U;
+    it->status = "Downloading";
+    it->downloaded_bytes += bytes.size();
+    it->bytes_window += bytes.size();
+    downloaded_bytes_ += bytes.size();
+    (void)AllowedDownloadBytes(bytes.size());
+
+    bool ready_verify = false;
+    for (std::uint32_t off = 0U; off < bytes.size(); off += kBlockSize) {
+        const std::uint32_t len =
+            std::min<std::uint32_t>(kBlockSize, static_cast<std::uint32_t>(bytes.size() - off));
+        std::vector<std::byte> block_vec(
+            bytes.begin() + static_cast<std::ptrdiff_t>(off),
+            bytes.begin() + static_cast<std::ptrdiff_t>(off + len)
+        );
+        disk_->AsyncWriteBlock(id_, res.piece, off, std::move(block_vec));
+        if (picker_->MarkBlockReceived(res.piece, off)) {
+            ready_verify = true;
+        }
+    }
+    if (ready_verify) {
+        disk_->AsyncVerifyPiece(id_, res.piece);
+    }
+}
+
 void TorrentSession::OnTick(
     std::chrono::steady_clock::time_point now,
     std::uint16_t listen_port,
-    RateLimiter& /*global_dl_limiter*/,
-    RateLimiter& /*global_ul_limiter*/
+    RateLimiter& global_dl_limiter,
+    RateLimiter& global_ul_limiter
 ) {
-    if (state_ == TorrentState::Paused || state_ == TorrentState::Error) {
+    global_dl_limiter_ = &global_dl_limiter;
+    global_ul_limiter_ = &global_ul_limiter;
+    dl_limiter_.Refill(now);
+    ul_limiter_.Refill(now);
+
+    if (state_ == TorrentState::Paused || state_ == TorrentState::Queued ||
+        state_ == TorrentState::Error) {
         last_tick_ = now;
         return;
     }
 
     const double elapsed = std::chrono::duration<double>(now - last_tick_).count();
     if (elapsed >= 0.25) {
+        if (state_ == TorrentState::Seeding) {
+            seeding_accum_sec_ += elapsed;
+            if (seeding_accum_sec_ >= 1.0) {
+                const auto whole = static_cast<std::uint64_t>(seeding_accum_sec_);
+                seeding_seconds_ += whole;
+                seeding_accum_sec_ -= static_cast<double>(whole);
+            }
+        }
         double dl_sum = 0.0;
         double ul_sum = 0.0;
         for (auto& [_, peer] : peers_) {
@@ -989,9 +1426,30 @@ void TorrentSession::OnTick(
                 peer->QueueMessage(WireKeepAlive{});
             }
         }
+        for (auto& ws : web_seeds_) {
+            const double inst = static_cast<double>(ws.bytes_window) / elapsed;
+            ws.download_bps = 0.6 * ws.download_bps + 0.4 * inst;
+            ws.bytes_window = 0U;
+            dl_sum += ws.download_bps;
+        }
         total_dl_bps_ = dl_sum;
         total_ul_bps_ = ul_sum;
         last_tick_ = now;
+    }
+
+    std::vector<std::uint64_t> mse_timed_out;
+    for (auto& [pid, peer] : peers_) {
+        if (peer->State() == PeerState::MseHandshaking &&
+            now - peer->last_rx_time >= std::chrono::seconds(4)) {
+            mse_timed_out.push_back(pid);
+            continue;
+        }
+        if (peer->NativeHandle() != kInvalidSocket) {
+            (void)poller_->Update(peer->NativeHandle(), peer->DesiredPollEvents());
+        }
+    }
+    for (std::uint64_t pid : mse_timed_out) {
+        RemovePeer(pid);
     }
 
     if (now >= next_announce_ && state_ != TorrentState::Checking) {
@@ -1008,6 +1466,8 @@ void TorrentSession::OnTick(
     }
 
     StartOutgoingConnections();
+    PumpVirtualTransports(now, listen_port);
+    PumpWebSeeds(now);
 
     if (now >= next_pex_ && !IsPrivate() && settings_->enable_pex) {
         next_pex_ = now + std::chrono::seconds(60);
@@ -1016,8 +1476,7 @@ void TorrentSession::OnTick(
             for (auto& [_, peer] : peers_) {
                 if (peer->State() == PeerState::Active && peer->peer_ut_pex_id.has_value()) {
                     peer->QueueMessage(WireExtended{*peer->peer_ut_pex_id, *pex_msg});
-                    (void)peer->FlushSend();
-                    (void)poller_->Update(peer->NativeHandle(), peer->DesiredPollEvents());
+                    FlushAndUpdatePeer(*peer);
                 }
             }
         }
@@ -1043,29 +1502,94 @@ void TorrentSession::OnTick(
             if (auto it = peers_.find(uid); it != peers_.end()) {
                 it->second->am_choking = false;
                 it->second->QueueMessage(WireUnchoke{});
-                (void)it->second->FlushSend();
-                (void)poller_->Update(it->second->NativeHandle(), it->second->DesiredPollEvents());
+                FlushAndUpdatePeer(*it->second);
             }
         }
         for (std::uint64_t cid : dec.to_choke) {
             if (auto it = peers_.find(cid); it != peers_.end()) {
                 it->second->am_choking = true;
                 it->second->QueueMessage(WireChoke{});
-                (void)it->second->FlushSend();
-                (void)poller_->Update(it->second->NativeHandle(), it->second->DesiredPollEvents());
+                FlushAndUpdatePeer(*it->second);
             }
         }
         next_choke_ = now + std::chrono::seconds(10);
     }
 
-    if (state_ == TorrentState::Seeding && settings_->seed_ratio_limit > 0.0 &&
-        downloaded_bytes_ > 0ULL) {
-        const double ratio =
-            static_cast<double>(uploaded_bytes_) / static_cast<double>(downloaded_bytes_);
-        if (ratio >= settings_->seed_ratio_limit) {
+    if (state_ == TorrentState::Seeding) {
+        const double eff_ratio =
+            seed_ratio_override_ >= 0.0 ? seed_ratio_override_ : settings_->seed_ratio_limit;
+        const std::uint64_t eff_time_min = seed_time_override_minutes_ >= 0
+            ? static_cast<std::uint64_t>(seed_time_override_minutes_)
+            : static_cast<std::uint64_t>(settings_->seed_time_limit_minutes);
+        bool limit_reached = false;
+        if (eff_ratio > 0.0 && downloaded_bytes_ > 0ULL) {
+            const double ratio =
+                static_cast<double>(uploaded_bytes_) / static_cast<double>(downloaded_bytes_);
+            if (ratio >= eff_ratio) {
+                limit_reached = true;
+            }
+        }
+        if (eff_time_min > 0ULL && seeding_seconds_ >= eff_time_min * 60ULL) {
+            limit_reached = true;
+        }
+        if (limit_reached) {
             Pause();
         }
     }
+}
+
+void TorrentSession::FinalizeCompletedFilesForPiece(std::uint32_t piece) {
+    if (!meta_.has_value() || !picker_ || meta_->piece_length == 0U) {
+        return;
+    }
+    const auto& have = picker_->HavePieces();
+    const PieceMapper mapper(*meta_);
+    for (const auto& sl : mapper.MapPieceRange(piece, 0U, meta_->PieceSize(piece))) {
+        const std::size_t fi = sl.file_index;
+        if (fi >= meta_->files.size()) {
+            continue;
+        }
+        const auto& f = meta_->files[fi];
+        if (f.length == 0ULL) {
+            disk_->AsyncFinalizeFile(id_, fi);
+            continue;
+        }
+        const auto first_p = static_cast<std::uint32_t>(f.offset / meta_->piece_length);
+        const auto last_p = static_cast<std::uint32_t>((f.offset + f.length - 1ULL) / meta_->piece_length);
+        bool all_have = true;
+        for (std::uint32_t p = first_p; p <= last_p; ++p) {
+            if (p >= have.size() || !have[p]) {
+                all_have = false;
+                break;
+            }
+        }
+        if (all_have) {
+            disk_->AsyncFinalizeFile(id_, fi);
+        }
+    }
+}
+
+void TorrentSession::EmitCompletionNotice() {
+    if (completion_notified_) {
+        return;
+    }
+    completion_notified_ = true;
+    if (!on_completed_) {
+        return;
+    }
+    std::filesystem::path content = save_path_;
+    if (meta_.has_value() && !meta_->name.empty()) {
+        content /= meta_->name;
+    }
+    on_completed_(CompletionNotice{
+        .torrent_id = id_,
+        .name = display_name_,
+        .content_path = content.string(),
+        .save_path = save_path_.string(),
+        .info_hash_hex = ToHex(info_hash_),
+        .category = category_,
+        .tags = tags_
+    });
 }
 
 std::vector<Endpoint> TorrentSession::ConnectedPeerEndpoints() const {
@@ -1090,8 +1614,21 @@ ResumeData TorrentSession::BuildResumeData() const {
     res.file_priorities = file_priorities_;
     res.uploaded_bytes = uploaded_bytes_;
     res.downloaded_bytes = downloaded_bytes_;
-    res.paused = (state_ == TorrentState::Paused);
+    res.paused = user_paused_ || (state_ == TorrentState::Paused);
     res.sequential = sequential_;
+    res.category = category_;
+    res.tags = tags_;
+    res.queue_position = queue_position_;
+    res.seeding_seconds = seeding_seconds_;
+    res.download_limit_bps = dl_limiter_.LimitBytesPerSec();
+    res.upload_limit_bps = ul_limiter_.LimitBytesPerSec();
+    res.seed_ratio_override = seed_ratio_override_;
+    res.seed_time_override_minutes = seed_time_override_minutes_;
+    res.final_save_path = final_save_path_.string();
+    res.uses_incomplete_ext = uses_incomplete_ext_;
+    for (const auto& ws : web_seeds_) {
+        res.web_seeds.push_back(ws.url);
+    }
     for (const auto& tier : tracker_tiers_) {
         for (const auto& url : tier) {
             res.trackers.push_back(url);
@@ -1120,8 +1657,24 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
     snap.downloaded_bytes = downloaded_bytes_;
     snap.download_bps = total_dl_bps_;
     snap.upload_bps = total_ul_bps_;
+    snap.download_limit_bps = dl_limiter_.LimitBytesPerSec();
+    snap.upload_limit_bps = ul_limiter_.LimitBytesPerSec();
+    snap.seed_ratio_override = seed_ratio_override_;
+    snap.seed_time_override_minutes = seed_time_override_minutes_;
     snap.sequential = sequential_;
+    snap.category = category_;
+    snap.tags = tags_;
+    snap.queue_position = queue_position_;
+    snap.seeding_seconds = seeding_seconds_;
     snap.trackers = tracker_statuses_;
+    for (const auto& ws : web_seeds_) {
+        snap.web_seeds.push_back(WebSeedSnapshot{
+            .url = ws.url,
+            .status = ws.status,
+            .download_bps = ws.download_bps,
+            .downloaded_bytes = ws.downloaded_bytes
+        });
+    }
 
     if (meta_.has_value()) {
         snap.total_bytes = meta_->total_length;
@@ -1204,6 +1757,7 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
             .upload_bps = p->UploadRateBps(),
             .progress = p_prog,
             .encrypted = p->IsEncrypted(),
+            .transport = p->Transport(),
             .choked_by_peer = p->peer_choking,
             .choking_peer = p->am_choking
         });

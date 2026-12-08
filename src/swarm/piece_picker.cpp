@@ -178,6 +178,27 @@ std::vector<BlockId> PiecePicker::PickNextBlocks(
     return picked;
 }
 
+std::optional<std::uint32_t> PiecePicker::PickWholePieceForWebSeed(std::uint64_t webseed_peer_id) {
+    for (std::uint32_t p = 0; p < pieces_.size(); ++p) {
+        auto& st = pieces_[p];
+        if (have_[p] || !st.wanted || st.verifying || st.blocks.empty()) {
+            continue;
+        }
+        const bool all_free = std::ranges::all_of(st.blocks, [](const BlockSlot& s) {
+            return s.state == BlockState::Free;
+        });
+        if (!all_free) {
+            continue;
+        }
+        for (auto& slot : st.blocks) {
+            slot.state = BlockState::Requested;
+            slot.requested_by.push_back(webseed_peer_id);
+        }
+        return p;
+    }
+    return std::nullopt;
+}
+
 bool PiecePicker::MarkBlockReceived(std::uint32_t piece, std::uint32_t offset) {
     if (piece >= pieces_.size()) {
         return false;
@@ -233,6 +254,20 @@ void PiecePicker::CancelPeerRequests(std::uint64_t peer_id) {
                 if (slot.requested_by.empty()) {
                     slot.state = BlockState::Free;
                 }
+            }
+        }
+    }
+}
+
+void PiecePicker::CancelPieceRequests(std::uint32_t piece, std::uint64_t peer_id) {
+    if (piece >= pieces_.size()) {
+        return;
+    }
+    for (auto& slot : pieces_[piece].blocks) {
+        if (slot.state == BlockState::Requested) {
+            std::erase(slot.requested_by, peer_id);
+            if (slot.requested_by.empty()) {
+                slot.state = BlockState::Free;
             }
         }
     }

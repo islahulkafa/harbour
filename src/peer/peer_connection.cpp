@@ -21,7 +21,7 @@ PollEvents PeerConnection::DesiredPollEvents() const noexcept {
         return PollEvents::None;
     }
     if (state_ == PeerState::Connecting) {
-        return PollEvents::Write;
+        return transport_->ConnectingPollEvents();
     }
     PollEvents ev = PollEvents::Read;
     if (!tx_buf_.empty() || transport_->HasPendingWrite()) {

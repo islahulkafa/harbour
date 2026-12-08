@@ -160,6 +160,12 @@ Result<MagnetUri> ParseMagnetUri(std::string_view uri) {
             if (!pe.empty()) {
                 result.peer_hints.push_back(std::move(pe));
             }
+        } else if (key == "ws") {
+            std::string ws = UrlDecode(val);
+            if ((ws.starts_with("http://") || ws.starts_with("https://")) &&
+                std::ranges::find(result.web_seeds, ws) == result.web_seeds.end()) {
+                result.web_seeds.push_back(std::move(ws));
+            }
         }
     }
 

@@ -83,6 +83,8 @@ void RemoveTorrentDialog::Draw(
         remove_btn_.left() - btn_w - 8.0F, content.bottom() - footer_h, btn_w, footer_h
     );
 
+    DrawDialogFooter(canvas, content, remove_btn_.top() - 12.0F, palette);
+
     DrawToolbarButton(
         canvas,
         cancel_btn_,
@@ -103,6 +105,7 @@ void RemoveTorrentDialog::Draw(
         remove_btn_.contains(mouse_x_, mouse_y_),
         false,
         true,
+        false,
         true
     );
 }

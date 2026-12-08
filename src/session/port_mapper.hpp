@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -28,6 +29,7 @@ public:
 
     void MapPortAsync(std::uint16_t port);
     void UnmapPortAsync(std::uint16_t port);
+    void RequestStop() noexcept { stop_requested_.store(true, std::memory_order_relaxed); }
 
     [[nodiscard]] static std::array<std::byte, 12> BuildNatPmpMapRequest(
         std::uint16_t internal_port,
@@ -41,6 +43,7 @@ public:
     );
 
 private:
+    std::atomic<bool> stop_requested_{false};
     ThreadPool pool_;
 };
 

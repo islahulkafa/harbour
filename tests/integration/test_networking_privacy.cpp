@@ -1,0 +1,526 @@
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <span>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "bencode/bencode.hpp"
+#include "crypto/sha1.hpp"
+#include "platform/poller.hpp"
+#include "platform/socket.hpp"
+#include "session/session.hpp"
+#include "torrent/torrent_meta.hpp"
+
+namespace {
+
+std::vector<std::byte> MakeDeterministicBytes(std::size_t len, std::uint8_t seed) {
+    std::vector<std::byte> out(len);
+    for (std::size_t i = 0; i < len; ++i) {
+        out[i] = static_cast<std::byte>((seed + i * 59U + (i >> 4U)) & 0xFFU);
+    }
+    return out;
+}
+
+std::vector<std::byte> ReadFileAll(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return {};
+    const auto sz = static_cast<std::size_t>(in.tellg());
+    in.seekg(0);
+    std::vector<std::byte> buf(sz);
+    in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(sz));
+    return buf;
+}
+
+std::vector<std::byte> BuildSingleFileTorrent(
+    const std::string& name,
+    std::span<const std::byte> data,
+    const std::string& announce_url
+) {
+    constexpr std::uint32_t kPieceLen = 32768U;
+    std::string pieces;
+    for (std::size_t off = 0; off < data.size(); off += kPieceLen) {
+        const std::size_t len = std::min<std::size_t>(kPieceLen, data.size() - off);
+        const auto d = harbour::Sha1Digest(data.subspan(off, len));
+        pieces.append(reinterpret_cast<const char*>(d.data()), d.size());
+    }
+    harbour::BencodeDict info;
+    info.emplace("name", harbour::BencodeValue{name});
+    info.emplace("length", harbour::BencodeValue{static_cast<std::int64_t>(data.size())});
+    info.emplace("piece length", harbour::BencodeValue{static_cast<std::int64_t>(kPieceLen)});
+    info.emplace("pieces", harbour::BencodeValue{std::move(pieces)});
+
+    harbour::BencodeDict root;
+    root.emplace("announce", harbour::BencodeValue{announce_url});
+    root.emplace("info", harbour::BencodeValue{std::move(info)});
+    return harbour::EncodeBencode(harbour::BencodeValue{std::move(root)});
+}
+
+struct LoopbackTracker {
+    harbour::NativeSocket sock;
+    std::uint16_t port{0};
+    std::atomic<bool> stop{false};
+    std::jthread thread;
+};
+
+std::unique_ptr<LoopbackTracker> StartLoopbackTracker(std::uint16_t peer_port) {
+    auto t = std::make_unique<LoopbackTracker>();
+    auto s = harbour::NativeSocket::CreateTcp(false);
+    if (!s || !s->Bind(harbour::Endpoint{harbour::IpAddress::LoopbackV4(), 0}) || !s->Listen(16)) {
+        return nullptr;
+    }
+    const auto ep = s->LocalEndpoint();
+    if (!ep) return nullptr;
+    (void)s->SetNonBlocking(true);
+    t->sock = std::move(*s);
+    t->port = ep->port;
+    t->thread = std::jthread([ptr = t.get(), peer_port](std::stop_token st) {
+        while (!st.stop_requested() && !ptr->stop.load()) {
+            auto acc = ptr->sock.Accept();
+            if (acc && acc->has_value()) {
+                (void)(*acc)->first.SetNonBlocking(false);
+                std::array<std::byte, 2048> req{};
+                (void)(*acc)->first.Recv(req);
+                std::string compact_peer(6, '\0');
+                compact_peer[0] = 127;
+                compact_peer[1] = 0;
+                compact_peer[2] = 0;
+                compact_peer[3] = 1;
+                compact_peer[4] = static_cast<char>((peer_port >> 8U) & 0xFFU);
+                compact_peer[5] = static_cast<char>(peer_port & 0xFFU);
+
+                harbour::BencodeDict resp;
+                resp.emplace("interval", harbour::BencodeValue{std::int64_t{30}});
+                resp.emplace("complete", harbour::BencodeValue{std::int64_t{1}});
+                resp.emplace("incomplete", harbour::BencodeValue{std::int64_t{1}});
+                resp.emplace("peers", harbour::BencodeValue{compact_peer});
+                const auto body = harbour::EncodeBencode(harbour::BencodeValue{std::move(resp)});
+                const std::string hdr = std::format(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.size()
+                );
+                (void)(*acc)->first.Send(std::as_bytes(std::span<const char>(hdr)));
+                (void)(*acc)->first.Send(body);
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        }
+    });
+    return t;
+}
+
+bool WaitUntilSeeding(harbour::Session& session, std::chrono::seconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto snap = session.GetSnapshot();
+        if (!snap->torrents.empty() && snap->torrents[0].state == harbour::TorrentState::Seeding) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return false;
+}
+
+} // namespace
+
+TEST(NetworkingPrivacyIntegrationTest, TransfersTorrentOverUtpOnly) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_utp_only_integ";
+    const auto seed_dir = root / "seed";
+    const auto leech_dir = root / "leech";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(leech_dir);
+
+    const auto payload = MakeDeterministicBytes(180000U, 11);
+    {
+        std::ofstream out(seed_dir / "utp_payload.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+    }
+
+    harbour::SessionSettings seed_cfg;
+    seed_cfg.download_dir = seed_dir;
+    seed_cfg.listen_port = 0;
+    seed_cfg.enable_dht = false;
+    seed_cfg.enable_lsd = false;
+    seed_cfg.enable_port_mapping = false;
+    seed_cfg.encryption = harbour::EncryptionPolicy::Disable;
+    seed_cfg.transport_mode = harbour::TransportMode::UtpOnly;
+
+    harbour::Session seeder(seed_cfg);
+    ASSERT_TRUE(seeder.Start().has_value());
+    auto tracker = StartLoopbackTracker(seeder.ListenPort());
+    ASSERT_NE(tracker, nullptr);
+
+    const auto torrent_bytes = BuildSingleFileTorrent(
+        "utp_payload.bin",
+        payload,
+        std::format("http://127.0.0.1:{}/announce", tracker->port)
+    );
+    ASSERT_TRUE(seeder.AddTorrentBytes(torrent_bytes, seed_dir).has_value());
+    ASSERT_TRUE(WaitUntilSeeding(seeder, std::chrono::seconds(10)));
+
+    harbour::SessionSettings leech_cfg = seed_cfg;
+    leech_cfg.download_dir = leech_dir;
+    harbour::Session leecher(leech_cfg);
+    ASSERT_TRUE(leecher.Start().has_value());
+    ASSERT_TRUE(leecher.AddTorrentBytes(torrent_bytes, leech_dir).has_value());
+
+    bool saw_utp_peer = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    bool completed = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto snap = leecher.GetSnapshot();
+        if (!snap->torrents.empty()) {
+            for (const auto& p : snap->torrents[0].peers) {
+                if (p.transport == harbour::TransportKind::Utp) {
+                    saw_utp_peer = true;
+                }
+            }
+            if (snap->torrents[0].state == harbour::TorrentState::Seeding) {
+                completed = true;
+                break;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_TRUE(completed);
+    EXPECT_TRUE(saw_utp_peer);
+
+    leecher.Stop();
+    seeder.Stop();
+    tracker->stop.store(true);
+    EXPECT_EQ(ReadFileAll(leech_dir / "utp_payload.bin"), payload);
+    std::filesystem::remove_all(root);
+}
+
+TEST(NetworkingPrivacyIntegrationTest, FallsBackFromUtpToTcpAutomatically) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_utp_fallback_integ";
+    const auto seed_dir = root / "seed";
+    const auto leech_dir = root / "leech";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(leech_dir);
+
+    const auto payload = MakeDeterministicBytes(96000U, 23);
+    {
+        std::ofstream out(seed_dir / "fallback.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+    }
+
+    harbour::SessionSettings seed_cfg;
+    seed_cfg.download_dir = seed_dir;
+    seed_cfg.listen_port = 0;
+    seed_cfg.enable_dht = false;
+    seed_cfg.enable_lsd = false;
+    seed_cfg.enable_port_mapping = false;
+    seed_cfg.encryption = harbour::EncryptionPolicy::Disable;
+    seed_cfg.transport_mode = harbour::TransportMode::TcpOnly;
+
+    harbour::Session seeder(seed_cfg);
+    ASSERT_TRUE(seeder.Start().has_value());
+    auto tracker = StartLoopbackTracker(seeder.ListenPort());
+    ASSERT_NE(tracker, nullptr);
+
+    const auto torrent_bytes = BuildSingleFileTorrent(
+        "fallback.bin",
+        payload,
+        std::format("http://127.0.0.1:{}/announce", tracker->port)
+    );
+    ASSERT_TRUE(seeder.AddTorrentBytes(torrent_bytes, seed_dir).has_value());
+    ASSERT_TRUE(WaitUntilSeeding(seeder, std::chrono::seconds(10)));
+
+    harbour::SessionSettings leech_cfg = seed_cfg;
+    leech_cfg.download_dir = leech_dir;
+    leech_cfg.transport_mode = harbour::TransportMode::PreferUtp;
+    harbour::Session leecher(leech_cfg);
+    ASSERT_TRUE(leecher.Start().has_value());
+    ASSERT_TRUE(leecher.AddTorrentBytes(torrent_bytes, leech_dir).has_value());
+
+    EXPECT_TRUE(WaitUntilSeeding(leecher, std::chrono::seconds(20)));
+    leecher.Stop();
+    seeder.Stop();
+    tracker->stop.store(true);
+    EXPECT_EQ(ReadFileAll(leech_dir / "fallback.bin"), payload);
+    std::filesystem::remove_all(root);
+}
+
+TEST(NetworkingPrivacyIntegrationTest, TransfersThroughSocks5ProxyWithLeakGuard) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_socks5_integ";
+    const auto seed_dir = root / "seed";
+    const auto leech_dir = root / "leech";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(leech_dir);
+
+    const auto payload = MakeDeterministicBytes(96000U, 41);
+    {
+        std::ofstream out(seed_dir / "proxied.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+    }
+
+    harbour::SessionSettings seed_cfg;
+    seed_cfg.download_dir = seed_dir;
+    seed_cfg.listen_port = 0;
+    seed_cfg.enable_dht = false;
+    seed_cfg.enable_lsd = false;
+    seed_cfg.enable_port_mapping = false;
+    seed_cfg.encryption = harbour::EncryptionPolicy::Disable;
+    seed_cfg.transport_mode = harbour::TransportMode::TcpOnly;
+
+    harbour::Session seeder(seed_cfg);
+    ASSERT_TRUE(seeder.Start().has_value());
+    auto tracker = StartLoopbackTracker(seeder.ListenPort());
+    ASSERT_NE(tracker, nullptr);
+
+    // Lightweight bidirectional SOCKS5 relay on loopback
+    auto proxy_listener = harbour::NativeSocket::CreateTcp(false);
+    ASSERT_TRUE(proxy_listener.has_value());
+    ASSERT_TRUE(proxy_listener->Bind(harbour::Endpoint{harbour::IpAddress::LoopbackV4(), 0}).has_value());
+    ASSERT_TRUE(proxy_listener->Listen(16).has_value());
+    const auto proxy_ep = proxy_listener->LocalEndpoint();
+    ASSERT_TRUE(proxy_ep.has_value());
+    (void)proxy_listener->SetNonBlocking(true);
+
+    std::atomic<bool> stop_proxy{false};
+    std::vector<std::jthread> relay_threads;
+    std::jthread proxy_accept([&](std::stop_token st) {
+        while (!st.stop_requested() && !stop_proxy.load()) {
+            auto acc = proxy_listener->Accept();
+            if (!acc || !acc->has_value()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+            relay_threads.emplace_back([client = std::move((*acc)->first), &stop_proxy](std::stop_token) mutable {
+                (void)client.SetNonBlocking(false);
+                auto recv_exact = [](harbour::NativeSocket& s, std::size_t n) {
+                    std::vector<std::byte> out(n);
+                    std::size_t got = 0;
+                    while (got < n) {
+                        auto r = s.Recv(std::span<std::byte>(out).subspan(got));
+                        if (!r || r->bytes == 0U) return std::vector<std::byte>{};
+                        got += r->bytes;
+                    }
+                    return out;
+                };
+                const auto g = recv_exact(client, 2U);
+                if (g.size() != 2U) return;
+                (void)recv_exact(client, std::to_integer<std::size_t>(g[1]));
+                const std::array<std::byte, 2> sel{std::byte{0x05}, std::byte{0x00}};
+                (void)client.Send(sel);
+
+                const auto req = recv_exact(client, 4U);
+                if (req.size() != 4U) return;
+                std::string host;
+                const auto atyp = std::to_integer<std::uint8_t>(req[3]);
+                if (atyp == 0x01U) {
+                    const auto ip4 = recv_exact(client, 4U);
+                    if (ip4.size() != 4U) return;
+                    host = std::format(
+                        "{}.{}.{}.{}",
+                        std::to_integer<unsigned>(ip4[0]),
+                        std::to_integer<unsigned>(ip4[1]),
+                        std::to_integer<unsigned>(ip4[2]),
+                        std::to_integer<unsigned>(ip4[3])
+                    );
+                } else if (atyp == 0x03U) {
+                    const auto dlen = recv_exact(client, 1U);
+                    if (dlen.size() != 1U) return;
+                    const auto dom = recv_exact(client, std::to_integer<std::size_t>(dlen[0]));
+                    host.assign(reinterpret_cast<const char*>(dom.data()), dom.size());
+                } else {
+                    return;
+                }
+                const auto port_bytes = recv_exact(client, 2U);
+                if (port_bytes.size() != 2U) return;
+                const auto dst_port = static_cast<std::uint16_t>(
+                    (std::to_integer<std::uint16_t>(port_bytes[0]) << 8U) |
+                    std::to_integer<std::uint16_t>(port_bytes[1])
+                );
+
+                auto eps = harbour::ResolveHost(host, dst_port);
+                if (!eps || eps->empty()) return;
+                auto upstream = harbour::NativeSocket::CreateTcp(false);
+                if (!upstream || !upstream->Connect((*eps)[0])) return;
+
+                const std::array<std::byte, 10> rep{
+                    std::byte{0x05}, std::byte{0x00}, std::byte{0x00}, std::byte{0x01},
+                    std::byte{127}, std::byte{0}, std::byte{0}, std::byte{1},
+                    std::byte{0}, std::byte{0}
+                };
+                (void)client.Send(rep);
+
+                (void)client.SetNonBlocking(true);
+                (void)upstream->SetNonBlocking(true);
+                auto poller = harbour::Poller::Create();
+                if (!poller) return;
+                (void)poller->Add(client.NativeHandle(), harbour::PollEvents::Read);
+                (void)poller->Add(upstream->NativeHandle(), harbour::PollEvents::Read);
+                std::array<std::byte, 16384> buf{};
+                while (!stop_proxy.load()) {
+                    auto evs = poller->Poll(std::chrono::milliseconds(50));
+                    if (!evs) break;
+                    bool done = false;
+                    for (const auto& ev : *evs) {
+                        auto& src = (ev.handle == client.NativeHandle()) ? client : *upstream;
+                        auto& dst = (ev.handle == client.NativeHandle()) ? *upstream : client;
+                        auto r = src.Recv(buf);
+                        if (!r || r->closed) {
+                            done = true;
+                            break;
+                        }
+                        std::size_t off = 0;
+                        while (off < r->bytes) {
+                            auto w = dst.Send(std::span<const std::byte>(buf.data() + off, r->bytes - off));
+                            if (!w) {
+                                done = true;
+                                break;
+                            }
+                            off += w->bytes;
+                            if (w->would_block) {
+                                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                            }
+                        }
+                    }
+                    if (done) break;
+                }
+            });
+        }
+    });
+
+    const auto torrent_bytes = BuildSingleFileTorrent(
+        "proxied.bin",
+        payload,
+        std::format("http://127.0.0.1:{}/announce", tracker->port)
+    );
+    ASSERT_TRUE(seeder.AddTorrentBytes(torrent_bytes, seed_dir).has_value());
+    ASSERT_TRUE(WaitUntilSeeding(seeder, std::chrono::seconds(10)));
+
+    harbour::SessionSettings leech_cfg;
+    leech_cfg.download_dir = leech_dir;
+    leech_cfg.listen_port = 0;
+    leech_cfg.enable_dht = true;
+    leech_cfg.enable_lsd = true;
+    leech_cfg.enable_port_mapping = false;
+    leech_cfg.encryption = harbour::EncryptionPolicy::Disable;
+    leech_cfg.proxy.enabled = true;
+    leech_cfg.proxy.host = "127.0.0.1";
+    leech_cfg.proxy.port = proxy_ep->port;
+    leech_cfg.proxy.strict_leak_guard = true;
+
+    harbour::Session leecher(leech_cfg);
+    ASSERT_TRUE(leecher.Start().has_value());
+    ASSERT_TRUE(leecher.AddTorrentBytes(torrent_bytes, leech_dir).has_value());
+
+    bool saw_socks5_peer = false;
+    bool completed = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto snap = leecher.GetSnapshot();
+        EXPECT_TRUE(snap->proxy_active);
+        EXPECT_EQ(snap->dht_nodes, 0U);
+        if (!snap->torrents.empty()) {
+            for (const auto& p : snap->torrents[0].peers) {
+                if (p.transport == harbour::TransportKind::Socks5Tcp) {
+                    saw_socks5_peer = true;
+                }
+            }
+            if (snap->torrents[0].state == harbour::TorrentState::Seeding) {
+                completed = true;
+                break;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_TRUE(completed);
+    EXPECT_TRUE(saw_socks5_peer);
+
+    leecher.Stop();
+    seeder.Stop();
+    stop_proxy.store(true);
+    tracker->stop.store(true);
+    EXPECT_EQ(ReadFileAll(leech_dir / "proxied.bin"), payload);
+    std::filesystem::remove_all(root);
+}
+
+TEST(NetworkingPrivacyIntegrationTest, IpBlocklistRejectsLoopbackPeer) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_ipfilter_integ";
+    const auto seed_dir = root / "seed";
+    const auto leech_dir = root / "leech";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(leech_dir);
+
+    const auto filter_path = root / "blocklist.p2p";
+    {
+        std::ofstream fout(filter_path, std::ios::binary);
+        fout << "Localhost:127.0.0.1-127.0.0.1\n";
+    }
+
+    const auto payload = MakeDeterministicBytes(32768U, 7);
+    {
+        std::ofstream out(seed_dir / "blocked.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+    }
+
+    harbour::SessionSettings seed_cfg;
+    seed_cfg.download_dir = seed_dir;
+    seed_cfg.listen_port = 0;
+    seed_cfg.enable_dht = false;
+    seed_cfg.enable_lsd = false;
+    seed_cfg.enable_port_mapping = false;
+    seed_cfg.ip_filter.enabled = true;
+    seed_cfg.ip_filter.file_path = filter_path;
+
+    harbour::Session seeder(seed_cfg);
+    ASSERT_TRUE(seeder.Start().has_value());
+    auto tracker = StartLoopbackTracker(seeder.ListenPort());
+    ASSERT_NE(tracker, nullptr);
+
+    const auto torrent_bytes = BuildSingleFileTorrent(
+        "blocked.bin",
+        payload,
+        std::format("http://127.0.0.1:{}/announce", tracker->port)
+    );
+    ASSERT_TRUE(seeder.AddTorrentBytes(torrent_bytes, seed_dir).has_value());
+    ASSERT_TRUE(WaitUntilSeeding(seeder, std::chrono::seconds(10)));
+
+    harbour::SessionSettings leech_cfg;
+    leech_cfg.download_dir = leech_dir;
+    leech_cfg.listen_port = 0;
+    leech_cfg.enable_dht = false;
+    leech_cfg.enable_lsd = false;
+    leech_cfg.enable_port_mapping = false;
+    leech_cfg.transport_mode = harbour::TransportMode::TcpOnly;
+    harbour::Session leecher(leech_cfg);
+    ASSERT_TRUE(leecher.Start().has_value());
+    ASSERT_TRUE(leecher.AddTorrentBytes(torrent_bytes, leech_dir).has_value());
+
+    bool saw_blocked = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto snap = seeder.GetSnapshot();
+        const auto lsnap = leecher.GetSnapshot();
+        if (snap->ip_filter_blocked_count > 0U && snap->ip_filter_rules == 1U &&
+            !lsnap->torrents.empty()) {
+            saw_blocked = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_TRUE(saw_blocked);
+    const auto leech_snap = leecher.GetSnapshot();
+    ASSERT_FALSE(leech_snap->torrents.empty());
+    EXPECT_NE(leech_snap->torrents[0].state, harbour::TorrentState::Seeding);
+
+    leecher.Stop();
+    seeder.Stop();
+    tracker->stop.store(true);
+    std::filesystem::remove_all(root);
+}

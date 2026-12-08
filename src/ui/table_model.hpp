@@ -53,8 +53,11 @@ struct VisibleRows {
     return std::nullopt;
 }
 
-inline constexpr std::array<float, 9> kMinTableColumnWidths{
-    120.0F, 64.0F, 96.0F, 72.0F, 68.0F, 68.0F, 56.0F, 56.0F, 48.0F
+inline constexpr std::size_t kTableColumnCount = 11U;
+inline constexpr std::size_t kTableNameColumn = 1U;
+
+inline constexpr std::array<float, kTableColumnCount> kMinTableColumnWidths{
+    38.0F, 120.0F, 64.0F, 96.0F, 72.0F, 68.0F, 68.0F, 56.0F, 56.0F, 48.0F, 76.0F
 };
 
 [[nodiscard]] inline std::optional<std::size_t> HitTestColumnDivider(
@@ -84,26 +87,28 @@ inline constexpr std::array<float, 9> kMinTableColumnWidths{
     return std::nullopt;
 }
 
-[[nodiscard]] inline std::array<float, 9> ComputeTableColumnWidths(
+[[nodiscard]] inline std::array<float, kTableColumnCount> ComputeTableColumnWidths(
     float available_width,
-    std::span<const float, 9> custom_widths,
-    std::span<const bool, 9> visible_cols
+    std::span<const float, kTableColumnCount> custom_widths,
+    std::span<const bool, kTableColumnCount> visible_cols
 ) noexcept {
-    // Columns: Name, Size, Progress, Status, Down, Up, ETA, Peers, Ratio
-    std::array<float, 9> cols{220.0F, 84.0F, 132.0F, 96.0F, 88.0F, 88.0F, 72.0F, 72.0F, 56.0F};
+    // Columns: #, Name, Size, Progress, Status, Down, Up, ETA, Peers, Ratio, Category
+    std::array<float, kTableColumnCount> cols{
+        40.0F, 220.0F, 80.0F, 128.0F, 92.0F, 84.0F, 84.0F, 68.0F, 68.0F, 52.0F, 88.0F
+    };
     if (available_width <= 0.0F) {
         cols.fill(0.0F);
         return cols;
     }
 
-    std::array<bool, 9> vis{};
-    for (std::size_t i = 0; i < 9; ++i) {
+    std::array<bool, kTableColumnCount> vis{};
+    for (std::size_t i = 0; i < kTableColumnCount; ++i) {
         vis[i] = visible_cols[i];
     }
-    vis[0] = true;
+    vis[kTableNameColumn] = true;
 
     bool has_custom = false;
-    for (std::size_t i = 0; i < 9; ++i) {
+    for (std::size_t i = 0; i < kTableColumnCount; ++i) {
         if (!vis[i]) {
             cols[i] = 0.0F;
         } else if (custom_widths[i] > 0.0F) {
@@ -127,26 +132,31 @@ inline constexpr std::array<float, 9> kMinTableColumnWidths{
     }
 
     float secondary_sum = 0.0F;
-    for (std::size_t i = 1; i < cols.size(); ++i) {
-        secondary_sum += cols[i];
+    for (std::size_t i = 0; i < cols.size(); ++i) {
+        if (i != kTableNameColumn) {
+            secondary_sum += cols[i];
+        }
     }
 
     constexpr float kMinNameWidth = 148.0F;
     constexpr float kMaxNameWidth = 240.0F;
     if (available_width >= kMinNameWidth + secondary_sum) {
         const float extra = available_width - secondary_sum;
-        cols[0] = std::min(kMaxNameWidth, extra);
+        cols[kTableNameColumn] = std::min(kMaxNameWidth, extra);
         if (extra > kMaxNameWidth && secondary_sum > 0.0F) {
-            const float scale = (available_width - cols[0]) / secondary_sum;
-            for (std::size_t i = 1; i < cols.size(); ++i) {
-                cols[i] *= scale;
+            const float scale = (available_width - cols[kTableNameColumn]) / secondary_sum;
+            for (std::size_t i = 0; i < cols.size(); ++i) {
+                if (i != kTableNameColumn) {
+                    cols[i] *= scale;
+                }
             }
         }
         return cols;
     }
 
-    // Drop Ratio, then Peers, then ETA when viewport is narrow before shrinking remaining columns
-    for (std::size_t drop_idx : {std::size_t{8}, std::size_t{7}, std::size_t{6}}) {
+    for (std::size_t drop_idx : {
+             std::size_t{10}, std::size_t{9}, std::size_t{8}, std::size_t{7}, std::size_t{0}
+         }) {
         if (available_width < kMinNameWidth + secondary_sum && cols[drop_idx] > 0.0F) {
             secondary_sum -= cols[drop_idx];
             cols[drop_idx] = 0.0F;
@@ -154,45 +164,49 @@ inline constexpr std::array<float, 9> kMinTableColumnWidths{
     }
 
     if (available_width >= kMinNameWidth + secondary_sum) {
-        cols[0] = available_width - secondary_sum;
+        cols[kTableNameColumn] = available_width - secondary_sum;
         return cols;
     }
 
     const float target_name = std::min(kMinNameWidth, available_width * 0.36F);
     const float rem = std::max(0.0F, available_width - target_name);
     const float scale = secondary_sum > 0.0F ? (rem / secondary_sum) : 0.0F;
-    cols[0] = target_name;
-    for (std::size_t i = 1; i < cols.size(); ++i) {
-        cols[i] *= scale;
+    cols[kTableNameColumn] = target_name;
+    for (std::size_t i = 0; i < cols.size(); ++i) {
+        if (i != kTableNameColumn) {
+            cols[i] *= scale;
+        }
     }
     return cols;
 }
 
-[[nodiscard]] inline std::array<float, 9> ComputeTableColumnWidths(float available_width) noexcept {
-    static constexpr std::array<float, 9> kNoCustom{};
-    static constexpr std::array<bool, 9> kAllVisible{
-        true, true, true, true, true, true, true, true, true
+[[nodiscard]] inline std::array<float, kTableColumnCount> ComputeTableColumnWidths(
+    float available_width
+) noexcept {
+    static constexpr std::array<float, kTableColumnCount> kNoCustom{};
+    static constexpr std::array<bool, kTableColumnCount> kAllVisible{
+        true, true, true, true, true, true, true, true, true, true, true
     };
     return ComputeTableColumnWidths(available_width, kNoCustom, kAllVisible);
 }
 
 inline void ResizeTableColumn(
-    std::array<float, 9>& custom_widths,
-    std::span<const float, 9> current_widths,
+    std::array<float, kTableColumnCount>& custom_widths,
+    std::span<const float, kTableColumnCount> current_widths,
     std::size_t col,
     float new_width,
     float available_width
 ) noexcept {
-    if (col >= 9U || current_widths[col] <= 0.0F) {
+    if (col >= kTableColumnCount || current_widths[col] <= 0.0F) {
         return;
     }
-    for (std::size_t i = 0; i < 9U; ++i) {
+    for (std::size_t i = 0; i < kTableColumnCount; ++i) {
         if (custom_widths[i] <= 0.0F && current_widths[i] > 0.0F) {
             custom_widths[i] = current_widths[i];
         }
     }
     std::optional<std::size_t> next_col;
-    for (std::size_t i = col + 1U; i < 9U; ++i) {
+    for (std::size_t i = col + 1U; i < kTableColumnCount; ++i) {
         if (current_widths[i] > 0.0F) {
             next_col = i;
             break;

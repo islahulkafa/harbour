@@ -1,14 +1,18 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "crypto/error.hpp"
+#include "net/ip_filter.hpp"
 #include "platform/thread_pool.hpp"
+#include "session/settings.hpp"
 #include "storage/disk_manager.hpp"
 #include "tracker/http_tracker.hpp"
 
@@ -34,6 +38,11 @@ public:
 
     void RegisterTorrent(TorrentId id, std::vector<std::vector<std::string>> tiers);
     void UnregisterTorrent(TorrentId id);
+    void UpdateNetworkConfig(
+        ProxySettings proxy,
+        std::shared_ptr<const IpFilter> ip_filter,
+        bool filter_trackers
+    );
     void RequestAnnounce(
         TorrentId id,
         TrackerAnnounceRequest req,
@@ -41,14 +50,20 @@ public:
     );
 
     [[nodiscard]] std::vector<TrackerAnnounceResult> PopResults();
+    void RequestStop() noexcept { stop_requested_.store(true, std::memory_order_relaxed); }
 
 private:
     WakeCallback wake_callback_;
+    std::mutex config_mutex_;
+    ProxySettings proxy_{};
+    std::shared_ptr<const IpFilter> ip_filter_;
+    bool filter_trackers_{false};
     std::mutex tiers_mutex_;
     std::unordered_map<TorrentId, std::vector<std::vector<std::string>>> tiers_;
     std::mutex results_mutex_;
     std::vector<TrackerAnnounceResult> results_;
     ThreadPool pool_;
+    std::atomic<bool> stop_requested_{false};
 };
 
 } // namespace harbour

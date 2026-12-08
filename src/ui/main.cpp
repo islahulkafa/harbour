@@ -1,4 +1,5 @@
 #include "ui/app.hpp"
+#include "ui/windows_integration.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -41,8 +42,14 @@ namespace {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    const std::vector<std::string> args = ParseCommandLineArgs();
+    harbour::SingleInstanceGuard instance_guard;
+    if (!instance_guard.AcquireOrForward(args)) {
+        return 0;
+    }
+
     harbour::HarbourApp app;
-    if (!app.Initialize(ParseCommandLineArgs())) {
+    if (!app.Initialize(args)) {
         return 1;
     }
     return app.Run();

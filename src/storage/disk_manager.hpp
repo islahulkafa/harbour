@@ -61,13 +61,19 @@ struct DiskMoveResult {
     std::optional<Error> error;
 };
 
+struct DiskFinalizeResult {
+    TorrentId torrent_id{0};
+    std::optional<Error> error;
+};
+
 using DiskCompletion = std::variant<
     DiskWriteResult,
     DiskReadResult,
     DiskVerifyResult,
     DiskCheckResult,
     DiskFlushResult,
-    DiskMoveResult
+    DiskMoveResult,
+    DiskFinalizeResult
 >;
 
 class DiskManager {
@@ -90,7 +96,8 @@ public:
         TorrentId id,
         TorrentMeta meta,
         std::filesystem::path save_path,
-        std::vector<FilePriority> priorities
+        std::vector<FilePriority> priorities,
+        bool use_incomplete_ext = false
     );
     void UpdatePriorities(TorrentId id, std::vector<FilePriority> priorities);
     void UnregisterTorrent(TorrentId id);
@@ -112,6 +119,8 @@ public:
     void AsyncVerifyPiece(TorrentId id, std::uint32_t piece);
     void AsyncCheckExistingData(TorrentId id);
     void AsyncFlushTorrent(TorrentId id);
+    void AsyncFinalizeFile(TorrentId id, std::size_t file_index);
+    void AsyncFinalizeTorrent(TorrentId id);
     void AsyncMoveTorrent(TorrentId id, std::filesystem::path new_save_path);
 
     [[nodiscard]] std::vector<DiskCompletion> PopCompletions();
@@ -121,6 +130,8 @@ private:
         PieceMapper mapper;
         std::filesystem::path save_path;
         std::vector<FilePriority> priorities;
+        bool use_incomplete_ext{false};
+        std::vector<bool> file_finalized;
         BlockCache cache;
         std::vector<std::optional<NativeFile>> files;
         std::optional<NativeFile> parts_file;
@@ -129,14 +140,24 @@ private:
             TorrentMeta meta,
             std::filesystem::path path,
             std::vector<FilePriority> prios,
-            std::size_t cache_limit
+            std::size_t cache_limit,
+            bool incomplete_ext
         )
             : mapper(std::move(meta)),
               save_path(std::move(path)),
               priorities(std::move(prios)),
+              use_incomplete_ext(incomplete_ext),
+              file_finalized(mapper.Meta().files.size(), !incomplete_ext),
               cache(cache_limit),
               files(mapper.Meta().files.size()) {}
     };
+
+    [[nodiscard]] std::filesystem::path ResolvePhysicalPath(
+        TorrentStorage& st,
+        std::size_t file_index,
+        bool for_write
+    ) const;
+    [[nodiscard]] Result<void> FinalizeFileLocked(TorrentStorage& st, std::size_t file_index);
 
     [[nodiscard]] Result<void> WriteRangeToStorage(
         TorrentStorage& st,

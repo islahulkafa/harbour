@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -13,6 +14,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "net/ip_filter.hpp"
+#include "net/utp_manager.hpp"
+#include "net/web_seed_manager.hpp"
 #include "peer/extension_protocol.hpp"
 #include "peer/peer_connection.hpp"
 #include "platform/endpoint.hpp"
@@ -53,12 +57,46 @@ public:
 
     void Pause();
     void Resume();
+    void SetQueued(bool queued);
     void SetFilePriorities(std::vector<FilePriority> priorities);
     void SetSequential(bool sequential);
     void ForceRecheck();
     void ForceReannounce(std::uint16_t listen_port);
     void MoveStorage(std::filesystem::path new_save_path);
     void DeletePayloadFiles() const;
+    void SetCategory(std::string category) { category_ = std::move(category); }
+    void AddTag(const std::string& tag);
+    void RemoveTag(const std::string& tag);
+    void SetQueuePosition(std::uint32_t pos) noexcept { queue_position_ = pos; }
+    [[nodiscard]] const std::filesystem::path& SavePath() const noexcept { return save_path_; }
+    [[nodiscard]] const std::string& Category() const noexcept { return category_; }
+    [[nodiscard]] const std::vector<std::string>& Tags() const noexcept { return tags_; }
+    [[nodiscard]] std::uint32_t QueuePosition() const noexcept { return queue_position_; }
+    [[nodiscard]] bool IsUserPaused() const noexcept { return user_paused_; }
+    [[nodiscard]] bool IsSeedingStage() const noexcept {
+        return picker_ && picker_->IsComplete();
+    }
+    void SetUtpManager(UtpManager* utp_manager) noexcept { utp_manager_ = utp_manager; }
+    void SetWebSeedManager(WebSeedManager* web_seed_manager) noexcept {
+        web_seed_manager_ = web_seed_manager;
+    }
+    void SetRateLimits(std::uint64_t download_bps, std::uint64_t upload_bps) noexcept;
+    void SetSeedingOverrides(double ratio, std::int32_t time_minutes) noexcept;
+    void SetCompletionCallback(std::function<void(CompletionNotice)> cb) noexcept {
+        on_completed_ = std::move(cb);
+    }
+    void SetTrackers(std::vector<std::vector<std::string>> tiers);
+    void SetWebSeeds(std::vector<std::string> urls);
+    void AddManualPeer(const Endpoint& ep);
+    void DisconnectPeersByIp(const IpAddress& ip);
+    void OnWebSeedResult(const WebSeedPieceResult& res);
+    void SetIpFilter(
+        std::shared_ptr<const IpFilter> ip_filter,
+        std::atomic<std::uint64_t>* blocked_counter
+    ) noexcept {
+        ip_filter_ = std::move(ip_filter);
+        blocked_counter_ = blocked_counter;
+    }
 
     void AddCandidatePeers(std::span<const Endpoint> peers);
     void AttachInboundPeer(std::unique_ptr<PeerConnection> peer);
@@ -90,6 +128,11 @@ public:
 
 private:
     void StartOutgoingConnections();
+    void PumpVirtualTransports(std::chrono::steady_clock::time_point now, std::uint16_t listen_port);
+    void PumpWebSeeds(std::chrono::steady_clock::time_point now);
+    [[nodiscard]] std::size_t AllowedDownloadBytes(std::size_t desired) noexcept;
+    [[nodiscard]] std::size_t AllowedUploadBytes(std::size_t desired) noexcept;
+    void InitiateOutboundHandshake(PeerConnection& peer, std::uint16_t listen_port);
     void ProcessPeerRx(PeerConnection& peer);
     void HandleWireMessage(PeerConnection& peer, WireMessage& msg);
     void SendHandshake(PeerConnection& peer, std::uint16_t listen_port);
@@ -98,6 +141,8 @@ private:
     void FillPipeline(PeerConnection& peer);
     void UpdateInterest(PeerConnection& peer);
     void BroadcastHave(std::uint32_t piece);
+    void EmitCompletionNotice();
+    void FinalizeCompletedFilesForPiece(std::uint32_t piece);
     void FlushAndUpdatePeer(PeerConnection& peer);
     void RemovePeer(std::uint64_t peer_id);
     void RequestTrackerAnnounce(TrackerEvent event, std::uint16_t listen_port);
@@ -113,6 +158,12 @@ private:
     DiskManager* disk_;
     TrackerManager* trackers_;
     Poller* poller_;
+    UtpManager* utp_manager_{nullptr};
+    WebSeedManager* web_seed_manager_{nullptr};
+    RateLimiter* global_dl_limiter_{nullptr};
+    RateLimiter* global_ul_limiter_{nullptr};
+    std::shared_ptr<const IpFilter> ip_filter_;
+    std::atomic<std::uint64_t>* blocked_counter_{nullptr};
 
     TorrentState state_{TorrentState::FetchingMetadata};
     std::string error_message_;
@@ -125,13 +176,28 @@ private:
     RateLimiter dl_limiter_;
     RateLimiter ul_limiter_;
     bool sequential_{false};
+    bool user_paused_{false};
     bool resume_after_check_{true};
     bool resume_after_move_{true};
+    std::string category_;
+    std::vector<std::string> tags_;
+    std::uint32_t queue_position_{0};
+    std::uint64_t seeding_seconds_{0};
+    double seeding_accum_sec_{0.0};
+    double seed_ratio_override_{-1.0};
+    std::int32_t seed_time_override_minutes_{-1};
+    std::filesystem::path final_save_path_;
+    bool uses_incomplete_ext_{false};
+    bool pending_finalize_{false};
+    bool completion_notified_{false};
+    std::function<void(CompletionNotice)> on_completed_;
 
     std::unordered_map<std::uint64_t, std::unique_ptr<PeerConnection>> peers_;
     std::unordered_map<NativeSocketHandle, std::uint64_t> handle_to_peer_;
     std::deque<Endpoint> candidate_peers_;
     std::set<Endpoint> known_candidates_;
+    std::set<Endpoint> utp_failed_endpoints_;
+    std::set<Endpoint> mse_failed_endpoints_;
     std::uint64_t next_peer_id_{1};
 
     std::uint64_t uploaded_bytes_{0};
@@ -139,7 +205,21 @@ private:
     double total_dl_bps_{0.0};
     double total_ul_bps_{0.0};
 
+    struct WebSeedEntry {
+        std::string url;
+        std::string status{"Idle"};
+        std::uint64_t downloaded_bytes{0};
+        std::size_t bytes_window{0};
+        double download_bps{0.0};
+        bool in_flight{false};
+        std::uint32_t active_piece{0};
+        std::uint64_t virtual_peer_id{0};
+        std::chrono::steady_clock::time_point retry_after{};
+        std::uint32_t failures{0};
+    };
+
     std::vector<TrackerSnapshot> tracker_statuses_;
+    std::vector<WebSeedEntry> web_seeds_;
     bool announced_started_{false};
     bool announced_completed_{false};
     std::chrono::steady_clock::time_point next_announce_{std::chrono::steady_clock::now()};

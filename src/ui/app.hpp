@@ -4,14 +4,18 @@
 #include "session/snapshot.hpp"
 #include "ui/add_torrent_dialog.hpp"
 #include "ui/animation.hpp"
+#include "ui/create_torrent_dialog.hpp"
 #include "ui/d3d12_skia_backend.hpp"
 #include "ui/icons.hpp"
+#include "ui/label_dialog.hpp"
 #include "ui/remove_torrent_dialog.hpp"
 #include "ui/settings_dialog.hpp"
+#include "ui/torrent_options_dialog.hpp"
 #include "ui/speed_chart.hpp"
 #include "ui/theme.hpp"
 #include "ui/ui_state.hpp"
 #include "ui/widgets.hpp"
+#include "ui/windows_integration.hpp"
 #include "ui/widget_state.hpp"
 #include "ui/win32_window.hpp"
 #include "ui/yoga_node.hpp"
@@ -49,10 +53,13 @@ private:
         All = 0,
         Downloading,
         Seeding,
+        Queued,
         Completed,
         Paused,
         Active,
-        Error
+        Error,
+        Category,
+        Tag
     };
 
     enum class InspectorTab { General = 0, Trackers, Peers, Files };
@@ -102,7 +109,11 @@ private:
     void OnTrayCommand(std::uint32_t command_id);
 
     void OpenTorrentFromPath(const std::filesystem::path& path);
+    void HandleIncomingArgs(const std::vector<std::string>& args);
     void OpenMagnetWindow(std::string initial_text = {});
+    void OpenCreateTorrentWindow();
+    void OpenLabelWindow(bool is_category);
+    void OpenOptionsWindow();
     void OpenSettingsWindow();
     void OpenRemoveWindow(bool default_delete_files);
     bool EnsureSecondaryHost(
@@ -115,12 +126,16 @@ private:
     );
     void CloseSecondaryHost(SecondaryHost& host) noexcept;
     void RenderAddWindow();
+    void RenderCreateWindow();
+    void RenderLabelWindow();
+    void RenderOptionsWindow();
     void RenderSettingsWindow();
     void RenderRemoveWindow();
     void OpenHeaderColumnMenu(float x, float y);
     void OpenRowContextMenu(float x, float y);
     void ScrollTableRowIntoView(std::size_t row_idx) noexcept;
     void SaveUiStateNow() const noexcept;
+    void ApplyThemeMode(ThemeMode mode);
     void ApplyTheme(bool dark);
     void PauseSelected();
     void ResumeSelected();
@@ -141,8 +156,10 @@ private:
     std::unordered_map<TorrentId, TorrentState> prev_states_;
 
     ThemePalette palette_{ThemePalette::Dark()};
+    ThemeMode theme_mode_{ThemeMode::System};
+    ThemeMode pre_settings_theme_mode_{ThemeMode::System};
     bool dark_theme_{true};
-    bool pre_settings_dark_theme_{true};
+    bool close_to_tray_{false};
 
     SkFont font_body_;
     SkFont font_small_;
@@ -156,24 +173,38 @@ private:
     SkRect split_rect_{};
     SkRect inspector_rect_{};
 
+    struct SidebarLabelItem {
+        std::string name;
+        SkRect rect{};
+    };
+
     std::vector<ToolbarButtonDef> toolbar_buttons_;
     std::optional<std::size_t> hovered_toolbar_idx_;
     std::chrono::steady_clock::time_point toolbar_hover_since_{};
     TextInputState search_input_;
     SkRect search_rect_{};
+    ScrollState sidebar_scroll_;
     std::vector<SkRect> sidebar_item_rects_;
+    std::vector<SidebarLabelItem> sidebar_cat_rects_;
+    std::vector<SidebarLabelItem> sidebar_tag_rects_;
+    SkRect sidebar_add_cat_btn_{};
+    SkRect sidebar_add_tag_btn_{};
     SidebarFilter active_filter_{SidebarFilter::All};
+    std::string active_category_;
+    std::string active_tag_;
 
     ScrollState table_scroll_;
-    std::vector<float> col_widths_{240.0F, 84.0F, 132.0F, 96.0F, 88.0F, 88.0F, 72.0F, 72.0F, 56.0F};
-    std::array<float, 9> custom_col_widths_{};
-    std::array<bool, 9> visible_cols_{true, true, true, true, true, true, true, true, true};
+    std::vector<float> col_widths_{40.0F, 220.0F, 80.0F, 128.0F, 92.0F, 84.0F, 84.0F, 68.0F, 68.0F, 52.0F, 88.0F};
+    std::array<float, 11> custom_col_widths_{};
+    std::array<bool, 11> visible_cols_{
+        true, true, true, true, true, true, true, true, true, true, true
+    };
     std::optional<std::size_t> resizing_col_;
     float resize_start_x_{0.0F};
     float resize_start_width_{0.0F};
     std::optional<std::chrono::steady_clock::time_point> last_divider_click_time_;
     std::optional<std::size_t> last_divider_click_col_;
-    std::size_t sort_column_{0};
+    std::size_t sort_column_{1};
     bool sort_ascending_{true};
     std::unordered_set<TorrentId> selected_ids_;
     std::optional<TorrentId> last_anchor_id_;
@@ -187,6 +218,8 @@ private:
     ScrollState inspector_scroll_;
     std::vector<SkRect> file_checkbox_rects_;
     std::vector<SkRect> file_priority_rects_;
+    std::vector<SidebarLabelItem> peer_row_rects_;
+    std::string context_peer_address_;
 
     std::unordered_map<TorrentId, SpeedChart> torrent_charts_;
     SpeedChart empty_chart_;
@@ -197,8 +230,8 @@ private:
     AnimatedFloat tab_indicator_x_{0.0F, 0.0F, AnimTiming::kGlideLambda, 0.25F, false};
     std::array<AnimatedFloat, 4> tab_hover_anim_{};
     AnimatedFloat sidebar_pill_y_{0.0F, 0.0F, AnimTiming::kGlideLambda, 0.25F, false};
-    std::array<AnimatedFloat, 7> sidebar_hover_anim_{};
-    std::array<AnimatedFloat, 6> toolbar_hover_anim_{};
+    std::array<AnimatedFloat, 8> sidebar_hover_anim_{};
+    std::array<AnimatedFloat, 8> toolbar_hover_anim_{};
     AnimatedFloat tooltip_fade_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
     AnimatedFloat context_menu_reveal_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
     AnimatedFloat seq_checkbox_anim_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
@@ -208,11 +241,19 @@ private:
     bool context_menu_open_{false};
     SkRect context_menu_rect_{};
     std::vector<ContextMenuItem> context_menu_items_;
+    std::vector<std::string> context_categories_;
+    std::vector<std::string> context_tags_;
 
     AddTorrentDialog add_dialog_;
+    CreateTorrentDialog create_dialog_;
+    LabelDialog label_dialog_;
+    TorrentOptionsDialog options_dialog_;
     SettingsDialog settings_dialog_;
     RemoveTorrentDialog remove_dialog_;
     SecondaryHost add_host_;
+    SecondaryHost create_host_;
+    SecondaryHost label_host_;
+    SecondaryHost options_host_;
     SecondaryHost settings_host_;
     SecondaryHost remove_host_;
     std::filesystem::path ui_state_path_;

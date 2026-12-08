@@ -10,7 +10,9 @@
 #include <vector>
 
 #include "crypto/error.hpp"
+#include "net/ip_filter.hpp"
 #include "platform/endpoint.hpp"
+#include "session/settings.hpp"
 #include "torrent/torrent_meta.hpp"
 
 namespace harbour {
@@ -54,7 +56,9 @@ struct TrackerResponse {
 [[nodiscard]] Result<TrackerResponse> AnnounceHttpTracker(
     std::string_view url,
     const TrackerAnnounceRequest& req,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds(10000)
+    std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
+    const ProxySettings* proxy = nullptr,
+    const IpFilter* ip_filter = nullptr
 );
 
 } // namespace harbour

@@ -166,11 +166,15 @@ void TryUpnpMap(std::uint16_t port, bool add) {
 } // namespace
 
 PortMapper::PortMapper() : pool_(1U) {}
-PortMapper::~PortMapper() noexcept { pool_.Shutdown(); }
+PortMapper::~PortMapper() noexcept {
+    stop_requested_.store(true, std::memory_order_relaxed);
+    pool_.Shutdown();
+}
 
 void PortMapper::MapPortAsync(std::uint16_t port) {
-    if (port == 0U) return;
-    pool_.Enqueue([port] {
+    if (port == 0U || stop_requested_.load(std::memory_order_relaxed)) return;
+    pool_.Enqueue([this, port] {
+        if (stop_requested_.load(std::memory_order_relaxed)) return;
         if (const auto gw = DefaultGatewayV4(); gw.has_value()) {
             if (auto sock = NativeSocket::CreateUdp(false); sock.has_value()) {
                 const auto req_tcp = BuildNatPmpMapRequest(port, port, 3600U, true);
@@ -180,13 +184,15 @@ void PortMapper::MapPortAsync(std::uint16_t port) {
                 (void)sock->SendTo(req_udp, ep);
             }
         }
-        TryUpnpMap(port, true);
+        if (!stop_requested_.load(std::memory_order_relaxed)) {
+            TryUpnpMap(port, true);
+        }
     });
 }
 
 void PortMapper::UnmapPortAsync(std::uint16_t port) {
     if (port == 0U) return;
-    pool_.Enqueue([port] {
+    pool_.Enqueue([this, port] {
         if (const auto gw = DefaultGatewayV4(); gw.has_value()) {
             if (auto sock = NativeSocket::CreateUdp(false); sock.has_value()) {
                 const auto req_tcp = BuildNatPmpMapRequest(port, port, 0U, true);
@@ -196,7 +202,9 @@ void PortMapper::UnmapPortAsync(std::uint16_t port) {
                 (void)sock->SendTo(req_udp, ep);
             }
         }
-        TryUpnpMap(port, false);
+        if (!stop_requested_.load(std::memory_order_relaxed)) {
+            TryUpnpMap(port, false);
+        }
     });
 }
 

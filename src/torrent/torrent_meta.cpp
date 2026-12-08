@@ -239,6 +239,24 @@ Result<TorrentMeta> ParseTorrentBytes(std::span<const std::byte> data) {
         }
     }
 
+    if (const auto ul_it = root->find("url-list"); ul_it != root->end()) {
+        auto add_ws = [&](const std::string& u) {
+            if ((u.starts_with("http://") || u.starts_with("https://")) &&
+                std::ranges::find(meta->web_seeds, u) == meta->web_seeds.end()) {
+                meta->web_seeds.push_back(u);
+            }
+        };
+        if (const auto* single = ul_it->second.AsBytes()) {
+            add_ws(*single);
+        } else if (const auto* list = ul_it->second.AsList()) {
+            for (const auto& elem : *list) {
+                if (const auto* s = elem.AsBytes()) {
+                    add_ws(*s);
+                }
+            }
+        }
+    }
+
     return meta;
 }
 

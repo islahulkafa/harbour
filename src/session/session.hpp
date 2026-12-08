@@ -19,6 +19,10 @@
 
 #include "crypto/error.hpp"
 #include "dht/dht_node.hpp"
+#include "net/ip_filter.hpp"
+#include "net/utp_manager.hpp"
+#include "net/web_seed_manager.hpp"
+#include "session/automation.hpp"
 #include "peer/peer_connection.hpp"
 #include "platform/poller.hpp"
 #include "platform/socket.hpp"
@@ -34,6 +38,13 @@
 #include "tracker/tracker_manager.hpp"
 
 namespace harbour {
+
+enum class QueueMove : std::uint8_t {
+    Top = 0,
+    Up = 1,
+    Down = 2,
+    Bottom = 3
+};
 
 class Session {
 public:
@@ -54,16 +65,19 @@ public:
     [[nodiscard]] Result<TorrentId> AddTorrentBytes(
         std::span<const std::byte> torrent_bytes,
         std::filesystem::path save_path = {},
-        std::vector<FilePriority> priorities = {}
+        std::vector<FilePriority> priorities = {},
+        std::string category = {}
     );
     [[nodiscard]] Result<TorrentId> AddTorrentFile(
         const std::filesystem::path& torrent_path,
         std::filesystem::path save_path = {},
-        std::vector<FilePriority> priorities = {}
+        std::vector<FilePriority> priorities = {},
+        std::string category = {}
     );
     [[nodiscard]] Result<TorrentId> AddMagnet(
         std::string_view magnet_uri,
-        std::filesystem::path save_path = {}
+        std::filesystem::path save_path = {},
+        std::string category = {}
     );
 
     void PauseTorrent(TorrentId id);
@@ -74,6 +88,23 @@ public:
     void ForceRecheck(TorrentId id);
     void ForceReannounce(TorrentId id);
     void MoveStorage(TorrentId id, std::filesystem::path new_save_path);
+    void SetTorrentCategory(TorrentId id, std::string category);
+    void AddTorrentTag(TorrentId id, std::string tag);
+    void RemoveTorrentTag(TorrentId id, std::string tag);
+    void MoveTorrentQueue(TorrentId id, QueueMove move);
+    void AddCategory(CategoryConfig category);
+    void RemoveCategory(std::string name);
+    void AddGlobalTag(std::string tag);
+    void RemoveGlobalTag(std::string tag);
+    void SetTorrentRateLimits(TorrentId id, std::uint64_t download_bps, std::uint64_t upload_bps);
+    void SetTorrentTrackers(TorrentId id, std::vector<std::vector<std::string>> tiers);
+    void SetTorrentWebSeeds(TorrentId id, std::vector<std::string> urls);
+    void AddTorrentPeer(TorrentId id, Endpoint ep);
+    void BanPeerIp(std::string ip_str);
+    void ClearBannedPeers();
+    void SetAltSpeedEnabled(bool enabled);
+    void SetTorrentSeedingOverrides(TorrentId id, double ratio, std::int32_t time_minutes);
+    [[nodiscard]] std::vector<CompletionNotice> PopCompletionNotices();
     void UpdateSettings(SessionSettings settings);
 
     [[nodiscard]] std::shared_ptr<const SessionSnapshot> GetSnapshot() const;
@@ -85,11 +116,13 @@ private:
         TorrentMeta meta;
         std::filesystem::path save_path;
         std::vector<FilePriority> priorities;
+        std::string category;
     };
     struct CmdAddMagnet {
         TorrentId id{0};
         MagnetUri magnet;
         std::filesystem::path save_path;
+        std::string category;
     };
     struct CmdPause { TorrentId id{0}; };
     struct CmdResume { TorrentId id{0}; };
@@ -99,6 +132,22 @@ private:
     struct CmdForceRecheck { TorrentId id{0}; };
     struct CmdForceReannounce { TorrentId id{0}; };
     struct CmdMoveStorage { TorrentId id{0}; std::filesystem::path new_save_path; };
+    struct CmdSetTorrentCategory { TorrentId id{0}; std::string category; };
+    struct CmdAddTorrentTag { TorrentId id{0}; std::string tag; };
+    struct CmdRemoveTorrentTag { TorrentId id{0}; std::string tag; };
+    struct CmdMoveTorrentQueue { TorrentId id{0}; QueueMove move{QueueMove::Up}; };
+    struct CmdAddCategory { CategoryConfig category; };
+    struct CmdRemoveCategory { std::string name; };
+    struct CmdAddGlobalTag { std::string tag; };
+    struct CmdRemoveGlobalTag { std::string tag; };
+    struct CmdSetRateLimits { TorrentId id{0}; std::uint64_t dl_bps{0}; std::uint64_t ul_bps{0}; };
+    struct CmdSetTrackers { TorrentId id{0}; std::vector<std::vector<std::string>> tiers; };
+    struct CmdSetWebSeeds { TorrentId id{0}; std::vector<std::string> urls; };
+    struct CmdAddPeer { TorrentId id{0}; Endpoint ep; };
+    struct CmdBanIp { std::string ip; };
+    struct CmdClearBannedIps {};
+    struct CmdSetAltSpeed { bool enabled{false}; };
+    struct CmdSetSeedingOverrides { TorrentId id{0}; double ratio{-1.0}; std::int32_t time_min{-1}; };
     struct CmdUpdateSettings { SessionSettings settings; };
 
     using Command = std::variant<
@@ -112,14 +161,40 @@ private:
         CmdForceRecheck,
         CmdForceReannounce,
         CmdMoveStorage,
+        CmdSetTorrentCategory,
+        CmdAddTorrentTag,
+        CmdRemoveTorrentTag,
+        CmdMoveTorrentQueue,
+        CmdAddCategory,
+        CmdRemoveCategory,
+        CmdAddGlobalTag,
+        CmdRemoveGlobalTag,
+        CmdSetRateLimits,
+        CmdSetTrackers,
+        CmdSetWebSeeds,
+        CmdAddPeer,
+        CmdBanIp,
+        CmdClearBannedIps,
+        CmdSetAltSpeed,
+        CmdSetSeedingOverrides,
         CmdUpdateSettings
     >;
 
     void EnqueueCommand(Command cmd);
     void ReactorLoop(std::stop_token stop_token);
     void ProcessCommands();
+    void ApplyNetworkSettings();
+    void ApplyEffectiveRateLimits();
+    void WireTorrentCallbacks(TorrentSession& ts);
+    void OnTorrentCompleted(CompletionNotice notice);
+    void RebalanceQueue();
+    [[nodiscard]] std::uint32_t NextQueuePosition() const noexcept;
     void AcceptInbound();
+    void ProcessUdpSocket();
+    void ProcessAcceptedUtp();
     void ProcessPendingInbound(NativeSocketHandle handle, PollEvents events);
+    enum class InboundStep { Waiting, Attached, Failed };
+    [[nodiscard]] InboundStep StepInboundHandshake(PeerConnection& peer);
     void PublishSnapshot();
     void LoadPersistedState();
     void SaveAllState();
@@ -137,14 +212,23 @@ private:
 
     std::optional<Poller> poller_;
     std::optional<NativeSocket> listener_;
+    std::optional<NativeSocket> udp_socket_;
+    std::unique_ptr<UtpManager> utp_;
     std::unique_ptr<DhtNode> dht_;
     std::unique_ptr<LsdService> lsd_;
     std::unique_ptr<PortMapper> port_mapper_;
     std::unique_ptr<DiskManager> disk_;
     std::unique_ptr<TrackerManager> trackers_;
+    std::unique_ptr<WebSeedManager> web_seeds_;
+    BandwidthScheduler scheduler_;
+    std::unique_ptr<CompletionCommandRunner> cmd_runner_;
+
+    std::shared_ptr<const IpFilter> ip_filter_;
+    std::atomic<std::uint64_t> ip_filter_blocked_count_{0};
 
     std::unordered_map<TorrentId, std::unique_ptr<TorrentSession>> torrents_;
     std::unordered_map<NativeSocketHandle, std::unique_ptr<PeerConnection>> pending_inbound_;
+    std::vector<std::unique_ptr<PeerConnection>> pending_inbound_utp_;
     std::uint64_t next_inbound_id_{1000000};
 
     RateLimiter global_dl_limiter_;
@@ -156,6 +240,8 @@ private:
     mutable std::mutex snapshot_mutex_;
     std::shared_ptr<const SessionSnapshot> snapshot_;
     std::function<void()> snapshot_callback_;
+    std::mutex notices_mutex_;
+    std::vector<CompletionNotice> pending_notices_;
 
     std::jthread reactor_thread_;
 };

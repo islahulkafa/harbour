@@ -21,11 +21,15 @@ namespace harbour {
 void AddTorrentDialog::OpenTorrent(
     std::filesystem::path torrent_path,
     TorrentMeta meta,
-    std::filesystem::path default_save_dir
+    std::filesystem::path default_save_dir,
+    std::vector<CategoryConfig> categories
 ) {
     mode_ = Mode::TorrentFile;
     torrent_path_ = std::move(torrent_path);
     meta_ = std::move(meta);
+    categories_ = std::move(categories);
+    selected_category_idx_ = 0U;
+    default_save_dir_ = default_save_dir;
     selected_files_.assign(meta_.files.size(), true);
     file_anims_.assign(meta_.files.size(), AnimatedFloat{});
     for (auto& anim : file_anims_) {
@@ -43,11 +47,15 @@ void AddTorrentDialog::OpenTorrent(
 
 void AddTorrentDialog::OpenMagnet(
     std::filesystem::path default_save_dir,
-    std::string initial_text
+    std::string initial_text,
+    std::vector<CategoryConfig> categories
 ) {
     mode_ = Mode::MagnetUri;
     torrent_path_.clear();
     meta_ = {};
+    categories_ = std::move(categories);
+    selected_category_idx_ = 0U;
+    default_save_dir_ = default_save_dir;
     selected_files_.clear();
     save_dir_input_.SetText(default_save_dir.string());
     save_dir_input_.placeholder = "Download folder path";
@@ -109,6 +117,27 @@ void AddTorrentDialog::Draw(
         magnet_rect_ = SkRect::MakeXYWH(content.left(), y, content.width(), 32.0F);
         DrawSearchInput(canvas, magnet_rect_, magnet_input_, body_font, palette, cursor_visible);
         y += 40.0F;
+
+    if (!categories_.empty()) {
+        const std::string cat_label = selected_category_idx_ == 0U
+            ? "Category: None"
+            : ("Category: " + categories_[selected_category_idx_ - 1U].name);
+        category_btn_ = SkRect::MakeXYWH(content.left(), y, 220.0F, 30.0F);
+        DrawToolbarButton(
+            canvas,
+            category_btn_,
+            cat_label,
+            body_font,
+            palette,
+            category_btn_.contains(mouse_x_, mouse_y_),
+            false,
+            true,
+            false
+        );
+        y += 38.0F;
+    } else {
+        category_btn_ = SkRect::MakeEmpty();
+    }
     }
 
     DrawTextBox(
@@ -138,6 +167,27 @@ void AddTorrentDialog::Draw(
         false
     );
     y += 40.0F;
+
+    if (!categories_.empty()) {
+        const std::string cat_label = selected_category_idx_ == 0U
+            ? "Category: None"
+            : ("Category: " + categories_[selected_category_idx_ - 1U].name);
+        category_btn_ = SkRect::MakeXYWH(content.left(), y, 220.0F, 30.0F);
+        DrawToolbarButton(
+            canvas,
+            category_btn_,
+            cat_label,
+            body_font,
+            palette,
+            category_btn_.contains(mouse_x_, mouse_y_),
+            false,
+            true,
+            false
+        );
+        y += 38.0F;
+    } else {
+        category_btn_ = SkRect::MakeEmpty();
+    }
 
     const float footer_h = 32.0F;
     const float btn_w = 96.0F;
@@ -184,11 +234,17 @@ void AddTorrentDialog::Draw(
         y += 36.0F;
 
         file_list_rect_ =
-            SkRect::MakeLTRB(content.left(), y, content.right(), ok_btn_.top() - 12.0F);
+            SkRect::MakeLTRB(content.left(), y, content.right(), ok_btn_.top() - 28.0F);
         const SkRRect list_frame = SkRRect::MakeRectXY(file_list_rect_, 6.0F, 6.0F);
         SkPaint list_bg;
         list_bg.setColor(ToSkColor(palette.bg_canvas));
         canvas->drawRRect(list_frame, list_bg);
+        SkPaint list_border;
+        list_border.setAntiAlias(true);
+        list_border.setStyle(SkPaint::kStroke_Style);
+        list_border.setStrokeWidth(1.0F);
+        list_border.setColor(ToSkColor(palette.border_subtle));
+        canvas->drawRRect(list_frame, list_border);
 
         constexpr float kRowH = 26.0F;
         file_scroll_.SetBounds(
@@ -200,6 +256,17 @@ void AddTorrentDialog::Draw(
 
         canvas->save();
         canvas->clipRRect(list_frame, true);
+        if (meta_.files.empty()) {
+            DrawTextBox(
+                canvas,
+                "No files in torrent metadata",
+                body_font,
+                palette.text_muted,
+                file_list_rect_,
+                TextAlign::Center,
+                true
+            );
+        }
         for (std::size_t idx = vis.first; idx < vis.last_exclusive; ++idx) {
             const float row_y = file_list_rect_.top() + static_cast<float>(idx) * kRowH - file_scroll_.offset_y;
             const SkRect row =
@@ -219,11 +286,13 @@ void AddTorrentDialog::Draw(
             error_text_,
             body_font,
             palette.status_error,
-            SkRect::MakeLTRB(content.left(), y, content.right(), ok_btn_.top() - 8.0F),
+            SkRect::MakeLTRB(content.left(), y, content.right(), ok_btn_.top() - 24.0F),
             TextAlign::Left,
             true
         );
     }
+
+    DrawDialogFooter(canvas, content, ok_btn_.top() - 12.0F, palette);
 
     DrawToolbarButton(
         canvas,
@@ -287,6 +356,20 @@ bool AddTorrentDialog::OnMouseDown(
         }
         return true;
     }
+    if (category_btn_.contains(x, y) && !categories_.empty()) {
+        selected_category_idx_ = (selected_category_idx_ + 1U) % (categories_.size() + 1U);
+        if (selected_category_idx_ == 0U) {
+            save_dir_input_.SetText(default_save_dir_.string());
+        } else {
+            const auto& cat = categories_[selected_category_idx_ - 1U];
+            if (!cat.save_path.empty()) {
+                save_dir_input_.SetText(cat.save_path.string());
+            } else {
+                save_dir_input_.SetText(default_save_dir_.string());
+            }
+        }
+        return true;
+    }
     if (mode_ == Mode::TorrentFile) {
         if (select_all_btn_.contains(x, y)) {
             std::fill(selected_files_.begin(), selected_files_.end(), true);
@@ -324,6 +407,9 @@ void AddTorrentDialog::TrySubmit() {
     sub.save_dir = save_dir_input_.text.empty()
         ? std::filesystem::path("downloads")
         : std::filesystem::path(save_dir_input_.text);
+    if (selected_category_idx_ > 0U && selected_category_idx_ <= categories_.size()) {
+        sub.category = categories_[selected_category_idx_ - 1U].name;
+    }
     if (mode_ == Mode::MagnetUri) {
         auto parsed = ParseMagnetUri(magnet_input_.text);
         if (!parsed) {

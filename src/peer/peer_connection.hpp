@@ -54,6 +54,7 @@ public:
         return transport_->RemoteEndpoint();
     }
     [[nodiscard]] bool IsEncrypted() const noexcept { return transport_->IsEncrypted(); }
+    [[nodiscard]] TransportKind Transport() const noexcept { return transport_->Kind(); }
     [[nodiscard]] bool IsIncoming() const noexcept { return incoming_; }
     void EnableEncryption(Rc4Cipher tx_cipher, Rc4Cipher rx_cipher) noexcept {
         transport_->EnableEncryption(tx_cipher, rx_cipher);

@@ -65,6 +65,38 @@ std::vector<std::byte> EncodeResumeData(const ResumeData& resume) {
         trs.emplace_back(t);
     }
     dict.emplace("trackers", BencodeValue{std::move(trs)});
+    dict.emplace("category", BencodeValue{resume.category});
+    BencodeList tag_list;
+    tag_list.reserve(resume.tags.size());
+    for (const auto& t : resume.tags) {
+        if (!t.empty()) {
+            tag_list.emplace_back(t);
+        }
+    }
+    dict.emplace("tags", BencodeValue{std::move(tag_list)});
+    dict.emplace("queue_pos", BencodeValue{static_cast<std::int64_t>(resume.queue_position)});
+    dict.emplace("seeding_sec", BencodeValue{static_cast<std::int64_t>(resume.seeding_seconds)});
+    dict.emplace("dl_limit", BencodeValue{static_cast<std::int64_t>(resume.download_limit_bps)});
+    dict.emplace("ul_limit", BencodeValue{static_cast<std::int64_t>(resume.upload_limit_bps)});
+    BencodeList ws_list;
+    for (const auto& ws : resume.web_seeds) {
+        if (!ws.empty()) {
+            ws_list.emplace_back(ws);
+        }
+    }
+    dict.emplace("web_seeds", BencodeValue{std::move(ws_list)});
+    dict.emplace(
+        "seed_ratio_ovr_milli",
+        BencodeValue{static_cast<std::int64_t>(
+            resume.seed_ratio_override < 0.0 ? -1000.0 : resume.seed_ratio_override * 1000.0
+        )}
+    );
+    dict.emplace(
+        "seed_time_ovr_min",
+        BencodeValue{static_cast<std::int64_t>(resume.seed_time_override_minutes)}
+    );
+    dict.emplace("final_save_path", BencodeValue{resume.final_save_path});
+    dict.emplace("uses_inc_ext", BencodeValue{std::int64_t{resume.uses_incomplete_ext ? 1 : 0}});
 
     return EncodeBencode(BencodeValue{std::move(dict)});
 }
@@ -135,6 +167,48 @@ Result<ResumeData> DecodeResumeData(std::span<const std::byte> data) {
                 out.trackers.push_back(*s);
             }
         }
+    }
+    if (const auto it = dict->find("category"); it != dict->end() && it->second.IsBytes()) {
+        out.category = *it->second.AsBytes();
+    }
+    if (const auto it = dict->find("tags"); it != dict->end() && it->second.IsList()) {
+        for (const auto& elem : *it->second.AsList()) {
+            if (const auto* s = elem.AsBytes(); s != nullptr && !s->empty()) {
+                out.tags.push_back(*s);
+            }
+        }
+    }
+    if (const auto it = dict->find("queue_pos"); it != dict->end() && it->second.IsInt()) {
+        out.queue_position = static_cast<std::uint32_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+    }
+    if (const auto it = dict->find("seeding_sec"); it != dict->end() && it->second.IsInt()) {
+        out.seeding_seconds = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+    }
+    if (const auto it = dict->find("dl_limit"); it != dict->end() && it->second.IsInt()) {
+        out.download_limit_bps = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+    }
+    if (const auto it = dict->find("ul_limit"); it != dict->end() && it->second.IsInt()) {
+        out.upload_limit_bps = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+    }
+    if (const auto it = dict->find("web_seeds"); it != dict->end() && it->second.IsList()) {
+        for (const auto& elem : *it->second.AsList()) {
+            if (const auto* s = elem.AsBytes(); s != nullptr && !s->empty()) {
+                out.web_seeds.push_back(*s);
+            }
+        }
+    }
+    if (const auto it = dict->find("seed_ratio_ovr_milli"); it != dict->end() && it->second.IsInt()) {
+        const std::int64_t milli = *it->second.AsInt();
+        out.seed_ratio_override = milli < 0 ? -1.0 : static_cast<double>(milli) / 1000.0;
+    }
+    if (const auto it = dict->find("seed_time_ovr_min"); it != dict->end() && it->second.IsInt()) {
+        out.seed_time_override_minutes = static_cast<std::int32_t>(*it->second.AsInt());
+    }
+    if (const auto it = dict->find("final_save_path"); it != dict->end() && it->second.IsBytes()) {
+        out.final_save_path = *it->second.AsBytes();
+    }
+    if (const auto it = dict->find("uses_inc_ext"); it != dict->end() && it->second.IsInt()) {
+        out.uses_incomplete_ext = (*it->second.AsInt() != 0);
     }
 
     return out;

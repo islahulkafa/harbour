@@ -1,0 +1,69 @@
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "crypto/error.hpp"
+#include "net/ip_filter.hpp"
+#include "platform/thread_pool.hpp"
+#include "session/settings.hpp"
+#include "storage/disk_manager.hpp"
+#include "torrent/torrent_meta.hpp"
+
+namespace harbour {
+
+struct WebSeedPieceResult {
+    TorrentId torrent_id{0};
+    std::string url;
+    std::uint32_t piece{0};
+    Result<std::vector<std::byte>> data;
+};
+
+[[nodiscard]] std::string ResolveWebSeedUrl(
+    std::string_view base_url,
+    const TorrentMeta& meta,
+    std::size_t file_index
+);
+
+class WebSeedManager {
+public:
+    using WakeCallback = std::function<void()>;
+
+    explicit WebSeedManager(WakeCallback wake_callback);
+    ~WebSeedManager() noexcept;
+
+    WebSeedManager(const WebSeedManager&) = delete;
+    WebSeedManager& operator=(const WebSeedManager&) = delete;
+    WebSeedManager(WebSeedManager&&) = delete;
+    WebSeedManager& operator=(WebSeedManager&&) = delete;
+
+    void UpdateNetworkConfig(ProxySettings proxy, std::shared_ptr<const IpFilter> ip_filter);
+
+    void RequestPiece(
+        TorrentId torrent_id,
+        std::string base_url,
+        TorrentMeta meta,
+        std::uint32_t piece,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(10000)
+    );
+
+    [[nodiscard]] std::vector<WebSeedPieceResult> PopResults();
+
+private:
+    WakeCallback wake_callback_;
+    std::mutex config_mutex_;
+    ProxySettings proxy_{};
+    std::shared_ptr<const IpFilter> ip_filter_;
+    std::mutex results_mutex_;
+    std::vector<WebSeedPieceResult> results_;
+    ThreadPool pool_;
+};
+
+} // namespace harbour

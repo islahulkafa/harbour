@@ -9,6 +9,8 @@
 #include "include/core/SkFont.h"
 #include "include/core/SkRect.h"
 
+#include <array>
+#include <cstddef>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -18,10 +20,14 @@ namespace harbour {
 
 class SettingsDialog {
 public:
-    void Open(const SessionSettings& current);
+    void Open(
+        const SessionSettings& current,
+        bool associations_registered = false,
+        std::size_t ip_filter_rules = 0
+    );
     void Close() noexcept { open_ = false; }
     [[nodiscard]] bool IsOpen() const noexcept { return open_; }
-    [[nodiscard]] bool DraftDarkTheme() const noexcept { return draft_.dark_theme; }
+    [[nodiscard]] ThemeMode DraftThemeMode() const noexcept { return draft_.theme_mode; }
 
     void Draw(
         SkCanvas* canvas,
@@ -36,7 +42,10 @@ public:
     bool OnMouseDown(
         float x,
         float y,
-        const std::function<std::optional<std::filesystem::path>()>& pick_folder
+        const std::function<std::optional<std::filesystem::path>()>& pick_folder,
+        const std::function<std::optional<std::filesystem::path>()>& pick_filter_file = {},
+        const std::function<bool(bool enable)>& set_associations = {},
+        const std::function<void()>& clear_banned_peers = {}
     );
     bool OnKeyDown(
         std::uint32_t vk,
@@ -51,37 +60,126 @@ public:
     [[nodiscard]] std::optional<SessionSettings> TakeSavedSettings();
 
 private:
+    enum class Tab : std::size_t {
+        General = 0,
+        Connection = 1,
+        Speed = 2,
+        Automation = 3,
+        Queue = 4,
+        Privacy = 5
+    };
+
+    void BlurAllInputs() noexcept;
     void TrySave();
     TextInputState* FocusedInput() noexcept;
 
     bool open_{false};
+    bool associations_registered_{false};
+    std::size_t ip_filter_rules_{0};
+    Tab active_tab_{Tab::General};
     SessionSettings draft_{};
+
     TextInputState save_dir_input_;
+    TextInputState inc_dir_input_;
     TextInputState port_input_;
     TextInputState dl_limit_input_;
     TextInputState ul_limit_input_;
+    TextInputState alt_dl_input_;
+    TextInputState alt_ul_input_;
+    TextInputState sched_start_input_;
+    TextInputState sched_end_input_;
+    TextInputState watch_dir_input_;
+    TextInputState watch_cat_input_;
+    TextInputState ext_cmd_input_;
+    TextInputState proxy_host_input_;
+    TextInputState proxy_port_input_;
+    TextInputState proxy_user_input_;
+    TextInputState proxy_pass_input_;
+    TextInputState ip_filter_path_input_;
+    TextInputState queue_dl_input_;
+    TextInputState queue_ul_input_;
+    TextInputState queue_total_input_;
+    TextInputState seed_ratio_input_;
+    TextInputState seed_time_input_;
     std::optional<SessionSettings> result_;
 
+    SkRect tab_bar_rect_{};
     SkRect save_rect_{};
     SkRect browse_btn_{};
+    SkRect use_inc_dir_box_{};
+    SkRect inc_dir_rect_{};
+    SkRect inc_browse_btn_{};
+    SkRect append_hb_box_{};
+    SkRect notify_complete_box_{};
     SkRect port_rect_{};
     SkRect dl_rect_{};
     SkRect ul_rect_{};
+    SkRect transport_btn_{};
     SkRect enc_btn_{};
+    SkRect theme_btn_{};
     SkRect dht_box_{};
     SkRect pex_box_{};
     SkRect lsd_box_{};
     SkRect upnp_box_{};
-    SkRect theme_box_{};
+    SkRect tray_box_{};
+    SkRect assoc_btn_{};
+
+    SkRect proxy_enabled_box_{};
+    SkRect proxy_leak_box_{};
+    SkRect proxy_host_rect_{};
+    SkRect proxy_port_rect_{};
+    SkRect proxy_user_rect_{};
+    SkRect proxy_pass_rect_{};
+    SkRect ip_filter_enabled_box_{};
+    SkRect ip_filter_trackers_box_{};
+    SkRect ip_filter_path_rect_{};
+    SkRect ip_filter_browse_btn_{};
+    SkRect clear_banned_btn_{};
+    SkRect queue_enabled_box_{};
+    SkRect queue_dl_rect_{};
+    SkRect queue_ul_rect_{};
+    SkRect queue_total_rect_{};
+    SkRect seed_ratio_rect_{};
+    SkRect seed_time_rect_{};
+    SkRect alt_dl_rect_{};
+    SkRect alt_ul_rect_{};
+    SkRect sched_enabled_box_{};
+    SkRect sched_start_rect_{};
+    SkRect sched_end_rect_{};
+    SkRect sched_days_btn_{};
+    SkRect watch_dir_rect_{};
+    SkRect watch_browse_btn_{};
+    SkRect watch_cat_rect_{};
+    SkRect watch_add_btn_{};
+    SkRect watch_remove_btn_{};
+    SkRect watch_list_rect_{};
+    SkRect run_ext_cmd_box_{};
+    SkRect ext_cmd_rect_{};
+    std::optional<std::size_t> selected_watch_;
+
     SkRect ok_btn_{};
     SkRect cancel_btn_{};
     float mouse_x_{0.0F};
     float mouse_y_{0.0F};
+    std::optional<std::size_t> hovered_tab_;
+
+    AnimatedFloat tab_indicator_anim_{0.0F, AnimTiming::kGlideLambda};
+    std::array<AnimatedFloat, 6> tab_hover_anims_{};
+    AnimatedFloat queue_enabled_anim_{};
+    AnimatedFloat use_inc_dir_anim_{};
+    AnimatedFloat append_hb_anim_{};
+    AnimatedFloat notify_complete_anim_{};
+    AnimatedFloat sched_enabled_anim_{};
+    AnimatedFloat run_ext_cmd_anim_{};
     AnimatedFloat dht_anim_{};
     AnimatedFloat pex_anim_{};
     AnimatedFloat lsd_anim_{};
     AnimatedFloat upnp_anim_{};
-    AnimatedFloat theme_anim_{};
+    AnimatedFloat tray_anim_{};
+    AnimatedFloat proxy_enabled_anim_{};
+    AnimatedFloat proxy_leak_anim_{};
+    AnimatedFloat ip_filter_enabled_anim_{};
+    AnimatedFloat ip_filter_trackers_anim_{};
 };
 
 } // namespace harbour

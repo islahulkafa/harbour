@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "peer/peer_wire_transport.hpp"
 #include "storage/disk_manager.hpp"
 #include "torrent/torrent_meta.hpp"
 
@@ -15,6 +16,7 @@ enum class TorrentState {
     FetchingMetadata,
     Downloading,
     Seeding,
+    Queued,
     Paused,
     Error
 };
@@ -26,6 +28,7 @@ struct PeerSnapshot {
     double upload_bps{0.0};
     double progress{0.0};
     bool encrypted{false};
+    TransportKind transport{TransportKind::Tcp};
     bool choked_by_peer{true};
     bool choking_peer{true};
 };
@@ -35,6 +38,13 @@ struct TrackerSnapshot {
     std::string status;
     std::uint32_t seeders{0};
     std::uint32_t leechers{0};
+};
+
+struct WebSeedSnapshot {
+    std::string url;
+    std::string status;
+    double download_bps{0.0};
+    std::uint64_t downloaded_bytes{0};
 };
 
 struct FileSnapshot {
@@ -60,6 +70,10 @@ struct TorrentSnapshot {
     double progress{0.0};
     double download_bps{0.0};
     double upload_bps{0.0};
+    std::uint64_t download_limit_bps{0};
+    std::uint64_t upload_limit_bps{0};
+    double seed_ratio_override{-1.0};
+    std::int32_t seed_time_override_minutes{-1};
     std::int64_t eta_seconds{-1};
     std::uint32_t connected_peers{0};
     std::uint32_t connected_seeds{0};
@@ -67,11 +81,26 @@ struct TorrentSnapshot {
     std::uint32_t piece_length{0};
     bool is_private{false};
     bool sequential{false};
+    std::string category;
+    std::vector<std::string> tags;
+    std::uint32_t queue_position{0};
+    std::uint64_t seeding_seconds{0};
     std::vector<bool> have_pieces;
     std::vector<std::uint32_t> piece_availability;
     std::vector<PeerSnapshot> peers;
     std::vector<TrackerSnapshot> trackers;
+    std::vector<WebSeedSnapshot> web_seeds;
     std::vector<FileSnapshot> files;
+};
+
+struct CompletionNotice {
+    TorrentId torrent_id{0};
+    std::string name;
+    std::string content_path;
+    std::string save_path;
+    std::string info_hash_hex;
+    std::string category;
+    std::vector<std::string> tags;
 };
 
 struct SessionSnapshot {
@@ -79,6 +108,13 @@ struct SessionSnapshot {
     double total_download_bps{0.0};
     double total_upload_bps{0.0};
     std::size_t dht_nodes{0};
+    bool proxy_active{false};
+    std::size_t ip_filter_rules{0};
+    std::uint64_t ip_filter_blocked_count{0};
+    std::size_t banned_peer_count{0};
+    bool alt_speed_active{false};
+    std::uint64_t effective_download_limit_bps{0};
+    std::uint64_t effective_upload_limit_bps{0};
     std::vector<TorrentSnapshot> torrents;
 };
 

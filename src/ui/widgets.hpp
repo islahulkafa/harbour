@@ -58,7 +58,8 @@ void DrawToolbarButton(
     bool hovered,
     bool active,
     bool enabled,
-    bool primary = false
+    bool primary = false,
+    bool destructive = false
 );
 
 void DrawIconButton(
@@ -90,7 +91,24 @@ void DrawSearchInput(
     const SkFont& font,
     const ThemePalette& palette,
     bool show_cursor,
-    bool leading_search_icon = false
+    bool leading_search_icon = false,
+    bool enabled = true
+);
+
+[[nodiscard]] float DrawKeycap(
+    SkCanvas* canvas,
+    float x,
+    float y,
+    std::string_view label,
+    const SkFont& font,
+    const ThemePalette& palette
+);
+
+void DrawDialogFooter(
+    SkCanvas* canvas,
+    SkRect content,
+    float footer_y,
+    const ThemePalette& palette
 );
 
 void DrawTabBar(

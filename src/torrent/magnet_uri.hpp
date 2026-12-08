@@ -15,6 +15,7 @@ struct MagnetUri {
     std::string display_name;
     std::vector<std::string> trackers;
     std::vector<std::string> peer_hints;
+    std::vector<std::string> web_seeds;
 };
 
 [[nodiscard]] Result<MagnetUri> ParseMagnetUri(std::string_view uri);
