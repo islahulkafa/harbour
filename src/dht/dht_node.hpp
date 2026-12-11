@@ -43,8 +43,14 @@ public:
         return socket_.NativeHandle();
     }
     [[nodiscard]] Endpoint LocalEndpoint() const noexcept { return local_ep_; }
+    [[nodiscard]] bool IsIpv6() const noexcept { return is_ipv6_; }
     [[nodiscard]] const NodeId& SelfId() const noexcept { return table_.SelfId(); }
     [[nodiscard]] std::size_t RoutingTableSize() const noexcept { return table_.Size(); }
+
+    void SetSiblingNode(const DhtNode* sibling) noexcept { sibling_ = sibling; }
+    [[nodiscard]] std::vector<DhtNodeInfo> FindClosestNodes(const NodeId& target,
+                                                            std::size_t count = 8U) const;
+    [[nodiscard]] std::vector<Endpoint> FindStoredPeers(const InfoHash& info_hash) const;
 
     void LoadSeedNodes(std::span<const DhtNodeInfo> nodes);
     [[nodiscard]] std::vector<DhtNodeInfo> ExportContacts(std::size_t max_nodes = 256U) const;
@@ -100,6 +106,8 @@ private:
 
     NativeSocket socket_;
     Endpoint local_ep_;
+    bool is_ipv6_{false};
+    const DhtNode* sibling_{nullptr};
     RoutingTable table_;
     PeerCallback on_peers_;
     SendCallback send_fn_;

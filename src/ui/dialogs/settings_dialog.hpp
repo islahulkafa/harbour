@@ -30,6 +30,11 @@ public:
 
     void Open(const SessionSettings& current, bool associations_registered = false,
               std::size_t ip_filter_rules = 0);
+    void SelectTab(int index) noexcept {
+        if (index >= 0 && index <= 4) {
+            active_tab_ = static_cast<Tab>(index);
+        }
+    }
     void Close() noexcept { open_ = false; }
     [[nodiscard]] bool IsOpen() const noexcept { return open_; }
     [[nodiscard]] ThemeMode DraftThemeMode() const noexcept { return draft_.theme_mode; }
@@ -38,6 +43,8 @@ public:
               const ThemePalette& palette, bool cursor_visible);
 
     bool OnMouseMove(float x, float y);
+    void OnMouseUp() noexcept { watch_scroll_.EndScrollbarDrag(); }
+    bool OnMouseWheel(float delta_y);
     bool
     OnMouseDown(float x, float y,
                 const std::function<std::optional<std::filesystem::path>()>& pick_folder,
@@ -99,6 +106,8 @@ private:
     TextInputState seed_ratio_input_;
     TextInputState seed_time_input_;
     std::optional<SessionSettings> result_;
+    std::vector<std::string> iface_names_;
+    std::vector<std::string> iface_labels_;
 
     SkRect tab_bar_rect_{};
     SkRect save_rect_{};
@@ -107,11 +116,14 @@ private:
     SkRect inc_dir_rect_{};
     SkRect inc_browse_btn_{};
     SkRect append_hb_box_{};
+    SkRect default_auto_tmm_box_{};
     SkRect notify_complete_box_{};
+    SkRect prevent_sleep_box_{};
     SkRect port_rect_{};
     SkRect dl_rect_{};
     SkRect ul_rect_{};
     SkRect transport_btn_{};
+    SkRect bind_iface_btn_{};
     SkRect enc_btn_{};
     SkRect theme_btn_{};
     SkRect dht_box_{};
@@ -150,6 +162,7 @@ private:
     SkRect watch_add_btn_{};
     SkRect watch_remove_btn_{};
     SkRect watch_list_rect_{};
+    ScrollState watch_scroll_;
     SkRect run_ext_cmd_box_{};
     SkRect ext_cmd_rect_{};
     std::optional<std::size_t> selected_watch_;
@@ -171,7 +184,9 @@ private:
     AnimatedFloat queue_enabled_anim_{};
     AnimatedFloat use_inc_dir_anim_{};
     AnimatedFloat append_hb_anim_{};
+    AnimatedFloat default_auto_tmm_anim_{};
     AnimatedFloat notify_complete_anim_{};
+    AnimatedFloat prevent_sleep_anim_{};
     AnimatedFloat sched_enabled_anim_{};
     AnimatedFloat run_ext_cmd_anim_{};
     AnimatedFloat dht_anim_{};

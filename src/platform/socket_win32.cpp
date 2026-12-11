@@ -145,6 +145,21 @@ Result<void> NativeSocket::JoinMulticastV4(const IpAddress& group) {
     return {};
 }
 
+Result<void> NativeSocket::JoinMulticastV6(const IpAddress& group) {
+    if (!group.IsV6()) {
+        return MakeError(ErrorCode::InvalidArgument, "Multicast group must be IPv6");
+    }
+    ipv6_mreq mreq{};
+    std::memcpy(&mreq.ipv6mr_multiaddr, group.AsV6().data(), 16);
+    mreq.ipv6mr_interface = 0;
+    if (setsockopt(static_cast<SOCKET>(handle_), IPPROTO_IPV6, IPV6_ADD_MEMBERSHIP,
+                   reinterpret_cast<const char*>(&mreq), sizeof(mreq)) == SOCKET_ERROR) {
+        return MakeError(ErrorCode::NetworkError,
+                         std::format("IPV6_ADD_MEMBERSHIP failed (WSA {})", WSAGetLastError()));
+    }
+    return {};
+}
+
 Result<void> NativeSocket::Bind(const Endpoint& endpoint) {
     sockaddr_storage ss{};
     const int len = FillSockAddr(endpoint, ss);

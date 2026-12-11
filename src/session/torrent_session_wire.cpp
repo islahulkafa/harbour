@@ -309,9 +309,29 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
         }
         const std::size_t block_len = m->block.size();
         peer.RecordDownloadBytes(block_len);
-        downloaded_bytes_ += block_len;
         peer.last_piece_time = std::chrono::steady_clock::now();
         peer.snubbed = false;
+
+        const bool was_requested =
+            std::any_of(peer.outbound_requests.begin(), peer.outbound_requests.end(),
+                        [&](const PeerConnection::OutboundRequest& r) {
+                            return r.block.piece == m->index && r.block.offset == m->begin;
+                        });
+        const bool already_have =
+            m->index < picker_->HavePieces().size() && picker_->HavePieces()[m->index];
+        if (!was_requested || already_have) {
+            wasted_bytes_ += block_len;
+            if (on_traffic_) {
+                on_traffic_(0ULL, 0ULL, block_len, 0ULL, 0ULL);
+            }
+            FillPipeline(peer);
+            return;
+        }
+
+        downloaded_bytes_ += block_len;
+        if (on_traffic_) {
+            on_traffic_(block_len, 0ULL, 0ULL, 0ULL, 0ULL);
+        }
 
         std::erase_if(peer.outbound_requests, [&](const PeerConnection::OutboundRequest& r) {
             return r.block.piece == m->index && r.block.offset == m->begin;

@@ -101,14 +101,21 @@ std::vector<std::byte> KrpcCodec::BuildPingQuery(std::string_view tx_id, const N
 }
 
 std::vector<std::byte> KrpcCodec::BuildFindNodeQuery(std::string_view tx_id, const NodeId& self_id,
-                                                     const NodeId& target) {
+                                                     const NodeId& target, bool want_v4,
+                                                     bool want_v6) {
     BencodeDict a;
     a.emplace("id", BencodeValue{IdToStr(self_id)});
     a.emplace("target", BencodeValue{IdToStr(target)});
     BencodeList want;
-    want.emplace_back(std::string("n4"));
-    want.emplace_back(std::string("n6"));
-    a.emplace("want", BencodeValue{std::move(want)});
+    if (want_v4) {
+        want.emplace_back(std::string("n4"));
+    }
+    if (want_v6) {
+        want.emplace_back(std::string("n6"));
+    }
+    if (!want.empty()) {
+        a.emplace("want", BencodeValue{std::move(want)});
+    }
     BencodeDict root;
     root.emplace("t", BencodeValue{std::string(tx_id)});
     root.emplace("y", BencodeValue{std::string("q")});
@@ -118,14 +125,21 @@ std::vector<std::byte> KrpcCodec::BuildFindNodeQuery(std::string_view tx_id, con
 }
 
 std::vector<std::byte> KrpcCodec::BuildGetPeersQuery(std::string_view tx_id, const NodeId& self_id,
-                                                     const NodeId& info_hash) {
+                                                     const NodeId& info_hash, bool want_v4,
+                                                     bool want_v6) {
     BencodeDict a;
     a.emplace("id", BencodeValue{IdToStr(self_id)});
     a.emplace("info_hash", BencodeValue{IdToStr(info_hash)});
     BencodeList want;
-    want.emplace_back(std::string("n4"));
-    want.emplace_back(std::string("n6"));
-    a.emplace("want", BencodeValue{std::move(want)});
+    if (want_v4) {
+        want.emplace_back(std::string("n4"));
+    }
+    if (want_v6) {
+        want.emplace_back(std::string("n6"));
+    }
+    if (!want.empty()) {
+        a.emplace("want", BencodeValue{std::move(want)});
+    }
     BencodeDict root;
     root.emplace("t", BencodeValue{std::string(tx_id)});
     root.emplace("y", BencodeValue{std::string("q")});
@@ -134,18 +148,22 @@ std::vector<std::byte> KrpcCodec::BuildGetPeersQuery(std::string_view tx_id, con
     return EncodeBencode(BencodeValue{std::move(root)});
 }
 
-std::vector<std::byte> KrpcCodec::BuildAnnouncePeerQuery(std::string_view tx_id,
-                                                         const NodeId& self_id,
-                                                         const NodeId& info_hash,
-                                                         std::uint16_t port, std::string_view token,
-                                                         bool implied_port) {
+std::vector<std::byte> KrpcCodec::BuildAnnouncePeerQuery(
+    std::string_view tx_id, const NodeId& self_id, const NodeId& info_hash, std::uint16_t port,
+    std::string_view token, bool implied_port, bool want_v4, bool want_v6) {
     BencodeDict a;
     a.emplace("id", BencodeValue{IdToStr(self_id)});
     a.emplace("info_hash", BencodeValue{IdToStr(info_hash)});
     BencodeList want;
-    want.emplace_back(std::string("n4"));
-    want.emplace_back(std::string("n6"));
-    a.emplace("want", BencodeValue{std::move(want)});
+    if (want_v4) {
+        want.emplace_back(std::string("n4"));
+    }
+    if (want_v6) {
+        want.emplace_back(std::string("n6"));
+    }
+    if (!want.empty()) {
+        a.emplace("want", BencodeValue{std::move(want)});
+    }
     a.emplace("port", BencodeValue{static_cast<std::int64_t>(port)});
     a.emplace("token", BencodeValue{std::string(token)});
     if (implied_port) {
@@ -171,15 +189,16 @@ std::vector<std::byte> KrpcCodec::BuildPingResponse(std::string_view tx_id, cons
 
 std::vector<std::byte> KrpcCodec::BuildFindNodeResponse(std::string_view tx_id,
                                                         const NodeId& self_id,
-                                                        std::span<const DhtNodeInfo> nodes) {
+                                                        std::span<const DhtNodeInfo> nodes,
+                                                        bool include_v4, bool include_v6) {
     BencodeDict r;
     r.emplace("id", BencodeValue{IdToStr(self_id)});
-    const auto n4 = EncodeCompactNodes(nodes);
-    const auto n6 = EncodeCompactNodes6(nodes);
-    if (!n4.empty() || n6.empty()) {
+    const auto n4 = include_v4 ? EncodeCompactNodes(nodes) : std::string{};
+    const auto n6 = include_v6 ? EncodeCompactNodes6(nodes) : std::string{};
+    if (include_v4 && (!n4.empty() || n6.empty())) {
         r.emplace("nodes", BencodeValue{n4});
     }
-    if (!n6.empty()) {
+    if (include_v6 && !n6.empty()) {
         r.emplace("nodes6", BencodeValue{n6});
     }
     BencodeDict root;
@@ -193,41 +212,42 @@ std::vector<std::byte> KrpcCodec::BuildGetPeersResponse(std::string_view tx_id,
                                                         const NodeId& self_id,
                                                         std::string_view token,
                                                         std::span<const Endpoint> peers,
-                                                        std::span<const DhtNodeInfo> nodes) {
+                                                        std::span<const DhtNodeInfo> nodes,
+                                                        bool include_v4, bool include_v6) {
     BencodeDict r;
     r.emplace("id", BencodeValue{IdToStr(self_id)});
     r.emplace("token", BencodeValue{std::string(token)});
-    if (!peers.empty()) {
-        BencodeList vals;
-        for (const auto& ep : peers) {
-            if (ep.ip.IsV4()) {
-                std::string compact(6, '\0');
-                const auto& v4 = ep.ip.AsV4();
-                compact[0] = static_cast<char>(v4[0]);
-                compact[1] = static_cast<char>(v4[1]);
-                compact[2] = static_cast<char>(v4[2]);
-                compact[3] = static_cast<char>(v4[3]);
-                compact[4] = static_cast<char>((ep.port >> 8U) & 0xFFU);
-                compact[5] = static_cast<char>(ep.port & 0xFFU);
-                vals.emplace_back(std::move(compact));
-            } else {
-                std::string compact(18, '\0');
-                const auto& v6 = ep.ip.AsV6();
-                std::memcpy(compact.data(), v6.data(), 16U);
-                compact[16] = static_cast<char>((ep.port >> 8U) & 0xFFU);
-                compact[17] = static_cast<char>(ep.port & 0xFFU);
-                vals.emplace_back(std::move(compact));
-            }
+    BencodeList vals;
+    for (const auto& ep : peers) {
+        if (ep.ip.IsV4() && include_v4) {
+            std::string compact(6, '\0');
+            const auto& v4 = ep.ip.AsV4();
+            compact[0] = static_cast<char>(v4[0]);
+            compact[1] = static_cast<char>(v4[1]);
+            compact[2] = static_cast<char>(v4[2]);
+            compact[3] = static_cast<char>(v4[3]);
+            compact[4] = static_cast<char>((ep.port >> 8U) & 0xFFU);
+            compact[5] = static_cast<char>(ep.port & 0xFFU);
+            vals.emplace_back(std::move(compact));
+        } else if (ep.ip.IsV6() && include_v6) {
+            std::string compact(18, '\0');
+            const auto& v6 = ep.ip.AsV6();
+            std::memcpy(compact.data(), v6.data(), 16U);
+            compact[16] = static_cast<char>((ep.port >> 8U) & 0xFFU);
+            compact[17] = static_cast<char>(ep.port & 0xFFU);
+            vals.emplace_back(std::move(compact));
         }
+    }
+    if (!vals.empty()) {
         r.emplace("values", BencodeValue{std::move(vals)});
     }
-    if (!nodes.empty() || peers.empty()) {
-        const auto n4 = EncodeCompactNodes(nodes);
-        const auto n6 = EncodeCompactNodes6(nodes);
-        if (!n4.empty() || (n6.empty() && peers.empty())) {
+    if (!nodes.empty() || vals.empty()) {
+        const auto n4 = include_v4 ? EncodeCompactNodes(nodes) : std::string{};
+        const auto n6 = include_v6 ? EncodeCompactNodes6(nodes) : std::string{};
+        if (include_v4 && (!n4.empty() || (n6.empty() && vals.empty()))) {
             r.emplace("nodes", BencodeValue{n4});
         }
-        if (!n6.empty()) {
+        if (include_v6 && !n6.empty()) {
             r.emplace("nodes6", BencodeValue{n6});
         }
     }
@@ -296,6 +316,18 @@ Result<KrpcMessage> KrpcCodec::Parse(std::span<const std::byte> data) {
         }
         if (const auto it = a.find("token"); it != a.end() && it->second.IsBytes()) {
             msg.token = *it->second.AsBytes();
+        }
+        if (const auto it = a.find("want"); it != a.end() && it->second.IsList()) {
+            msg.has_want = true;
+            for (const auto& w : *it->second.AsList()) {
+                if (const auto* s = w.AsBytes()) {
+                    if (*s == "n4") {
+                        msg.want_v4 = true;
+                    } else if (*s == "n6") {
+                        msg.want_v6 = true;
+                    }
+                }
+            }
         }
         return msg;
     }

@@ -18,7 +18,8 @@ namespace {
 
 std::vector<std::byte> ReadFileAll(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) return {};
+    if (!in)
+        return {};
     const auto sz = static_cast<std::size_t>(in.tellg());
     in.seekg(0);
     std::vector<std::byte> buf(sz);
@@ -98,10 +99,8 @@ TEST(OrganizationQueueingIntegrationTest, EnforcesQueueLimitsReordersAndRelocate
             const auto s1 = find_state(*id1, q1);
             const auto s2 = find_state(*id2, q2);
             const auto s3 = find_state(*id3, q3);
-            if (s1 == harbour::TorrentState::Downloading &&
-                s2 == harbour::TorrentState::Queued &&
-                s3 == harbour::TorrentState::Queued &&
-                q1 == 1U && q2 == 2U && q3 == 3U) {
+            if (s1 == harbour::TorrentState::Downloading && s2 == harbour::TorrentState::Queued &&
+                s3 == harbour::TorrentState::Queued && q1 == 1U && q2 == 2U && q3 == 3U) {
                 queue_ok = true;
                 break;
             }
@@ -118,8 +117,7 @@ TEST(OrganizationQueueingIntegrationTest, EnforcesQueueLimitsReordersAndRelocate
             std::uint32_t q1 = 0, q3 = 0;
             const auto s1 = find_state(*id1, q1);
             const auto s3 = find_state(*id3, q3);
-            if (s3 == harbour::TorrentState::Downloading &&
-                s1 == harbour::TorrentState::Queued &&
+            if (s3 == harbour::TorrentState::Downloading && s1 == harbour::TorrentState::Queued &&
                 q3 == 1U) {
                 promoted = true;
                 break;
@@ -129,11 +127,8 @@ TEST(OrganizationQueueingIntegrationTest, EnforcesQueueLimitsReordersAndRelocate
         EXPECT_TRUE(promoted);
 
         // Assign category with custom save path -> auto-relocates storage
-        std::filesystem::copy_file(
-            src_dir / "three.bin",
-            dl_dir / "three.bin",
-            std::filesystem::copy_options::overwrite_existing
-        );
+        std::filesystem::copy_file(src_dir / "three.bin", dl_dir / "three.bin",
+                                   std::filesystem::copy_options::overwrite_existing);
         session.SetTorrentCategory(*id3, "Movies");
         bool relocated = false;
         const auto dl3 = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -147,7 +142,8 @@ TEST(OrganizationQueueingIntegrationTest, EnforcesQueueLimitsReordersAndRelocate
                     break;
                 }
             }
-            if (relocated) break;
+            if (relocated)
+                break;
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         EXPECT_TRUE(relocated);
@@ -171,13 +167,14 @@ TEST(OrganizationQueueingIntegrationTest, EnforcesQueueLimitsReordersAndRelocate
         while (std::chrono::steady_clock::now() < dl) {
             const auto snap = session.GetSnapshot();
             for (const auto& t : snap->torrents) {
-                if (t.name == "three.bin" && t.category == "Movies" &&
-                    !t.tags.empty() && t.tags[0] == "hd" && t.queue_position == 1U) {
+                if (t.name == "three.bin" && t.category == "Movies" && !t.tags.empty() &&
+                    t.tags[0] == "hd" && t.queue_position == 1U) {
                     restored = true;
                     break;
                 }
             }
-            if (restored) break;
+            if (restored)
+                break;
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         EXPECT_TRUE(restored);
@@ -201,7 +198,8 @@ TEST(OrganizationQueueingIntegrationTest, SeedsNewlyCreatedTorrentOverLoopback) 
     }
     {
         std::ofstream out(seed_dir / "pkg" / "data.bin", std::ios::binary);
-        out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
     }
 
     harbour::SessionSettings seed_cfg;
@@ -218,7 +216,8 @@ TEST(OrganizationQueueingIntegrationTest, SeedsNewlyCreatedTorrentOverLoopback) 
 
     auto tracker_sock = harbour::NativeSocket::CreateTcp(false);
     ASSERT_TRUE(tracker_sock.has_value());
-    ASSERT_TRUE(tracker_sock->Bind(harbour::Endpoint{harbour::IpAddress::LoopbackV4(), 0}).has_value());
+    ASSERT_TRUE(
+        tracker_sock->Bind(harbour::Endpoint{harbour::IpAddress::LoopbackV4(), 0}).has_value());
     ASSERT_TRUE(tracker_sock->Listen(8).has_value());
     const auto tr_ep = tracker_sock->LocalEndpoint();
     ASSERT_TRUE(tr_ep.has_value());
@@ -242,8 +241,8 @@ TEST(OrganizationQueueingIntegrationTest, SeedsNewlyCreatedTorrentOverLoopback) 
                 d.emplace("peers", harbour::BencodeValue{cp});
                 const auto body = harbour::EncodeBencode(harbour::BencodeValue{std::move(d)});
                 const std::string hdr = std::format(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.size()
-                );
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.size());
                 (void)(*acc)->first.Send(std::as_bytes(std::span<const char>(hdr)));
                 (void)(*acc)->first.Send(body);
             } else {
@@ -283,5 +282,96 @@ TEST(OrganizationQueueingIntegrationTest, SeedsNewlyCreatedTorrentOverLoopback) 
     seeder.Stop();
     stop_tr.store(true);
     EXPECT_EQ(ReadFileAll(leech_dir / "pkg" / "data.bin"), payload);
+    std::filesystem::remove_all(root);
+}
+
+TEST(OrganizationQueueingIntegrationTest, AutoTmmRelocatesOnCategoryEditAndDisablesOnManualMove) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_autotmm_integ";
+    const auto dl_dir = root / "downloads";
+    const auto cat_v1_dir = root / "movies_v1";
+    const auto cat_v2_dir = root / "movies_v2";
+    const auto manual_dir = root / "manual_dir";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(dl_dir);
+    std::filesystem::create_directories(cat_v1_dir);
+    std::filesystem::create_directories(cat_v2_dir);
+    std::filesystem::create_directories(manual_dir);
+
+    std::vector<std::byte> payload(32768U, std::byte{0x5A});
+    {
+        std::ofstream out(dl_dir / "auto.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
+    }
+
+    harbour::TorrentCreateOptions copts;
+    copts.source_path = dl_dir / "auto.bin";
+    copts.piece_length = 16384U;
+    auto torrent = harbour::CreateTorrentBytes(copts);
+    ASSERT_TRUE(torrent.has_value());
+
+    harbour::SessionSettings cfg;
+    cfg.download_dir = dl_dir;
+    cfg.listen_port = 0;
+    cfg.enable_dht = false;
+    cfg.enable_lsd = false;
+    cfg.enable_port_mapping = false;
+    cfg.default_auto_tmm = true;
+    cfg.categories = {harbour::CategoryConfig{"Movies", cat_v1_dir}};
+
+    harbour::Session session(cfg);
+    ASSERT_TRUE(session.Start().has_value());
+
+    auto tid = session.AddTorrentBytes(*torrent, {}, {}, "Movies", true);
+    ASSERT_TRUE(tid.has_value());
+
+    auto wait_path = [&](const std::filesystem::path& expected_dir, bool expected_tmm) {
+        const auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < dl) {
+            const auto snap = session.GetSnapshot();
+            for (const auto& t : snap->torrents) {
+                if (t.id == *tid && t.auto_tmm == expected_tmm &&
+                    std::filesystem::path(t.save_path) == expected_dir) {
+                    return true;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return false;
+    };
+
+    ASSERT_TRUE(wait_path(cat_v1_dir, true));
+
+    // Wait for initial check to finish before moving
+    {
+        const auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < dl) {
+            const auto snap = session.GetSnapshot();
+            if (!snap->torrents.empty() &&
+                snap->torrents[0].state != harbour::TorrentState::Checking) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+
+    // Editing category save_path relocates Auto-TMM torrent to movies_v2
+    session.AddCategory(harbour::CategoryConfig{"Movies", cat_v2_dir});
+    EXPECT_TRUE(wait_path(cat_v2_dir, true));
+
+    // Removing category relocates Auto-TMM torrent back to global download_dir
+    session.RemoveCategory("Movies");
+    EXPECT_TRUE(wait_path(dl_dir, true));
+
+    // Manual MoveStorage disables Auto-TMM so subsequent category changes leave it in manual_dir
+    session.MoveStorage(*tid, manual_dir);
+    EXPECT_TRUE(wait_path(manual_dir, false));
+
+    session.AddCategory(harbour::CategoryConfig{"Movies", cat_v1_dir});
+    session.SetTorrentCategory(*tid, "Movies");
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    EXPECT_TRUE(wait_path(manual_dir, false));
+
+    session.Stop();
     std::filesystem::remove_all(root);
 }

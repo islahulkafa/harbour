@@ -41,6 +41,7 @@ struct ResumeData {
     bool uses_incomplete_ext{false};
     bool first_last_piece_priority{false};
     bool super_seeding{false};
+    bool auto_tmm{false};
     std::map<std::size_t, std::string> file_path_overrides;
 };
 

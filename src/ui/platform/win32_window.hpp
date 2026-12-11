@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include "ui/layout/widget_state.hpp"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -16,6 +18,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+struct ITaskbarList3;
+struct IDropTarget;
 
 namespace harbour {
 
@@ -34,6 +39,7 @@ inline constexpr std::uint32_t kTrayCmdShow = 1001;
 inline constexpr std::uint32_t kTrayCmdPauseAll = 1002;
 inline constexpr std::uint32_t kTrayCmdResumeAll = 1003;
 inline constexpr std::uint32_t kTrayCmdExit = 1004;
+inline constexpr std::uint32_t kTrayCmdToggleAltSpeed = 1005;
 
 struct Win32Callbacks {
     std::function<void(int width, int height, bool minimized)> on_resize;
@@ -46,10 +52,13 @@ struct Win32Callbacks {
     std::function<void(float x, float y)> on_mouse_move;
     std::function<void(MouseButton btn, bool down, float x, float y, bool ctrl, bool shift)>
         on_mouse_button;
+    std::function<void()> on_capture_lost;
     std::function<void(float delta_y, float x, float y, bool ctrl)> on_mouse_wheel;
     std::function<void(std::uint32_t vk, bool down, bool ctrl, bool shift, bool alt)> on_key;
     std::function<void(std::uint32_t codepoint)> on_char;
     std::function<void(std::vector<std::filesystem::path>)> on_drop_files;
+    std::function<void(std::string text)> on_drop_text;
+    std::function<void(bool active, std::string hint)> on_drag_state;
     std::function<void(std::vector<std::string>)> on_ipc_args;
     std::function<void()> on_tray_activate;
     std::function<void(std::uint32_t command_id)> on_tray_command;
@@ -95,6 +104,9 @@ public:
     void MinimizeToTray() noexcept;
     void ShowAndRestore() noexcept;
     void ShowTrayBalloon(const std::wstring& title, const std::wstring& message) noexcept;
+    void SetTrayAltSpeedChecked(bool checked) noexcept { tray_alt_speed_checked_ = checked; }
+    void SetTaskbarProgress(TaskbarProgressMode mode, std::uint64_t completed,
+                            std::uint64_t total) noexcept;
     void RequestQuit() noexcept;
 
     [[nodiscard]] HWND Hwnd() const noexcept { return hwnd_; }
@@ -135,7 +147,11 @@ private:
     bool is_main_window_{true};
     bool anim_timer_active_{false};
     bool tray_added_{false};
+    bool tray_alt_speed_checked_{false};
     bool com_initialized_{false};
+    UINT taskbar_btn_created_msg_{0};
+    ITaskbarList3* taskbar_list_{nullptr};
+    IDropTarget* drop_target_{nullptr};
     mutable WindowPlacementState last_placement_{};
     mutable bool has_last_placement_{false};
     std::atomic<bool> wake_pending_{false};

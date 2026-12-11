@@ -11,7 +11,10 @@
 #include <vector>
 
 #include "bencode/bencode.hpp"
+#include "session/rss_engine.hpp"
 #include "session/session_log.hpp"
+#include "session/session_stats.hpp"
+#include "session/settings.hpp"
 #include "storage/disk_manager.hpp"
 #include "storage/piece_mapper.hpp"
 #include "swarm/piece_picker.hpp"
@@ -263,4 +266,193 @@ TEST(SessionLogTest, RingBufferEvictsOldestAndTracksGeneration) {
     EXPECT_EQ(after[0].seq, 7U);
     EXPECT_EQ(after[0].level, harbour::LogLevel::Warning);
     EXPECT_EQ(after[0].category, harbour::LogCategory::Tracker);
+}
+
+TEST(PowerSettingsTest, RoundTripsBindInterfaceSetting) {
+    harbour::SessionSettings in;
+    in.bind_interface = "WireGuard Tunnel";
+    const auto encoded = harbour::EncodeSettings(in);
+    const auto decoded = harbour::DecodeSettings(encoded);
+    ASSERT_TRUE(decoded.has_value()) << decoded.error().message;
+    EXPECT_EQ(decoded->bind_interface, "WireGuard Tunnel");
+
+    // Empty bind_interface remains backward-compatible
+    harbour::SessionSettings def_in;
+    const auto def_dec = harbour::DecodeSettings(harbour::EncodeSettings(def_in));
+    ASSERT_TRUE(def_dec.has_value());
+    EXPECT_TRUE(def_dec->bind_interface.empty());
+}
+
+TEST(PowerStatsTest, LifetimeStatsRoundTrip) {
+    harbour::LifetimeStats in;
+    in.all_time_downloaded_bytes = 1234567890ULL;
+    in.all_time_uploaded_bytes = 987654321ULL;
+    in.all_time_wasted_bytes = 32768ULL;
+    in.all_time_hashfail_bytes = 262144ULL;
+    in.all_time_hashfail_count = 1ULL;
+    in.session_count = 7ULL;
+
+    const auto encoded = harbour::EncodeLifetimeStats(in);
+    const auto decoded = harbour::DecodeLifetimeStats(encoded);
+    ASSERT_TRUE(decoded.has_value()) << decoded.error().message;
+    EXPECT_EQ(*decoded, in);
+}
+
+TEST(PowerSettingsTest, RoundTripsPowerAndAutoTmmSettingsAndResumeData) {
+    harbour::SessionSettings in;
+    in.prevent_sleep_while_downloading = false;
+    in.default_auto_tmm = false;
+    const auto decoded = harbour::DecodeSettings(harbour::EncodeSettings(in));
+    ASSERT_TRUE(decoded.has_value()) << decoded.error().message;
+    EXPECT_FALSE(decoded->prevent_sleep_while_downloading);
+    EXPECT_FALSE(decoded->default_auto_tmm);
+
+    // Defaults remain true when optional keys are absent
+    const auto empty_dec = harbour::DecodeSettings(
+        harbour::EncodeBencode(harbour::BencodeValue{harbour::BencodeDict{}}));
+    ASSERT_TRUE(empty_dec.has_value());
+    EXPECT_TRUE(empty_dec->prevent_sleep_while_downloading);
+    EXPECT_TRUE(empty_dec->default_auto_tmm);
+
+    harbour::ResumeData r_in;
+    r_in.info_hash.fill(std::byte{0x42});
+    r_in.name = "tmm.bin";
+    r_in.save_path = "D:/Downloads/Movies";
+    r_in.have_pieces = {true, false};
+    r_in.auto_tmm = true;
+    const auto r_dec = harbour::DecodeResumeData(harbour::EncodeResumeData(r_in));
+    ASSERT_TRUE(r_dec.has_value()) << r_dec.error().message;
+    EXPECT_TRUE(r_dec->auto_tmm);
+}
+
+TEST(RssEngineTest, ParsesRss2AndAtomWithCdataAndEntities) {
+    const std::string rss2 = R"(<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Linux &amp; BSD Releases</title>
+    <item>
+      <title><![CDATA[Ubuntu 24.04 &amp; Extras S01E02]]></title>
+      <guid>ep-102</guid>
+      <pubDate>Mon, 01 Jan 2024 12:00:00 GMT</pubDate>
+      <enclosure url="https://mirror.example.com/ubuntu-24.04.torrent" length="4194304" type="application/x-bittorrent" />
+    </item>
+    <item>
+      <title>Debian 12 Magnet</title>
+      <link>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567</link>
+    </item>
+  </channel>
+</rss>)";
+
+    const auto parsed_rss = harbour::ParseRssFeedXml(rss2);
+    ASSERT_TRUE(parsed_rss.has_value()) << parsed_rss.error().message;
+    EXPECT_EQ(parsed_rss->title, "Linux & BSD Releases");
+    ASSERT_EQ(parsed_rss->articles.size(), 2U);
+    EXPECT_EQ(parsed_rss->articles[0].guid, "ep-102");
+    EXPECT_EQ(parsed_rss->articles[0].title, "Ubuntu 24.04 &amp; Extras S01E02");
+    EXPECT_EQ(parsed_rss->articles[0].torrent_url,
+              "https://mirror.example.com/ubuntu-24.04.torrent");
+    EXPECT_EQ(parsed_rss->articles[0].size_bytes, 4194304ULL);
+    EXPECT_EQ(parsed_rss->articles[1].guid,
+              "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567");
+    EXPECT_EQ(parsed_rss->articles[1].torrent_url,
+              "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567");
+
+    const std::string atom = R"(<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Atom Feed &lt;HD&gt;</title>
+  <entry>
+    <title>Arch ISO 2024.05.01</title>
+    <id>urn:uuid:arch-20240501</id>
+    <updated>2024-05-01T00:00:00Z</updated>
+    <link rel="enclosure" type="application/x-bittorrent" href="https://arch.example.com/iso.torrent" length="1048576" />
+  </entry>
+</feed>)";
+
+    const auto parsed_atom = harbour::ParseRssFeedXml(atom);
+    ASSERT_TRUE(parsed_atom.has_value()) << parsed_atom.error().message;
+    EXPECT_EQ(parsed_atom->title, "Atom Feed <HD>");
+    ASSERT_EQ(parsed_atom->articles.size(), 1U);
+    EXPECT_EQ(parsed_atom->articles[0].guid, "urn:uuid:arch-20240501");
+    EXPECT_EQ(parsed_atom->articles[0].torrent_url, "https://arch.example.com/iso.torrent");
+    EXPECT_EQ(parsed_atom->articles[0].size_bytes, 1048576ULL);
+    EXPECT_EQ(parsed_atom->articles[0].published, "2024-05-01T00:00:00Z");
+}
+
+TEST(RssEngineTest, MatchesRulesRegexAndSmartEpisodeDeduplication) {
+    EXPECT_EQ(harbour::ExtractEpisodeId("Show.Name.S02E14.1080p.WEB-DL"), "S02E14");
+    EXPECT_EQ(harbour::ExtractEpisodeId("Another Show 3x07 HDTV"), "S03E07");
+    EXPECT_EQ(harbour::ExtractEpisodeId("Daily.Show.2024-11-09.x264"), "2024-11-09");
+    EXPECT_FALSE(harbour::ExtractEpisodeId("Generic Archive Pack").has_value());
+
+    harbour::RssRule rule;
+    rule.name = "Show HD";
+    rule.enabled = true;
+    rule.feed_url = "https://feed.example.com/rss";
+    rule.must_contain = "Show.*1080p";
+    rule.must_not_contain = "CAM|TS";
+    rule.use_regex = true;
+    rule.smart_episode_filter = true;
+
+    harbour::RssArticle ep1_1080;
+    ep1_1080.guid = "g1";
+    ep1_1080.title = "Show Name S01E05 1080p";
+    ep1_1080.torrent_url = "magnet:?xt=urn:btih:111";
+
+    harbour::RssArticle ep1_cam;
+    ep1_cam.guid = "g2";
+    ep1_cam.title = "Show Name S01E05 1080p CAM";
+    ep1_cam.torrent_url = "magnet:?xt=urn:btih:222";
+
+    EXPECT_TRUE(harbour::MatchesRssRule(rule, rule.feed_url, ep1_1080));
+    EXPECT_FALSE(harbour::MatchesRssRule(rule, rule.feed_url, ep1_cam));
+    EXPECT_FALSE(harbour::MatchesRssRule(rule, "https://other.example.com/rss", ep1_1080));
+
+    rule.downloaded_episodes.push_back("S01E05");
+    harbour::RssArticle ep1_repack;
+    ep1_repack.guid = "g3";
+    ep1_repack.title = "Show.Name.S01E05.REPACK.1080p";
+    ep1_repack.torrent_url = "magnet:?xt=urn:btih:333";
+    EXPECT_FALSE(harbour::MatchesRssRule(rule, rule.feed_url, ep1_repack));
+}
+
+TEST(RssEngineTest, RoundTripsRssStatePersistence) {
+    harbour::RssPersistedState state;
+    harbour::RssFeedConfig feed;
+    feed.url = "https://example.com/rss.xml";
+    feed.name = "Example Feed";
+    feed.refresh_minutes = 30;
+    feed.enabled = true;
+    feed.seen_guids = {"g1", "g2"};
+    state.feeds.push_back(feed);
+
+    harbour::RssRule rule;
+    rule.name = "Ubuntu";
+    rule.enabled = true;
+    rule.feed_url = feed.url;
+    rule.must_contain = "Ubuntu";
+    rule.must_not_contain = "Beta";
+    rule.use_regex = false;
+    rule.smart_episode_filter = true;
+    rule.category = "Linux";
+    rule.save_path = "D:/ISO";
+    rule.add_paused = true;
+    rule.downloaded_episodes = {"2024-04-25"};
+    state.rules.push_back(rule);
+
+    const auto encoded = harbour::EncodeRssState(state);
+    const auto decoded = harbour::DecodeRssState(encoded);
+    ASSERT_TRUE(decoded.has_value()) << decoded.error().message;
+    ASSERT_EQ(decoded->feeds.size(), 1U);
+    EXPECT_EQ(decoded->feeds[0].url, feed.url);
+    EXPECT_EQ(decoded->feeds[0].name, "Example Feed");
+    EXPECT_EQ(decoded->feeds[0].refresh_minutes, 30U);
+    EXPECT_EQ(decoded->feeds[0].seen_guids, feed.seen_guids);
+
+    ASSERT_EQ(decoded->rules.size(), 1U);
+    EXPECT_EQ(decoded->rules[0].name, "Ubuntu");
+    EXPECT_TRUE(decoded->rules[0].smart_episode_filter);
+    EXPECT_TRUE(decoded->rules[0].add_paused);
+    EXPECT_EQ(decoded->rules[0].category, "Linux");
+    EXPECT_EQ(decoded->rules[0].save_path, "D:/ISO");
+    EXPECT_EQ(decoded->rules[0].downloaded_episodes, rule.downloaded_episodes);
 }

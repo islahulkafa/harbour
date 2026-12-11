@@ -544,3 +544,190 @@ TEST(UiLayoutTest, FormatsDiskStatsAndSelectionSummaryAndBatchOptions) {
     ASSERT_TRUE(batch.seed_time_override_minutes.has_value());
     EXPECT_EQ(*batch.seed_time_override_minutes, -1);
 }
+
+TEST(UiLayoutTest, ComputesTaskbarProgressSummaryAcrossStates) {
+    // Empty or all complete -> None
+    EXPECT_EQ(harbour::ComputeTaskbarProgress({}).mode, harbour::TaskbarProgressMode::None);
+    const std::array<harbour::TaskbarTorrentProgressInput, 1> seeding{{
+        {false, false, false, true, 1000ULL, 1000ULL},
+    }};
+    EXPECT_EQ(harbour::ComputeTaskbarProgress(seeding).mode, harbour::TaskbarProgressMode::None);
+
+    // Downloading + complete -> Normal over incomplete bytes
+    const std::array<harbour::TaskbarTorrentProgressInput, 2> mixed_dl{{
+        {false, false, false, true, 2000ULL, 2000ULL},
+        {true, false, false, false, 250ULL, 1000ULL},
+    }};
+    const auto dl_sum = harbour::ComputeTaskbarProgress(mixed_dl);
+    EXPECT_EQ(dl_sum.mode, harbour::TaskbarProgressMode::Normal);
+    EXPECT_EQ(dl_sum.completed, 250ULL);
+    EXPECT_EQ(dl_sum.total, 1000ULL);
+
+    // Paused only -> Paused
+    const std::array<harbour::TaskbarTorrentProgressInput, 1> paused{{
+        {false, true, false, false, 400ULL, 1000ULL},
+    }};
+    EXPECT_EQ(harbour::ComputeTaskbarProgress(paused).mode, harbour::TaskbarProgressMode::Paused);
+
+    // Error overrides Normal
+    const std::array<harbour::TaskbarTorrentProgressInput, 2> err{{
+        {true, false, false, false, 250ULL, 1000ULL},
+        {false, false, true, false, 100ULL, 1000ULL},
+    }};
+    EXPECT_EQ(harbour::ComputeTaskbarProgress(err).mode, harbour::TaskbarProgressMode::Error);
+}
+
+TEST(UiLayoutTest, FormatsPeerFlagsTooltipAndShareRatio) {
+    harbour::PeerFlagsInput idle{};
+    EXPECT_EQ(harbour::FormatPeerFlags(idle), "-");
+    EXPECT_EQ(harbour::DescribePeerFlags(idle), "Idle peer connection");
+
+    harbour::PeerFlagsInput full{
+        .am_interested = true,
+        .choked_by_peer = false,
+        .peer_interested = true,
+        .choking_peer = true,
+        .encrypted = true,
+        .is_utp = true,
+        .incoming = true,
+        .snubbed = false,
+        .supports_v2 = true,
+        .supports_holepunch = true,
+    };
+    EXPECT_EQ(harbour::FormatPeerFlags(full), "DuEPI2H");
+    const std::string tip = harbour::DescribePeerFlags(full);
+    EXPECT_NE(tip.find("D: Downloading"), std::string::npos);
+    EXPECT_NE(tip.find("u: Peer interested (choked)"), std::string::npos);
+    EXPECT_NE(tip.find("P: uTP"), std::string::npos);
+    EXPECT_NE(tip.find("H: Holepunch"), std::string::npos);
+
+    EXPECT_EQ(harbour::FormatShareRatio(0ULL, 0ULL), "0.00");
+    EXPECT_EQ(harbour::FormatShareRatio(1024ULL, 0ULL), "inf");
+    EXPECT_EQ(harbour::FormatShareRatio(1500ULL, 1000ULL), "1.50");
+
+    EXPECT_EQ(harbour::ExtractIpFromEndpointString("[2001:db8::1]:51413"), "2001:db8::1");
+    EXPECT_EQ(harbour::ExtractIpFromEndpointString("[::1]:6881"), "::1");
+    EXPECT_EQ(harbour::ExtractIpFromEndpointString("127.0.0.1:51413"), "127.0.0.1");
+    EXPECT_EQ(harbour::ExtractIpFromEndpointString("2001:db8::2"), "2001:db8::2");
+}
+
+TEST(UiLayoutTest, MatchesTorrentSearchFilterAcrossAllModes) {
+    const std::array<std::string, 2> tags{"linux", "iso"};
+    const std::array<std::string, 1> trackers{"https://tracker.ubuntu.com/announce"};
+    const harbour::TorrentSearchInput t{
+        .name = "Ubuntu-24.04-Desktop-AMD64.iso",
+        .category = "Distros",
+        .tags = tags,
+        .tracker_urls = trackers,
+        .save_path = "D:/Downloads/Linux",
+        .info_hash_hex = "deadbeef0123456789abcdef",
+        .info_hash_v2_hex = "cafebabe99887766",
+    };
+
+    EXPECT_TRUE(harbour::MatchesTorrentSearchFilter(t, "", harbour::SearchFilterBy::All));
+    EXPECT_TRUE(harbour::MatchesTorrentSearchFilter(t, "ubuntu", harbour::SearchFilterBy::All));
+    EXPECT_TRUE(harbour::MatchesTorrentSearchFilter(t, "CAFEBABE", harbour::SearchFilterBy::All));
+    EXPECT_FALSE(harbour::MatchesTorrentSearchFilter(t, "fedora", harbour::SearchFilterBy::All));
+
+    EXPECT_TRUE(harbour::MatchesTorrentSearchFilter(t, "desktop", harbour::SearchFilterBy::Name));
+    EXPECT_FALSE(harbour::MatchesTorrentSearchFilter(t, "distros", harbour::SearchFilterBy::Name));
+    EXPECT_TRUE(
+        harbour::MatchesTorrentSearchFilter(t, "distros", harbour::SearchFilterBy::Category));
+    EXPECT_TRUE(harbour::MatchesTorrentSearchFilter(t, "ISO", harbour::SearchFilterBy::Tag));
+    EXPECT_TRUE(
+        harbour::MatchesTorrentSearchFilter(t, "tracker.ubuntu", harbour::SearchFilterBy::Tracker));
+    EXPECT_TRUE(
+        harbour::MatchesTorrentSearchFilter(t, "D:/Downloads", harbour::SearchFilterBy::SavePath));
+    EXPECT_TRUE(harbour::MatchesTorrentSearchFilter(t, "deadbeef", harbour::SearchFilterBy::Hash));
+    EXPECT_TRUE(harbour::MatchesTorrentSearchFilter(t, "cafebabe", harbour::SearchFilterBy::Hash));
+    EXPECT_FALSE(harbour::MatchesTorrentSearchFilter(t, "ubuntu", harbour::SearchFilterBy::Hash));
+}
+
+TEST(UiLayoutTest, ComputesSearchClearRectInsideSearchBox) {
+    const harbour::UiRect box{100.0F, 10.0F, 220.0F, 28.0F};
+    const harbour::UiRect clr = harbour::ComputeSearchClearRect(box);
+    EXPECT_GE(clr.x, box.x);
+    EXPECT_LE(clr.x + clr.w, box.x + box.w);
+    EXPECT_GE(clr.y, box.y);
+    EXPECT_LE(clr.y + clr.h, box.y + box.h);
+    EXPECT_FLOAT_EQ(clr.w, 18.0F);
+    EXPECT_FLOAT_EQ(clr.h, 18.0F);
+}
+
+TEST(UiLayoutTest, PostDownloadStateMachineHandlesTransitionCancelAndExecute) {
+    harbour::PostDownloadStateMachine sm;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    // Selecting an action while idle does not start countdown until downloads are seen
+    sm.SetAction(harbour::PostDownloadAction::Sleep);
+    EXPECT_EQ(sm.OnTick(false, t0), harbour::PostDownloadAction::None);
+    EXPECT_FALSE(sm.IsCountdownActive());
+
+    // Active downloads seen, then all complete -> 30s countdown starts
+    EXPECT_EQ(sm.OnTick(true, t0 + std::chrono::seconds(1)), harbour::PostDownloadAction::None);
+    EXPECT_EQ(sm.OnTick(false, t0 + std::chrono::seconds(2)), harbour::PostDownloadAction::None);
+    EXPECT_TRUE(sm.IsCountdownActive());
+    EXPECT_EQ(sm.RemainingSeconds(t0 + std::chrono::seconds(2)), 30);
+    EXPECT_EQ(sm.RemainingSeconds(t0 + std::chrono::seconds(12)), 20);
+
+    // Starting a new download cancels countdown without clearing selected action
+    EXPECT_EQ(sm.OnTick(true, t0 + std::chrono::seconds(15)), harbour::PostDownloadAction::None);
+    EXPECT_FALSE(sm.IsCountdownActive());
+    EXPECT_EQ(sm.Action(), harbour::PostDownloadAction::Sleep);
+
+    // Transitioning back to idle starts fresh 30s countdown and fires on expiry
+    EXPECT_EQ(sm.OnTick(false, t0 + std::chrono::seconds(20)), harbour::PostDownloadAction::None);
+    EXPECT_TRUE(sm.IsCountdownActive());
+    EXPECT_EQ(sm.OnTick(false, t0 + std::chrono::seconds(50)), harbour::PostDownloadAction::Sleep);
+    EXPECT_FALSE(sm.IsCountdownActive());
+    EXPECT_EQ(sm.Action(), harbour::PostDownloadAction::None);
+
+    // Cancel() and ExecuteNow()
+    sm.SetAction(harbour::PostDownloadAction::ExitHarbour);
+    EXPECT_EQ(sm.OnTick(true, t0 + std::chrono::seconds(60)), harbour::PostDownloadAction::None);
+    EXPECT_EQ(sm.OnTick(false, t0 + std::chrono::seconds(61)), harbour::PostDownloadAction::None);
+    EXPECT_TRUE(sm.IsCountdownActive());
+    sm.Cancel();
+    EXPECT_FALSE(sm.IsCountdownActive());
+    EXPECT_EQ(sm.Action(), harbour::PostDownloadAction::None);
+
+    sm.SetAction(harbour::PostDownloadAction::Hibernate);
+    EXPECT_EQ(sm.ExecuteNow(), harbour::PostDownloadAction::Hibernate);
+    EXPECT_EQ(sm.Action(), harbour::PostDownloadAction::None);
+}
+
+TEST(UiLayoutTest, ScrollStateTrackDragInsetAndBounds) {
+    harbour::ScrollState s;
+    s.SetBounds(100.0F, 200.0F);
+    EXPECT_FLOAT_EQ(s.MaxScroll(), 0.0F);
+    EXPECT_FLOAT_EQ(s.ScrollbarInset(), 0.0F);
+
+    s.SetBounds(500.0F, 100.0F);
+    EXPECT_FLOAT_EQ(s.MaxScroll(), 400.0F);
+    EXPECT_GT(s.ScrollbarInset(), 0.0F);
+
+    const harbour::UiRect container{0.0F, 0.0F, 200.0F, 100.0F};
+    const harbour::UiRect track = harbour::ScrollState::ScrollbarTrackRect(container);
+    EXPECT_FLOAT_EQ(track.w, 10.0F);
+    EXPECT_FLOAT_EQ(track.x, 188.0F);
+    EXPECT_FLOAT_EQ(track.h, 96.0F);
+
+    EXPECT_FALSE(s.BeginScrollbarDrag(track, 10.0F, 10.0F));
+    EXPECT_FALSE(s.scrollbar_dragging);
+
+    // Grab thumb near top and drag to bottom
+    const harbour::UiRect thumb = s.ScrollbarThumbRect(track);
+    EXPECT_TRUE(s.BeginScrollbarDrag(track, thumb.x + 2.0F, thumb.y + 4.0F));
+    EXPECT_TRUE(s.scrollbar_dragging);
+    EXPECT_TRUE(s.UpdateScrollbarDrag(track, track.y + track.h));
+    EXPECT_FLOAT_EQ(s.offset_y, s.MaxScroll());
+    EXPECT_FLOAT_EQ(s.target_offset_y, s.MaxScroll());
+
+    s.EndScrollbarDrag();
+    EXPECT_FALSE(s.scrollbar_dragging);
+
+    // Track click outside thumb jumps toward clicked position
+    EXPECT_TRUE(s.BeginScrollbarDrag(track, track.x + 2.0F, track.y + 4.0F));
+    EXPECT_LT(s.offset_y, s.MaxScroll());
+    s.EndScrollbarDrag();
+}

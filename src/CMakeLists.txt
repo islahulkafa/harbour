@@ -1,5 +1,6 @@
 add_library(harbour_platform STATIC
     platform/endpoint.cpp
+    platform/network_interface_win32.cpp
     platform/socket_win32.cpp
     platform/poller_win32.cpp
     platform/file_win32.cpp
@@ -15,6 +16,7 @@ target_link_libraries(harbour_platform
         harbour_sanitizers
         $<$<BOOL:${WIN32}>:ws2_32>
         $<$<BOOL:${WIN32}>:secur32>
+        $<$<BOOL:${WIN32}>:iphlpapi>
 )
 
 add_library(harbour_core STATIC
@@ -59,6 +61,8 @@ add_library(harbour_core STATIC
     swarm/rate_limiter.cpp
     session/settings.cpp
     session/session_log.cpp
+    session/session_stats.cpp
+    session/rss_engine.cpp
     session/automation.cpp
     session/lsd_service.cpp
     session/port_mapper.cpp
@@ -125,9 +129,11 @@ if(WIN32 AND HARBOUR_HAS_SKIA)
         ui/dialogs/create_torrent_dialog.cpp
         ui/dialogs/label_dialog.cpp
         ui/dialogs/remove_torrent_dialog.cpp
+        ui/dialogs/rss_dialog.cpp
         ui/dialogs/settings_dialog.cpp
         ui/dialogs/settings_dialog_input.cpp
         ui/dialogs/settings_dialog_tabs.cpp
+        ui/dialogs/statistics_dialog.cpp
         ui/dialogs/torrent_options_dialog.cpp
         ui/app.cpp
         ui/app_dialogs.cpp
@@ -135,6 +141,7 @@ if(WIN32 AND HARBOUR_HAS_SKIA)
         ui/app_menus.cpp
         ui/app_render.cpp
         ui/main.cpp
+        ui/platform/harbour.rc
     )
     target_compile_features(harbour PRIVATE cxx_std_23)
     target_include_directories(harbour PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

@@ -1,6 +1,7 @@
 ﻿#include "ui/dialogs/settings_dialog.hpp"
 
 #include "include/core/SkRRect.h"
+#include "platform/network_interface.hpp"
 #include "ui/widgets/widgets.hpp"
 
 #include <algorithm>
@@ -86,6 +87,31 @@ void SettingsDialog::Open(const SessionSettings& current, bool associations_regi
     BlurAllInputs();
 
     result_.reset();
+    iface_names_.clear();
+    iface_labels_.clear();
+    iface_names_.emplace_back();
+    iface_labels_.emplace_back("Any interface");
+    bool found_saved_iface = current.bind_interface.empty();
+    for (const auto& iface : EnumerateNetworkInterfaces()) {
+        std::string label = iface.name;
+        if (iface.ipv4.has_value()) {
+            label += " (" + iface.ipv4->ToString() + ")";
+        } else if (iface.ipv6.has_value()) {
+            label += " (" + iface.ipv6->ToString() + ")";
+        }
+        if (!iface.is_up) {
+            label += " [down]";
+        }
+        if (iface.name == current.bind_interface) {
+            found_saved_iface = true;
+        }
+        iface_names_.push_back(iface.name);
+        iface_labels_.push_back(std::move(label));
+    }
+    if (!found_saved_iface) {
+        iface_names_.push_back(current.bind_interface);
+        iface_labels_.push_back(current.bind_interface + " (offline)");
+    }
     tray_anim_.Snap(draft_.close_to_tray ? 1.0F : 0.0F);
     dht_anim_.Snap(draft_.enable_dht ? 1.0F : 0.0F);
     pex_anim_.Snap(draft_.enable_pex ? 1.0F : 0.0F);
@@ -98,7 +124,9 @@ void SettingsDialog::Open(const SessionSettings& current, bool associations_regi
     queue_enabled_anim_.Snap(draft_.queue.enabled ? 1.0F : 0.0F);
     use_inc_dir_anim_.Snap(draft_.storage_staging.use_incomplete_dir ? 1.0F : 0.0F);
     append_hb_anim_.Snap(draft_.storage_staging.append_incomplete_ext ? 1.0F : 0.0F);
+    default_auto_tmm_anim_.Snap(draft_.default_auto_tmm ? 1.0F : 0.0F);
     notify_complete_anim_.Snap(draft_.completion.notify_on_complete ? 1.0F : 0.0F);
+    prevent_sleep_anim_.Snap(draft_.prevent_sleep_while_downloading ? 1.0F : 0.0F);
     sched_enabled_anim_.Snap(draft_.alt_speed.schedule_enabled ? 1.0F : 0.0F);
     run_ext_cmd_anim_.Snap(draft_.completion.run_external_command ? 1.0F : 0.0F);
     hovered_tab_.reset();
@@ -246,7 +274,9 @@ bool SettingsDialog::StepAnimation(float dt_sec, bool animations_enabled) noexce
     active |= queue_enabled_anim_.Step(dt_sec, animations_enabled);
     active |= use_inc_dir_anim_.Step(dt_sec, animations_enabled);
     active |= append_hb_anim_.Step(dt_sec, animations_enabled);
+    active |= default_auto_tmm_anim_.Step(dt_sec, animations_enabled);
     active |= notify_complete_anim_.Step(dt_sec, animations_enabled);
+    active |= prevent_sleep_anim_.Step(dt_sec, animations_enabled);
     active |= sched_enabled_anim_.Step(dt_sec, animations_enabled);
     active |= run_ext_cmd_anim_.Step(dt_sec, animations_enabled);
     return active;
@@ -261,7 +291,8 @@ bool SettingsDialog::IsAnimating() const noexcept {
            proxy_leak_anim_.IsActive() || ip_filter_enabled_anim_.IsActive() ||
            ip_filter_trackers_anim_.IsActive() || queue_enabled_anim_.IsActive() ||
            use_inc_dir_anim_.IsActive() || append_hb_anim_.IsActive() ||
-           notify_complete_anim_.IsActive() || sched_enabled_anim_.IsActive() ||
+           notify_complete_anim_.IsActive() || prevent_sleep_anim_.IsActive() ||
+           default_auto_tmm_anim_.IsActive() || sched_enabled_anim_.IsActive() ||
            run_ext_cmd_anim_.IsActive();
 }
 

@@ -150,11 +150,77 @@ std::optional<DhtPersistedState> Session::LoadDhtState() const {
     return *decoded;
 }
 
+void Session::LoadStatsState() {
+    if (settings_.state_dir.empty()) {
+        lifetime_stats_.session_count = 1ULL;
+        return;
+    }
+    const auto path = settings_.state_dir / "stats.dat";
+    std::error_code ec;
+    if (std::filesystem::exists(path, ec)) {
+        const auto bytes = ReadBytesFromFile(path);
+        if (!bytes.empty()) {
+            if (auto decoded = DecodeLifetimeStats(bytes); decoded.has_value()) {
+                lifetime_stats_ = *decoded;
+            }
+        }
+    }
+    ++lifetime_stats_.session_count;
+}
+
+void Session::SaveStatsState() const {
+    if (settings_.state_dir.empty()) {
+        return;
+    }
+    AtomicWriteBytes(settings_.state_dir / "stats.dat", EncodeLifetimeStats(lifetime_stats_));
+}
+
+void Session::LoadRssState() {
+    rss_feeds_.clear();
+    rss_rules_.clear();
+    if (settings_.state_dir.empty()) {
+        return;
+    }
+    const auto path = settings_.state_dir / "rss.dat";
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        return;
+    }
+    const auto bytes = ReadBytesFromFile(path);
+    if (bytes.empty()) {
+        return;
+    }
+    if (auto decoded = DecodeRssState(bytes); decoded.has_value()) {
+        for (auto& cfg : decoded->feeds) {
+            RssFeedRuntime rt;
+            rt.config = std::move(cfg);
+            rt.status = rt.config.enabled ? "Idle" : "Disabled";
+            rss_feeds_.push_back(std::move(rt));
+        }
+        rss_rules_ = std::move(decoded->rules);
+    }
+}
+
+void Session::SaveRssState() const {
+    if (settings_.state_dir.empty()) {
+        return;
+    }
+    RssPersistedState state;
+    state.feeds.reserve(rss_feeds_.size());
+    for (const auto& rt : rss_feeds_) {
+        state.feeds.push_back(rt.config);
+    }
+    state.rules = rss_rules_;
+    AtomicWriteBytes(settings_.state_dir / "rss.dat", EncodeRssState(state));
+}
+
 void Session::SaveAllState() {
     if (settings_.state_dir.empty()) {
         return;
     }
     AtomicWriteBytes(settings_.state_dir / "settings.dat", EncodeSettings(CurrentSettings()));
+    SaveStatsState();
+    SaveRssState();
     SaveDhtState();
     for (const auto& [_, ts] : torrents_) {
         SaveTorrentFiles(*ts);
@@ -162,6 +228,8 @@ void Session::SaveAllState() {
 }
 
 void Session::LoadPersistedState() {
+    LoadStatsState();
+    LoadRssState();
     if (settings_.state_dir.empty()) {
         return;
     }

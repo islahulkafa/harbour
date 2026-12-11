@@ -51,6 +51,7 @@ public:
 
     bool OnMouseMove(float x, float y);
     bool OnMouseDown(float x, float y);
+    void OnMouseUp() noexcept { list_scroll_.EndScrollbarDrag(); }
     bool OnMouseWheel(float delta_y);
     bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
                    const std::function<std::string()>& get_clipboard);

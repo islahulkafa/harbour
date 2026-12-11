@@ -62,7 +62,7 @@ void TorrentSession::AddCandidatePeers(std::span<const Endpoint> peers) {
 }
 
 void TorrentSession::AttachInboundPeer(std::unique_ptr<PeerConnection> peer) {
-    if (state_ == TorrentState::Paused || state_ == TorrentState::Queued ||
+    if (bind_cfg_.IsBlocked() || state_ == TorrentState::Paused || state_ == TorrentState::Queued ||
         peers_.size() >= settings_->max_connections_per_torrent) {
         peer->Close();
         return;
@@ -116,7 +116,7 @@ std::size_t TorrentSession::HalfOpenCount() const noexcept {
 }
 
 void TorrentSession::StartOutgoingConnections(std::size_t* global_half_open_budget) {
-    if (state_ == TorrentState::Paused || state_ == TorrentState::Queued ||
+    if (bind_cfg_.IsBlocked() || state_ == TorrentState::Paused || state_ == TorrentState::Queued ||
         state_ == TorrentState::Checking || state_ == TorrentState::Error) {
         return;
     }
@@ -162,7 +162,14 @@ void TorrentSession::StartOutgoingConnections(std::size_t* global_half_open_budg
                 const UtpStreamId sid = utp_manager_->Connect(ep);
                 transport = std::make_unique<UtpTransport>(*utp_manager_, sid, ep);
             } else if (settings_->transport_mode != TransportMode::UtpOnly) {
-                auto tcp = TcpTransport::ConnectNonBlocking(ep);
+                std::optional<IpAddress> bind_ip;
+                if (bind_cfg_.restricted) {
+                    bind_ip = bind_cfg_.ForFamily(ep.ip.IsV6());
+                    if (!bind_ip.has_value()) {
+                        continue;
+                    }
+                }
+                auto tcp = TcpTransport::ConnectNonBlocking(ep, bind_ip);
                 if (!tcp) {
                     continue;
                 }

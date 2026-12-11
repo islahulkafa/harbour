@@ -12,7 +12,9 @@ class TcpTransport final : public PeerWireTransport {
 public:
     TcpTransport(NativeSocket socket, Endpoint remote, bool connected);
 
-    [[nodiscard]] static Result<TcpTransport> ConnectNonBlocking(const Endpoint& remote);
+    [[nodiscard]] static Result<TcpTransport>
+    ConnectNonBlocking(const Endpoint& remote,
+                       const std::optional<IpAddress>& bind_ip = std::nullopt);
 
     [[nodiscard]] TransportKind Kind() const noexcept override { return TransportKind::Tcp; }
     [[nodiscard]] NativeSocketHandle NativeHandle() const noexcept override;

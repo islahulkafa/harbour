@@ -12,6 +12,7 @@
 
 #include "crypto/error.hpp"
 #include "net/ip_filter.hpp"
+#include "platform/network_interface.hpp"
 #include "platform/thread_pool.hpp"
 #include "session/settings.hpp"
 #include "storage/disk_manager.hpp"
@@ -26,11 +27,8 @@ struct WebSeedPieceResult {
     Result<std::vector<std::byte>> data;
 };
 
-[[nodiscard]] std::string ResolveWebSeedUrl(
-    std::string_view base_url,
-    const TorrentMeta& meta,
-    std::size_t file_index
-);
+[[nodiscard]] std::string ResolveWebSeedUrl(std::string_view base_url, const TorrentMeta& meta,
+                                            std::size_t file_index);
 
 class WebSeedManager {
 public:
@@ -44,15 +42,12 @@ public:
     WebSeedManager(WebSeedManager&&) = delete;
     WebSeedManager& operator=(WebSeedManager&&) = delete;
 
-    void UpdateNetworkConfig(ProxySettings proxy, std::shared_ptr<const IpFilter> ip_filter);
+    void UpdateNetworkConfig(ProxySettings proxy, std::shared_ptr<const IpFilter> ip_filter,
+                             BindConfig bind_cfg = {});
 
-    void RequestPiece(
-        TorrentId torrent_id,
-        std::string base_url,
-        TorrentMeta meta,
-        std::uint32_t piece,
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(10000)
-    );
+    void RequestPiece(TorrentId torrent_id, std::string base_url, TorrentMeta meta,
+                      std::uint32_t piece,
+                      std::chrono::milliseconds timeout = std::chrono::milliseconds(10000));
 
     [[nodiscard]] std::vector<WebSeedPieceResult> PopResults();
 
@@ -61,6 +56,7 @@ private:
     std::mutex config_mutex_;
     ProxySettings proxy_{};
     std::shared_ptr<const IpFilter> ip_filter_;
+    BindConfig bind_cfg_{};
     std::mutex results_mutex_;
     std::vector<WebSeedPieceResult> results_;
     ThreadPool pool_;

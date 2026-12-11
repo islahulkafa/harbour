@@ -56,6 +56,12 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
                 }
             }
         } else {
+            const std::uint64_t hf_bytes = meta_.has_value() ? meta_->PieceSize(vr->piece) : 0ULL;
+            hashfail_bytes_ += hf_bytes;
+            ++hashfail_count_;
+            if (on_traffic_) {
+                on_traffic_(0ULL, 0ULL, 0ULL, hf_bytes, 1ULL);
+            }
             bool recovery_sent = false;
             if (meta_.has_value() && meta_->HasV2() && !vr->block_hashes.empty() &&
                 !pending_block_recovery_.contains(vr->piece)) {
@@ -156,6 +162,9 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
         const std::size_t n = rr->data->size();
         pit->second->RecordUploadBytes(n);
         uploaded_bytes_ += n;
+        if (on_traffic_) {
+            on_traffic_(0ULL, n, 0ULL, 0ULL, 0ULL);
+        }
         pit->second->QueueMessage(WirePiece{rr->piece, rr->offset, *rr->data});
         (void)pit->second->FlushSend();
         (void)poller_->Update(pit->second->NativeHandle(), pit->second->DesiredPollEvents());
@@ -170,7 +179,7 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
         }
         picker_ = std::make_unique<PiecePicker>(*meta_, *cr->have_pieces, file_priorities_,
                                                 sequential_, first_last_piece_priority_);
-        if (!resume_after_check_) {
+        if (!resume_after_check_ || user_paused_) {
             state_ = TorrentState::Paused;
             announced_completed_ = picker_->IsComplete();
             return;
@@ -307,7 +316,7 @@ void TorrentSession::OnTrackerResult(const TrackerAnnounceResult& res) {
 }
 
 void TorrentSession::RequestTrackerScrape() {
-    if (trackers_ == nullptr || tracker_tiers_.empty()) {
+    if (bind_cfg_.IsBlocked() || trackers_ == nullptr || tracker_tiers_.empty()) {
         return;
     }
     next_scrape_ = std::chrono::steady_clock::now() + std::chrono::minutes(15);
@@ -340,7 +349,7 @@ void TorrentSession::OnTrackerScrape(const TrackerScrapeResult& res) {
 
 void TorrentSession::PumpPerTrackerAnnounces(std::chrono::steady_clock::time_point now,
                                              std::uint16_t listen_port) {
-    if (tracker_tiers_.empty()) {
+    if (bind_cfg_.IsBlocked() || tracker_tiers_.empty()) {
         return;
     }
     TrackerAnnounceRequest req{};
@@ -373,7 +382,7 @@ void TorrentSession::PumpPerTrackerAnnounces(std::chrono::steady_clock::time_poi
 }
 
 void TorrentSession::RequestTrackerAnnounce(TrackerEvent event, std::uint16_t listen_port) {
-    if (tracker_tiers_.empty()) {
+    if (bind_cfg_.IsBlocked() || tracker_tiers_.empty()) {
         return;
     }
     const auto now = std::chrono::steady_clock::now();
@@ -417,7 +426,7 @@ std::uint64_t TorrentSession::ComputeLeftBytes() const noexcept {
 }
 
 void TorrentSession::PumpWebSeeds(std::chrono::steady_clock::time_point now) {
-    if (web_seed_manager_ == nullptr || !meta_.has_value() || !picker_ ||
+    if (bind_cfg_.IsBlocked() || web_seed_manager_ == nullptr || !meta_.has_value() || !picker_ ||
         state_ != TorrentState::Downloading) {
         return;
     }

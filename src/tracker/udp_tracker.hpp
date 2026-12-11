@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "crypto/error.hpp"
+#include "platform/network_interface.hpp"
 #include "tracker/http_tracker.hpp"
 
 namespace harbour {
@@ -34,10 +35,12 @@ public:
 
 [[nodiscard]] Result<TrackerResponse>
 AnnounceUdpTracker(std::string_view url, const TrackerAnnounceRequest& req,
-                   std::chrono::milliseconds timeout = std::chrono::milliseconds(5000));
+                   std::chrono::milliseconds timeout = std::chrono::milliseconds(5000),
+                   const BindConfig* bind_cfg = nullptr);
 
 [[nodiscard]] Result<TrackerScrapeStats>
 ScrapeUdpTracker(std::string_view url, const InfoHash& info_hash,
-                 std::chrono::milliseconds timeout = std::chrono::milliseconds(5000));
+                 std::chrono::milliseconds timeout = std::chrono::milliseconds(5000),
+                 const BindConfig* bind_cfg = nullptr);
 
 } // namespace harbour

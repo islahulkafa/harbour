@@ -1,5 +1,6 @@
 ﻿#include "ui/dialogs/settings_dialog.hpp"
 
+#include "ui/layout/table_model.hpp"
 #include "ui/widgets/widgets.hpp"
 
 #include <algorithm>
@@ -85,11 +86,14 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
     inc_dir_rect_ = SkRect::MakeEmpty();
     inc_browse_btn_ = SkRect::MakeEmpty();
     append_hb_box_ = SkRect::MakeEmpty();
+    default_auto_tmm_box_ = SkRect::MakeEmpty();
     notify_complete_box_ = SkRect::MakeEmpty();
+    prevent_sleep_box_ = SkRect::MakeEmpty();
     port_rect_ = SkRect::MakeEmpty();
     dl_rect_ = SkRect::MakeEmpty();
     ul_rect_ = SkRect::MakeEmpty();
     transport_btn_ = SkRect::MakeEmpty();
+    bind_iface_btn_ = SkRect::MakeEmpty();
     enc_btn_ = SkRect::MakeEmpty();
     theme_btn_ = SkRect::MakeEmpty();
     dht_box_ = SkRect::MakeEmpty();
@@ -135,7 +139,7 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
 
     if (active_tab_ == Tab::General) {
         const float sec2_y =
-            draw_split_sections("Saving Management", 168.0F, "Interface & Integration");
+            draw_split_sections("Saving Management", 190.0F, "Interface & Integration");
         DrawTextBox(canvas, "Download folder", fonts.small, palette.text_secondary,
                     SkRect::MakeXYWH(content.left(), y, content.width(), 14.0F));
         y += 16.0F;
@@ -164,6 +168,12 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
         DrawToolbarButton(canvas, inc_browse_btn_, "Browse", fonts.body, palette,
                           inc_enabled && inc_browse_btn_.contains(mouse_x_, mouse_y_), false,
                           inc_enabled);
+        y += 32.0F;
+        default_auto_tmm_box_ = SkRect::MakeXYWH(content.left(), y, content.width(), 22.0F);
+        default_auto_tmm_anim_.SetTarget(draft_.default_auto_tmm ? 1.0F : 0.0F);
+        DrawCheckbox(canvas, default_auto_tmm_box_, draft_.default_auto_tmm,
+                     "Default Automatic Torrent Management (Auto-TMM)", fonts.body, palette,
+                     default_auto_tmm_anim_.current);
 
         y = sec2_y;
         DrawTextBox(canvas, "Theme", fonts.body, palette.text_secondary,
@@ -185,7 +195,13 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
         tray_anim_.SetTarget(draft_.close_to_tray ? 1.0F : 0.0F);
         DrawCheckbox(canvas, tray_box_, draft_.close_to_tray, "Close to system tray", fonts.body,
                      palette, tray_anim_.current);
-        y += 32.0F;
+        y += 28.0F;
+        prevent_sleep_box_ = SkRect::MakeXYWH(content.left(), y, content.width(), 22.0F);
+        prevent_sleep_anim_.SetTarget(draft_.prevent_sleep_while_downloading ? 1.0F : 0.0F);
+        DrawCheckbox(canvas, prevent_sleep_box_, draft_.prevent_sleep_while_downloading,
+                     "Prevent Windows sleep while downloading", fonts.body, palette,
+                     prevent_sleep_anim_.current);
+        y += 30.0F;
 
         assoc_btn_ = SkRect::MakeXYWH(content.left(), y, 250.0F, 26.0F);
         DrawToolbarButton(canvas, assoc_btn_,
@@ -289,16 +305,24 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
 
         watch_list_rect_ = SkRect::MakeLTRB(outer_list.left() + 1.0F, hdr_rect.bottom(),
                                             outer_list.right() - 1.0F, outer_list.bottom() - 1.0F);
+        constexpr float kWatchRowH = 22.0F;
+        watch_scroll_.SetBounds(static_cast<float>(draft_.watch_folders.size()) * kWatchRowH,
+                                watch_list_rect_.height());
+        const auto vis_watch =
+            ComputeVisibleRows(draft_.watch_folders.size(), kWatchRowH, watch_scroll_.offset_y,
+                               watch_list_rect_.height());
         canvas->save();
         canvas->clipRect(watch_list_rect_);
         if (draft_.watch_folders.empty()) {
             DrawTextBox(canvas, "No watch folders configured", fonts.body, palette.text_muted,
                         watch_list_rect_, TextAlign::Center, true);
         }
-        for (std::size_t i = 0; i < draft_.watch_folders.size() && i < 4U; ++i) {
-            const SkRect row = SkRect::MakeXYWH(
-                watch_list_rect_.left(), watch_list_rect_.top() + static_cast<float>(i) * 22.0F,
-                watch_list_rect_.width(), 22.0F);
+        const float sb_inset = watch_scroll_.ScrollbarInset(10.0F);
+        for (std::size_t i = vis_watch.first; i < vis_watch.last_exclusive; ++i) {
+            const float ry = watch_list_rect_.top() + static_cast<float>(i) * kWatchRowH -
+                             watch_scroll_.offset_y;
+            const SkRect row =
+                SkRect::MakeXYWH(watch_list_rect_.left(), ry, watch_list_rect_.width(), kWatchRowH);
             if (selected_watch_.has_value() && *selected_watch_ == i) {
                 SkPaint sbg;
                 sbg.setColor(ToSkColor(palette.bg_selected));
@@ -308,13 +332,15 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
             const std::string line = wf.category.empty()
                                          ? wf.watch_dir.string()
                                          : (wf.watch_dir.string() + "  [" + wf.category + "]");
-            DrawTextBox(
-                canvas, line, fonts.body,
-                (selected_watch_.has_value() && *selected_watch_ == i) ? palette.text_on_accent
-                                                                       : palette.text_primary,
-                SkRect::MakeLTRB(row.left() + 8.0F, row.top(), row.right() - 8.0F, row.bottom()),
-                TextAlign::Left, true);
+            DrawTextBox(canvas, line, fonts.body,
+                        (selected_watch_.has_value() && *selected_watch_ == i)
+                            ? palette.text_on_accent
+                            : palette.text_primary,
+                        SkRect::MakeLTRB(row.left() + 8.0F, row.top(),
+                                         row.right() - 8.0F - sb_inset, row.bottom()),
+                        TextAlign::Left, true);
         }
+        DrawScrollbar(canvas, watch_list_rect_, watch_scroll_, mouse_x_, mouse_y_, palette);
         canvas->restore();
         y = outer_list.bottom() + 12.0F;
 
@@ -328,7 +354,7 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
         DrawSearchInput(canvas, ext_cmd_rect_, ext_cmd_input_, fonts.body, palette, cursor_visible,
                         false, draft_.completion.run_external_command);
     } else if (active_tab_ == Tab::Connection) {
-        const float sec2_y = draw_split_sections("Port & Bandwidth", 122.0F, "Peer Discovery");
+        const float sec2_y = draw_split_sections("Port & Bandwidth", 174.0F, "Peer Discovery");
         const float col_w = (content.width() - 16.0F) / 3.0F;
         DrawTextBox(canvas, "Listen port", fonts.small, palette.text_secondary,
                     SkRect::MakeXYWH(content.left(), y, col_w, 14.0F));
@@ -353,6 +379,31 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
         DrawDropdownTrigger(canvas, transport_btn_, TransportModeLabel(draft_.transport_mode),
                             fonts.body, palette, transport_btn_.contains(mouse_x_, mouse_y_),
                             dropdown_.open && dropdown_.id == 3, true);
+        y += 34.0F;
+
+        DrawTextBox(canvas, "Network interface", fonts.body, palette.text_secondary,
+                    SkRect::MakeXYWH(content.left(), y, content.width() - 250.0F, 26.0F),
+                    TextAlign::Left, false);
+        std::string_view iface_label = "Any interface";
+        for (std::size_t i = 0; i < iface_names_.size() && i < iface_labels_.size(); ++i) {
+            if (iface_names_[i] == draft_.bind_interface) {
+                iface_label = iface_labels_[i];
+                break;
+            }
+        }
+        bind_iface_btn_ = SkRect::MakeXYWH(content.right() - 240.0F, y, 240.0F, 26.0F);
+        DrawDropdownTrigger(canvas, bind_iface_btn_, iface_label, fonts.body, palette,
+                            bind_iface_btn_.contains(mouse_x_, mouse_y_),
+                            dropdown_.open && dropdown_.id == 5, true);
+        tooltip_zones_.push_back(TooltipZone{
+            UiRect{bind_iface_btn_.left(), bind_iface_btn_.top(), bind_iface_btn_.width(),
+                   bind_iface_btn_.height()},
+            "Bind all sockets to a specific VPN/network adapter with automatic kill-switch"});
+        if (!draft_.bind_interface.empty()) {
+            DrawTextBox(canvas, "Kill-switch active; LSD & UPnP disabled while bound", fonts.small,
+                        palette.icon_orange,
+                        SkRect::MakeXYWH(content.left(), y + 28.0F, content.width(), 16.0F));
+        }
         y = sec2_y;
 
         dht_box_ = SkRect::MakeXYWH(content.left(), y, half_w, 22.0F);

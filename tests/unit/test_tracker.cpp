@@ -412,3 +412,42 @@ TEST(TrackerScrapeTest, RejectsUdpScrapeWhenStrictLeakGuardEnabled) {
     ASSERT_FALSE(results[0].stats.has_value());
     EXPECT_EQ(results[0].stats.error().code, harbour::ErrorCode::PermissionDenied);
 }
+
+TEST(TrackerBep7Test, EncodesIpv6HintAndFormatsIpv6HttpHostHeader) {
+    harbour::TrackerAnnounceRequest req{};
+    req.info_hash.fill(std::byte{0x11});
+    req.peer_id.fill(std::byte{0x22});
+    req.port = 51413;
+    req.ipv6_hint = "2001:db8::1";
+    const std::string url =
+        harbour::BuildHttpAnnounceUrl("http://tracker.example.com:6969/announce", req);
+    EXPECT_NE(url.find("&ipv6=2001%3adb8%3a%3a1"), std::string::npos);
+
+    auto listener = harbour::NativeSocket::CreateTcp(true);
+    ASSERT_TRUE(listener.has_value());
+    ASSERT_TRUE(listener->Bind(harbour::Endpoint{harbour::IpAddress::LoopbackV6(), 0}).has_value());
+    ASSERT_TRUE(listener->Listen(2).has_value());
+    const auto ep = listener->LocalEndpoint();
+    ASSERT_TRUE(ep.has_value());
+
+    std::string received_req;
+    std::jthread srv([&] {
+        auto acc = listener->Accept();
+        if (acc && acc->has_value()) {
+            std::array<std::byte, 2048> buf{};
+            auto r = (*acc)->first.Recv(buf);
+            if (r && r->bytes > 0U) {
+                received_req.assign(reinterpret_cast<const char*>(buf.data()), r->bytes);
+            }
+            const std::string body = "d8:intervali60e5:peers0:e";
+            const std::string resp =
+                std::format("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.size(), body);
+            (void)(*acc)->first.Send(AsBytes(resp));
+        }
+    });
+
+    auto http = harbour::HttpClient::Get(std::format("http://[::1]:{}/announce", ep->port),
+                                         std::chrono::seconds(3));
+    ASSERT_TRUE(http.has_value()) << http.error().message;
+    EXPECT_NE(received_req.find(std::format("Host: [::1]:{}\r\n", ep->port)), std::string::npos);
+}

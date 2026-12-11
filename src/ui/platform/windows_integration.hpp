@@ -38,4 +38,9 @@ private:
 [[nodiscard]] bool RegisterShellAssociations() noexcept;
 [[nodiscard]] bool UnregisterShellAssociations() noexcept;
 
+enum class SystemPowerAction : std::uint8_t { Sleep = 0, Hibernate = 1, Shutdown = 2 };
+
+void SetSystemSleepInhibited(bool inhibit) noexcept;
+[[nodiscard]] bool ExecuteSystemPowerAction(SystemPowerAction action) noexcept;
+
 } // namespace harbour

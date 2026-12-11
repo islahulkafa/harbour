@@ -120,6 +120,9 @@ struct SessionSettings {
     ThemeMode theme_mode{ThemeMode::System};
     bool dark_theme{true};
     bool close_to_tray{false};
+    bool prevent_sleep_while_downloading{true};
+    bool default_auto_tmm{true};
+    std::string bind_interface;
 };
 
 [[nodiscard]] std::vector<std::byte> EncodeSettings(const SessionSettings& settings);

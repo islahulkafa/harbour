@@ -19,7 +19,8 @@ TEST(MseHandshakeTest, CompletesDiffieHellmanAndRc4StreamExchange) {
     std::vector<harbour::InfoHash> active_hashes{skey};
 
     const std::string initial_msg = "hello-encrypted-peer";
-    const auto init_bytes = std::as_bytes(std::span<const char>(initial_msg.data(), initial_msg.size()));
+    const auto init_bytes =
+        std::as_bytes(std::span<const char>(initial_msg.data(), initial_msg.size()));
 
     harbour::MseInitiator initiator(skey, init_bytes);
     harbour::MseResponder responder(active_hashes);
@@ -53,13 +54,9 @@ TEST(MseHandshakeTest, CompletesDiffieHellmanAndRc4StreamExchange) {
     ASSERT_TRUE(st_r2.has_value()) << st_r2.error().ToString();
     EXPECT_EQ(*st_r2, harbour::MseState::Established);
     EXPECT_EQ(responder.MatchedHash(), skey);
-    EXPECT_EQ(
-        std::string(
-            reinterpret_cast<const char*>(responder.InitialPayload().data()),
-            responder.InitialPayload().size()
-        ),
-        initial_msg
-    );
+    EXPECT_EQ(std::string(reinterpret_cast<const char*>(responder.InitialPayload().data()),
+                          responder.InitialPayload().size()),
+              initial_msg);
 
     // 5. Initiator verifies responder's encrypted crypto_select reply
     init_rx.insert(init_rx.end(), resp_tx.begin(), resp_tx.end());
@@ -93,6 +90,14 @@ TEST(LsdServiceTest, BuildsAndParsesBep14MulticastPackets) {
     ASSERT_EQ(parsed.size(), 1U);
     EXPECT_EQ(parsed[0].first, h1);
     EXPECT_EQ(parsed[0].second.ToString(), "192.168.1.50:51413");
+
+    const auto pkt6 = harbour::LsdService::BuildAnnouncePacket(51413, {&h1, 1}, "cookie123", true);
+    const std::string_view pkt6_sv(reinterpret_cast<const char*>(pkt6.data()), pkt6.size());
+    EXPECT_NE(pkt6_sv.find("Host: [ff15::efc0:988f]:6771\r\n"), std::string_view::npos);
+    const auto parsed6 = harbour::LsdService::ParseAnnouncePacket(
+        pkt6, *harbour::IpAddress::Parse("fe80::1"), "other_cookie");
+    ASSERT_EQ(parsed6.size(), 1U);
+    EXPECT_EQ(parsed6[0].second.ToString(), "[fe80::1]:51413");
 }
 
 TEST(PortMapperTest, EncodesAndDecodesNatPmpPackets) {
@@ -102,11 +107,11 @@ TEST(PortMapperTest, EncodesAndDecodesNatPmpPackets) {
     EXPECT_EQ(req[1], std::byte{2}); // opcode 2 = TCP
 
     const std::array<std::byte, 16> resp{
-        std::byte{0}, std::byte{130}, std::byte{0}, std::byte{0},
-        std::byte{0}, std::byte{0}, std::byte{0}, std::byte{10},
-        std::byte{0xC8}, std::byte{0xD5}, // 51413
-        std::byte{0xC8}, std::byte{0xD5}, // 51413
-        std::byte{0}, std::byte{0}, std::byte{0x0E}, std::byte{0x10} // 3600
+        std::byte{0},    std::byte{130},  std::byte{0},    std::byte{0},
+        std::byte{0},    std::byte{0},    std::byte{0},    std::byte{10},
+        std::byte{0xC8}, std::byte{0xD5},                                  // 51413
+        std::byte{0xC8}, std::byte{0xD5},                                  // 51413
+        std::byte{0},    std::byte{0},    std::byte{0x0E}, std::byte{0x10} // 3600
     };
     const auto parsed = harbour::PortMapper::ParseNatPmpMapResponse(resp);
     ASSERT_TRUE(parsed.has_value());

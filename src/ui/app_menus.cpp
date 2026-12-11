@@ -44,11 +44,26 @@ void HarbourApp::OpenMenuDropdown(std::size_t menu_idx) {
             ContextMenuItem::Check("Show Bottom Inspector", 511, inspector_open_),
             ContextMenuItem::Check("Execution Log", 512,
                                    inspector_open_ && inspector_tab_ == InspectorTab::Log),
+            ContextMenuItem::Action("Statistics... (Ctrl+I)", 513, IconId::BarChart),
             ContextMenuItem::Separator(),
             ContextMenuItem::Action("Settings...", 520, IconId::Settings)};
     } else if (menu_idx == 3) {
-        context_menu_items_ = {ContextMenuItem::Action("Create Torrent...", 502, IconId::Plus),
-                               ContextMenuItem::Action("Options...", 520, IconId::Settings)};
+        const PostDownloadAction cur_pdl = post_dl_sm_.Action();
+        context_menu_items_ = {
+            ContextMenuItem::Action("Create Torrent...", 502, IconId::Plus),
+            ContextMenuItem::Action("RSS Downloader... (Ctrl+R)", 535, IconId::Activity),
+            ContextMenuItem::Action("Options...", 520, IconId::Settings),
+            ContextMenuItem::Separator(),
+            ContextMenuItem::Check("On Complete: Do Nothing", 580,
+                                   cur_pdl == PostDownloadAction::None),
+            ContextMenuItem::Check("On Complete: Exit Harbour", 581,
+                                   cur_pdl == PostDownloadAction::ExitHarbour),
+            ContextMenuItem::Check("On Complete: Sleep System", 582,
+                                   cur_pdl == PostDownloadAction::Sleep),
+            ContextMenuItem::Check("On Complete: Hibernate System", 583,
+                                   cur_pdl == PostDownloadAction::Hibernate),
+            ContextMenuItem::Check("On Complete: Shutdown System", 584,
+                                   cur_pdl == PostDownloadAction::Shutdown)};
     } else {
         context_menu_items_ = {ContextMenuItem::Action("About Harbour", 530, IconId::Info)};
     }
@@ -95,11 +110,55 @@ void HarbourApp::OpenHeaderColumnMenu(float x, float y) {
     context_menu_reveal_.SetTarget(1.0F);
 }
 
+void HarbourApp::OpenSpeedLimitMenu(float x, float y, bool upload_focus) {
+    if (!session_) {
+        return;
+    }
+    const float dpi = std::max(1.0F, window_.DpiScale());
+    const float logical_w = static_cast<float>(backend_.Width()) / dpi;
+    const float logical_h = static_cast<float>(backend_.Height()) / dpi;
+
+    const auto cur = session_->CurrentSettings();
+    const bool alt_on = snapshot_ && snapshot_->alt_speed_active;
+    const std::uint64_t cur_bps = upload_focus ? cur.upload_limit_bps : cur.download_limit_bps;
+    const int base = upload_focus ? static_cast<int>(ContextAction::SetUlLimitBase)
+                                  : static_cast<int>(ContextAction::SetDlLimitBase);
+    const std::string_view prefix = upload_focus ? "Upload: " : "Download: ";
+
+    static constexpr std::array<std::pair<std::string_view, std::uint64_t>, 6> kPresets{{
+        {"Unlimited", 0ULL},
+        {"256 KiB/s", 256ULL * 1024ULL},
+        {"512 KiB/s", 512ULL * 1024ULL},
+        {"1 MiB/s", 1024ULL * 1024ULL},
+        {"5 MiB/s", 5ULL * 1024ULL * 1024ULL},
+        {"10 MiB/s", 10ULL * 1024ULL * 1024ULL},
+    }};
+
+    context_menu_items_.clear();
+    for (std::size_t i = 0; i < kPresets.size(); ++i) {
+        context_menu_items_.push_back(
+            ContextMenuItem::Check(std::string(prefix) + std::string(kPresets[i].first),
+                                   base + static_cast<int>(i), cur_bps == kPresets[i].second));
+    }
+    context_menu_items_.push_back(ContextMenuItem::Separator());
+    context_menu_items_.push_back(ContextMenuItem::Check(
+        "Alternative Speed Limits", static_cast<int>(ContextAction::ToggleAltSpeed), alt_on));
+    context_menu_items_.push_back(ContextMenuItem::Action(
+        "Speed Settings...", static_cast<int>(ContextAction::OpenSpeedSettings), IconId::Settings));
+
+    LayoutContextMenu(context_menu_items_, context_menu_rect_, x, y, logical_w, logical_h,
+                      font_body_, 216.0F);
+    context_menu_open_ = true;
+    context_menu_reveal_.Snap(0.0F);
+    context_menu_reveal_.SetTarget(1.0F);
+}
+
 void HarbourApp::OpenRowContextMenu(float x, float y) {
     const TorrentSnapshot* sel = snapshot_ ? PrimarySelectedTorrent(*snapshot_) : nullptr;
     const bool is_seq = sel != nullptr && sel->sequential;
     const bool is_first_last = sel != nullptr && sel->first_last_piece_priority;
     const bool is_super = sel != nullptr && sel->super_seeding;
+    const bool is_auto_tmm = sel != nullptr && sel->auto_tmm;
     const SessionSettings cur_cfg = session_ ? session_->CurrentSettings() : SessionSettings{};
     context_categories_.clear();
     context_tags_.clear();
@@ -123,6 +182,7 @@ void HarbourApp::OpenRowContextMenu(float x, float y) {
         ContextMenuItem::Check("Sequential order", 5, is_seq),
         ContextMenuItem::Check("First and last pieces first", 13, is_first_last),
         ContextMenuItem::Check("Super seeding mode", 14, is_super),
+        ContextMenuItem::Check("Automatic Torrent Management", 18, is_auto_tmm),
         ContextMenuItem::Separator(),
         ContextMenuItem::Action("Rename...", 15, IconId::FileText),
         ContextMenuItem::Action("Export .torrent...", 16, IconId::PackagePlus),
@@ -276,6 +336,16 @@ void HarbourApp::ExecuteContextAction(int action) {
             }
         }
         return;
+    case ContextAction::ToggleAutoTmm:
+        if (snapshot_) {
+            if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
+                const bool next = !sel->auto_tmm;
+                for (TorrentId id : selected_ids_) {
+                    session_->SetTorrentAutoTmm(id, next);
+                }
+            }
+        }
+        return;
     case ContextAction::RenameTorrent:
         if (snapshot_) {
             if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
@@ -313,11 +383,10 @@ void HarbourApp::ExecuteContextAction(int action) {
         return;
     case ContextAction::BanPeerIp:
         if (!context_peer_address_.empty()) {
-            std::string ip_only = context_peer_address_;
-            if (const std::size_t c = ip_only.rfind(':'); c != std::string::npos) {
-                ip_only = ip_only.substr(0, c);
+            std::string ip_only = ExtractIpFromEndpointString(context_peer_address_);
+            if (!ip_only.empty()) {
+                session_->BanPeerIp(std::move(ip_only));
             }
-            session_->BanPeerIp(std::move(ip_only));
         }
         return;
     case ContextAction::CopyPeerIp:
@@ -360,6 +429,9 @@ void HarbourApp::ExecuteContextAction(int action) {
         inspector_scroll_.offset_y = 0.0F;
         RebuildLayout();
         return;
+    case ContextAction::ViewStatistics:
+        OpenStatisticsWindow();
+        return;
     case ContextAction::ExpandAllContent:
         content_tree_.ExpandAll();
         return;
@@ -369,8 +441,19 @@ void HarbourApp::ExecuteContextAction(int action) {
     case ContextAction::OpenSettings:
         OpenSettingsWindow();
         return;
+    case ContextAction::OpenSpeedSettings:
+        OpenSettingsWindow(1);
+        return;
+    case ContextAction::ToggleAltSpeed: {
+        const bool cur_alt = snapshot_ && snapshot_->alt_speed_active;
+        session_->SetAltSpeedEnabled(!cur_alt);
+        return;
+    }
     case ContextAction::OpenAbout:
         OpenAboutWindow();
+        return;
+    case ContextAction::OpenRssDownloader:
+        OpenRssWindow();
         return;
     case ContextAction::CategoryNone:
         for (TorrentId id : selected_ids_) {
@@ -418,6 +501,37 @@ void HarbourApp::ExecuteContextAction(int action) {
                 }
             }
         }
+    } else if (action >= static_cast<int>(ContextAction::SetDlLimitBase) &&
+               action < static_cast<int>(ContextAction::SetDlLimitBase) + 6) {
+        static constexpr std::array<std::uint64_t, 6> kPresetBps{
+            0ULL,
+            256ULL * 1024ULL,
+            512ULL * 1024ULL,
+            1024ULL * 1024ULL,
+            5ULL * 1024ULL * 1024ULL,
+            10ULL * 1024ULL * 1024ULL,
+        };
+        const auto idx =
+            static_cast<std::size_t>(action - static_cast<int>(ContextAction::SetDlLimitBase));
+        session_->SetGlobalRateLimits(kPresetBps[idx], std::nullopt);
+    } else if (action >= static_cast<int>(ContextAction::SetUlLimitBase) &&
+               action < static_cast<int>(ContextAction::SetUlLimitBase) + 6) {
+        static constexpr std::array<std::uint64_t, 6> kPresetBps{
+            0ULL,
+            256ULL * 1024ULL,
+            512ULL * 1024ULL,
+            1024ULL * 1024ULL,
+            5ULL * 1024ULL * 1024ULL,
+            10ULL * 1024ULL * 1024ULL,
+        };
+        const auto idx =
+            static_cast<std::size_t>(action - static_cast<int>(ContextAction::SetUlLimitBase));
+        session_->SetGlobalRateLimits(std::nullopt, kPresetBps[idx]);
+    } else if (action >= static_cast<int>(ContextAction::PostDlBase) &&
+               action <= static_cast<int>(ContextAction::PostDlBase) + 4) {
+        const auto act =
+            static_cast<PostDownloadAction>(action - static_cast<int>(ContextAction::PostDlBase));
+        post_dl_sm_.SetAction(act);
     }
 }
 

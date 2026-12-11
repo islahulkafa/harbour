@@ -116,6 +116,15 @@ bool HarbourApp::Initialize(const std::vector<std::string>& initial_args) {
     callbacks.on_mouse_move = [this](float x, float y) { OnMouseMove(x, y); };
     callbacks.on_mouse_button = [this](MouseButton btn, bool down, float x, float y, bool ctrl,
                                        bool shift) { OnMouseButton(btn, down, x, y, ctrl, shift); };
+    callbacks.on_capture_lost = [this]() {
+        resizing_col_.reset();
+        split_.EndDrag();
+        table_scroll_.EndScrollbarDrag();
+        sidebar_scroll_.EndScrollbarDrag();
+        inspector_scroll_.EndScrollbarDrag();
+        window_.SetCursorShape(CursorShape::Arrow);
+        window_.RequestRedraw();
+    };
     callbacks.on_mouse_wheel = [this](float delta, float x, float y, bool ctrl) {
         OnMouseWheel(delta, x, y, ctrl);
     };
@@ -125,6 +134,16 @@ bool HarbourApp::Initialize(const std::vector<std::string>& initial_args) {
     callbacks.on_char = [this](std::uint32_t cp) { OnChar(cp); };
     callbacks.on_drop_files = [this](std::vector<std::filesystem::path> paths) {
         OnDropFiles(std::move(paths));
+    };
+    callbacks.on_drop_text = [this](std::string text) {
+        window_.ShowAndRestore();
+        OpenMagnetWindow(text);
+        window_.RequestRedraw();
+    };
+    callbacks.on_drag_state = [this](bool active, std::string hint) {
+        drag_overlay_active_ = active;
+        drag_overlay_hint_ = std::move(hint);
+        window_.RequestRedraw();
     };
     callbacks.on_ipc_args = [this](std::vector<std::string> args) { HandleIncomingArgs(args); };
     callbacks.on_tray_activate = [this]() { window_.RequestRedraw(); };
@@ -177,6 +196,10 @@ void HarbourApp::Shutdown() noexcept {
         return;
     }
     shutdown_done_ = true;
+    if (sleep_inhibited_) {
+        SetSystemSleepInhibited(false);
+        sleep_inhibited_ = false;
+    }
     SaveUiStateNow();
     CloseSecondaryHost(add_host_);
     CloseSecondaryHost(create_host_);
@@ -185,6 +208,8 @@ void HarbourApp::Shutdown() noexcept {
     CloseSecondaryHost(settings_host_);
     CloseSecondaryHost(remove_host_);
     CloseSecondaryHost(about_host_);
+    CloseSecondaryHost(stats_host_);
+    CloseSecondaryHost(rss_host_);
     backend_.Shutdown();
     window_.Destroy();
     if (session_) {
@@ -324,11 +349,50 @@ void HarbourApp::OnWakeFromSession() {
         }
     }
     if (snapshot_) {
+        window_.SetTrayAltSpeedChecked(snapshot_->alt_speed_active);
+        const bool has_dl = HasActiveDownloads();
+        const bool want_sleep_inhibit =
+            has_dl && session_->CurrentSettings().prevent_sleep_while_downloading;
+        if (want_sleep_inhibit != sleep_inhibited_) {
+            SetSystemSleepInhibited(want_sleep_inhibit);
+            sleep_inhibited_ = want_sleep_inhibit;
+        }
+        const bool was_countdown = post_dl_sm_.IsCountdownActive();
+        const auto fire = post_dl_sm_.OnTick(has_dl, std::chrono::steady_clock::now());
+        if (!was_countdown && post_dl_sm_.IsCountdownActive() && window_.IsMinimized()) {
+            window_.ShowTrayBalloon(
+                L"Downloads Complete",
+                ToWide(std::string(PostDownloadActionLabel(post_dl_sm_.Action())) +
+                       " in 30 seconds"));
+        }
+        if (fire != PostDownloadAction::None) {
+            ExecutePostDownloadAction(fire);
+        }
+        std::vector<TaskbarTorrentProgressInput> tb_inputs;
+        tb_inputs.reserve(snapshot_->torrents.size());
         for (const auto& t : snapshot_->torrents) {
             prev_states_[t.id] = t.state;
+            tb_inputs.push_back(TaskbarTorrentProgressInput{
+                .is_downloading = (t.state == TorrentState::Downloading ||
+                                   t.state == TorrentState::FetchingMetadata ||
+                                   t.state == TorrentState::Checking),
+                .is_paused = (t.state == TorrentState::Paused || t.state == TorrentState::Queued),
+                .is_error = (t.state == TorrentState::Error),
+                .is_complete = (t.state == TorrentState::Seeding || t.progress >= 1.0),
+                .verified_bytes = t.verified_bytes,
+                .wanted_bytes = t.wanted_bytes,
+            });
+        }
+        const auto tb_sum = ComputeTaskbarProgress(tb_inputs);
+        if (tb_sum != last_taskbar_summary_) {
+            last_taskbar_summary_ = tb_sum;
+            window_.SetTaskbarProgress(tb_sum.mode, tb_sum.completed, tb_sum.total);
         }
         const auto now = std::chrono::steady_clock::now();
         if (now - last_chart_sample_ >= std::chrono::milliseconds(900)) {
+            global_chart_.PushSample(
+                static_cast<std::uint64_t>(std::max(0.0, snapshot_->total_download_bps)),
+                static_cast<std::uint64_t>(std::max(0.0, snapshot_->total_upload_bps)));
             std::unordered_set<TorrentId> live_ids;
             live_ids.reserve(snapshot_->torrents.size());
             for (const auto& t : snapshot_->torrents) {
@@ -356,6 +420,9 @@ void HarbourApp::OnWakeFromSession() {
     }
     if (create_host_.active) {
         create_host_.window.RequestRedraw();
+    }
+    if (rss_host_.active) {
+        rss_host_.window.RequestRedraw();
     }
 }
 
@@ -454,6 +521,14 @@ bool HarbourApp::StepAnimations(float dt) noexcept {
 
 void HarbourApp::OnCursorTick() {
     cursor_visible_ = !cursor_visible_;
+    if (post_dl_sm_.IsCountdownActive()) {
+        const auto fire =
+            post_dl_sm_.OnTick(HasActiveDownloads(), std::chrono::steady_clock::now());
+        if (fire != PostDownloadAction::None) {
+            ExecutePostDownloadAction(fire);
+        }
+        window_.RequestRedraw();
+    }
     if (search_input_.focused) {
         window_.RequestRedraw();
     }
@@ -466,17 +541,54 @@ void HarbourApp::OnCursorTick() {
     if (create_host_.active) {
         create_host_.window.RequestRedraw();
     }
+    if (rss_host_.active) {
+        rss_host_.window.RequestRedraw();
+    }
     if (label_host_.active) {
         label_host_.window.RequestRedraw();
     }
     if (options_host_.active) {
         options_host_.window.RequestRedraw();
     }
+    if (stats_host_.active) {
+        stats_host_.window.RequestRedraw();
+    }
+    if (rss_host_.active) {
+        rss_host_.window.RequestRedraw();
+    }
 }
 
 void HarbourApp::ResetCursorBlink() noexcept {
     cursor_visible_ = true;
     window_.ResetCursorTimer(700);
+}
+
+bool HarbourApp::HasActiveDownloads() const noexcept {
+    if (!snapshot_) {
+        return false;
+    }
+    for (const auto& t : snapshot_->torrents) {
+        if (t.state == TorrentState::Downloading || t.state == TorrentState::FetchingMetadata ||
+            t.state == TorrentState::Checking) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void HarbourApp::ExecutePostDownloadAction(PostDownloadAction action) {
+    if (action == PostDownloadAction::ExitHarbour) {
+        allow_background_quit_ = true;
+        window_.RequestQuit();
+    } else if (action == PostDownloadAction::Sleep) {
+        (void)ExecuteSystemPowerAction(SystemPowerAction::Sleep);
+    } else if (action == PostDownloadAction::Hibernate) {
+        (void)ExecuteSystemPowerAction(SystemPowerAction::Hibernate);
+    } else if (action == PostDownloadAction::Shutdown) {
+        allow_background_quit_ = true;
+        (void)ExecuteSystemPowerAction(SystemPowerAction::Shutdown);
+        window_.RequestQuit();
+    }
 }
 
 void HarbourApp::ApplyThemeMode(ThemeMode mode) {
@@ -518,10 +630,14 @@ void HarbourApp::ApplyTheme(bool dark) {
         options_host_.window.SetDarkTitleBar(dark_theme_);
         options_host_.window.RequestRedraw();
     }
+    if (stats_host_.active) {
+        stats_host_.window.SetDarkTitleBar(dark_theme_);
+        stats_host_.window.RequestRedraw();
+    }
 }
 
 void HarbourApp::ScrollTableRowIntoView(std::size_t row_idx) noexcept {
-    const float body_h = std::max(0.0F, table_rect_.height() - kTableHeaderH);
+    const float body_h = std::max(0.0F, table_rect_.height() - TableTopOffset() - kTableHeaderH);
     const float row_top = static_cast<float>(row_idx) * kTableRowH;
     const float row_bot = row_top + kTableRowH;
     if (row_top < table_scroll_.target_offset_y) {
@@ -654,19 +770,21 @@ HarbourApp::FilteredAndSortedRows(const SessionSnapshot& snap) const {
             continue;
         }
         if (!search_input_.text.empty()) {
-            bool match = false;
-            if (filter_by_ == SearchFilterBy::Name) {
-                match = ContainsCaseInsensitive(t.name, search_input_.text);
-            } else if (filter_by_ == SearchFilterBy::Category) {
-                match = ContainsCaseInsensitive(t.category, search_input_.text);
-            } else if (filter_by_ == SearchFilterBy::Tracker) {
-                match = std::ranges::any_of(t.trackers, [this](const auto& tr) {
-                    return ContainsCaseInsensitive(tr.url, search_input_.text);
-                });
-            } else if (filter_by_ == SearchFilterBy::SavePath) {
-                match = ContainsCaseInsensitive(t.save_path, search_input_.text);
+            std::vector<std::string> tracker_urls;
+            tracker_urls.reserve(t.trackers.size());
+            for (const auto& tr : t.trackers) {
+                tracker_urls.push_back(tr.url);
             }
-            if (!match) {
+            const TorrentSearchInput search_in{
+                .name = t.name,
+                .category = t.category,
+                .tags = t.tags,
+                .tracker_urls = tracker_urls,
+                .save_path = t.save_path,
+                .info_hash_hex = t.info_hash_hex,
+                .info_hash_v2_hex = t.info_hash_v2_hex,
+            };
+            if (!MatchesTorrentSearchFilter(search_in, search_input_.text, filter_by_)) {
                 continue;
             }
         }

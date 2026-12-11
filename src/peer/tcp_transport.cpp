@@ -8,13 +8,23 @@ namespace harbour {
 TcpTransport::TcpTransport(NativeSocket socket, Endpoint remote, bool connected)
     : socket_(std::move(socket)), remote_(remote), connected_(connected) {}
 
-Result<TcpTransport> TcpTransport::ConnectNonBlocking(const Endpoint& remote) {
+Result<TcpTransport> TcpTransport::ConnectNonBlocking(const Endpoint& remote,
+                                                      const std::optional<IpAddress>& bind_ip) {
     auto sock = NativeSocket::CreateTcp(remote.ip.IsV6());
     if (!sock) {
         return std::unexpected(sock.error());
     }
     if (auto nb = sock->SetNonBlocking(true); !nb) {
         return std::unexpected(nb.error());
+    }
+    if (bind_ip.has_value()) {
+        if (bind_ip->IsV6() != remote.ip.IsV6()) {
+            return MakeError(ErrorCode::NetworkError,
+                             "Bound interface IP family mismatch for peer");
+        }
+        if (auto b = sock->Bind(Endpoint{*bind_ip, 0}); !b) {
+            return std::unexpected(b.error());
+        }
     }
     auto conn = sock->Connect(remote);
     if (!conn) {

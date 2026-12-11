@@ -2,10 +2,13 @@
 
 #include "ui/layout/ipc_codec.hpp"
 #include "ui/platform/com_ptr.hpp"
+#include "ui/platform/resource_ids.hpp"
 #include "ui/platform/windows_integration.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <dwmapi.h>
+#include <ole2.h>
 #include <shellapi.h>
 #include <shobjidl.h>
 
@@ -159,6 +162,221 @@ constexpr DWORD kDwmUseImmersiveDarkMode = 20;
     return icon;
 }
 
+[[nodiscard]] std::string TrimAscii(std::string_view sv) {
+    while (!sv.empty() &&
+           (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+        sv.remove_prefix(1U);
+    }
+    while (!sv.empty() &&
+           (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+        sv.remove_suffix(1U);
+    }
+    return std::string(sv);
+}
+
+[[nodiscard]] bool StartsWithMagnetCI(std::string_view sv) noexcept {
+    constexpr std::string_view kPrefix = "magnet:";
+    if (sv.size() < kPrefix.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < kPrefix.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(sv[i])) != kPrefix[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] std::vector<std::filesystem::path> ExtractDropPaths(HDROP hdrop) {
+    const UINT count = DragQueryFileW(hdrop, 0xFFFFFFFFU, nullptr, 0);
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(count);
+    for (UINT i = 0; i < count; ++i) {
+        const UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
+        std::wstring buf(len + 1U, L'\0');
+        DragQueryFileW(hdrop, i, buf.data(), len + 1U);
+        buf.resize(len);
+        paths.emplace_back(std::move(buf));
+    }
+    return paths;
+}
+
+[[nodiscard]] std::optional<std::string> ExtractDropHint(IDataObject* data_obj) {
+    if (data_obj == nullptr) {
+        return std::nullopt;
+    }
+    FORMATETC fmt_drop{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    if (data_obj->QueryGetData(&fmt_drop) == S_OK) {
+        STGMEDIUM stg{};
+        if (SUCCEEDED(data_obj->GetData(&fmt_drop, &stg)) && stg.hGlobal != nullptr) {
+            bool has_torrent = false;
+            if (const auto hdrop = static_cast<HDROP>(GlobalLock(stg.hGlobal)); hdrop != nullptr) {
+                const auto paths = ExtractDropPaths(hdrop);
+                for (const auto& p : paths) {
+                    const auto ext = p.extension().wstring();
+                    if (_wcsicmp(ext.c_str(), L".torrent") == 0) {
+                        has_torrent = true;
+                        break;
+                    }
+                }
+                GlobalUnlock(stg.hGlobal);
+            }
+            ReleaseStgMedium(&stg);
+            if (has_torrent) {
+                return std::string("Drop .torrent file to add");
+            }
+        }
+        return std::nullopt;
+    }
+
+    FORMATETC fmt_text{CF_UNICODETEXT, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    if (data_obj->QueryGetData(&fmt_text) == S_OK) {
+        STGMEDIUM stg{};
+        if (SUCCEEDED(data_obj->GetData(&fmt_text, &stg)) && stg.hGlobal != nullptr) {
+            bool is_magnet = false;
+            if (const auto* w = static_cast<const wchar_t*>(GlobalLock(stg.hGlobal));
+                w != nullptr) {
+                const std::string utf8 = TrimAscii(WideToUtf8(w));
+                is_magnet = StartsWithMagnetCI(utf8);
+                GlobalUnlock(stg.hGlobal);
+            }
+            ReleaseStgMedium(&stg);
+            if (is_magnet) {
+                return std::string("Drop magnet link to add");
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+class HarbourDropTarget final : public IDropTarget {
+public:
+    HarbourDropTarget(std::function<void(std::vector<std::filesystem::path>)>& on_files,
+                      std::function<void(std::string)>& on_text,
+                      std::function<void(bool, std::string)>& on_drag_state) noexcept
+        : on_files_(on_files), on_text_(on_text), on_drag_state_(on_drag_state) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (ppv == nullptr) {
+            return E_POINTER;
+        }
+        if (riid == IID_IUnknown || riid == IID_IDropTarget) {
+            *ppv = static_cast<IDropTarget*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return ref_count_.fetch_add(1U, std::memory_order_relaxed) + 1U;
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG next = ref_count_.fetch_sub(1U, std::memory_order_acq_rel) - 1U;
+        if (next == 0U) {
+            delete this;
+        }
+        return next;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data_obj, DWORD, POINTL,
+                                        DWORD* pdw_effect) override {
+        if (pdw_effect == nullptr) {
+            return E_INVALIDARG;
+        }
+        active_hint_ = ExtractDropHint(data_obj);
+        if (active_hint_.has_value()) {
+            *pdw_effect = DROPEFFECT_COPY;
+            if (on_drag_state_) {
+                on_drag_state_(true, *active_hint_);
+            }
+        } else {
+            *pdw_effect = DROPEFFECT_NONE;
+            if (on_drag_state_) {
+                on_drag_state_(false, {});
+            }
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL, DWORD* pdw_effect) override {
+        if (pdw_effect == nullptr) {
+            return E_INVALIDARG;
+        }
+        *pdw_effect = active_hint_.has_value() ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE DragLeave() override {
+        active_hint_.reset();
+        if (on_drag_state_) {
+            on_drag_state_(false, {});
+        }
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject* data_obj, DWORD, POINTL,
+                                   DWORD* pdw_effect) override {
+        active_hint_.reset();
+        if (on_drag_state_) {
+            on_drag_state_(false, {});
+        }
+        if (data_obj == nullptr || pdw_effect == nullptr) {
+            return E_INVALIDARG;
+        }
+
+        FORMATETC fmt_drop{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        if (data_obj->QueryGetData(&fmt_drop) == S_OK) {
+            STGMEDIUM stg{};
+            if (SUCCEEDED(data_obj->GetData(&fmt_drop, &stg)) && stg.hGlobal != nullptr) {
+                std::vector<std::filesystem::path> paths;
+                if (const auto hdrop = static_cast<HDROP>(GlobalLock(stg.hGlobal));
+                    hdrop != nullptr) {
+                    paths = ExtractDropPaths(hdrop);
+                    GlobalUnlock(stg.hGlobal);
+                }
+                ReleaseStgMedium(&stg);
+                if (!paths.empty() && on_files_) {
+                    on_files_(std::move(paths));
+                    *pdw_effect = DROPEFFECT_COPY;
+                    return S_OK;
+                }
+            }
+        }
+
+        FORMATETC fmt_text{CF_UNICODETEXT, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        if (data_obj->QueryGetData(&fmt_text) == S_OK) {
+            STGMEDIUM stg{};
+            if (SUCCEEDED(data_obj->GetData(&fmt_text, &stg)) && stg.hGlobal != nullptr) {
+                std::string text;
+                if (const auto* w = static_cast<const wchar_t*>(GlobalLock(stg.hGlobal));
+                    w != nullptr) {
+                    text = TrimAscii(WideToUtf8(w));
+                    GlobalUnlock(stg.hGlobal);
+                }
+                ReleaseStgMedium(&stg);
+                if (StartsWithMagnetCI(text) && on_text_) {
+                    on_text_(std::move(text));
+                    *pdw_effect = DROPEFFECT_COPY;
+                    return S_OK;
+                }
+            }
+        }
+
+        *pdw_effect = DROPEFFECT_NONE;
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> ref_count_{1};
+    std::optional<std::string> active_hint_;
+    std::function<void(std::vector<std::filesystem::path>)>& on_files_;
+    std::function<void(std::string)>& on_text_;
+    std::function<void(bool, std::string)>& on_drag_state_;
+};
+
 } // namespace
 
 Win32Window::~Win32Window() noexcept { Destroy(); }
@@ -169,8 +387,7 @@ bool Win32Window::Create(const std::wstring& title, int width, int height, Win32
     is_main_window_ = options.is_main_window;
 
     if (is_main_window_) {
-        const HRESULT com_hr =
-            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        const HRESULT com_hr = OleInitialize(nullptr);
         if (SUCCEEDED(com_hr)) {
             com_initialized_ = true;
         }
@@ -185,12 +402,23 @@ bool Win32Window::Create(const std::wstring& title, int width, int height, Win32
     wc.lpfnWndProc = &Win32Window::WindowProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    static HICON app_icon_lg = CreateHarbourHicon(GetSystemMetrics(SM_CXICON));
-    static HICON app_icon_sm = CreateHarbourHicon(GetSystemMetrics(SM_CXSMICON));
+    auto load_app_icon = [&](int cx, int cy) -> HICON {
+        HICON res = static_cast<HICON>(
+            LoadImageW(instance, MAKEINTRESOURCEW(IDI_HARBOUR_APP), IMAGE_ICON, cx, cy, 0));
+        return res != nullptr ? res : CreateHarbourHicon(cx);
+    };
+    static HICON app_icon_lg =
+        load_app_icon(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+    static HICON app_icon_sm =
+        load_app_icon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
     wc.hIcon = app_icon_lg != nullptr ? app_icon_lg : LoadIconW(nullptr, IDI_APPLICATION);
     wc.hIconSm = app_icon_sm != nullptr ? app_icon_sm : LoadIconW(nullptr, IDI_APPLICATION);
     wc.lpszClassName = kWindowClassName;
     RegisterClassExW(&wc);
+
+    if (is_main_window_ && taskbar_btn_created_msg_ == 0U) {
+        taskbar_btn_created_msg_ = RegisterWindowMessageW(L"TaskbarButtonCreated");
+    }
 
     UINT sys_dpi = GetDpiForSystem();
     if (options.owner != nullptr) {
@@ -221,7 +449,7 @@ bool Win32Window::Create(const std::wstring& title, int width, int height, Win32
     }
 
     hwnd_ = CreateWindowExW(0, kWindowClassName, title.c_str(), style, pos_x, pos_y, win_w, win_h,
-                            nullptr, nullptr, instance, this);
+                            options.owner, nullptr, instance, this);
     if (hwnd_ == nullptr) {
         return false;
     }
@@ -235,7 +463,14 @@ bool Win32Window::Create(const std::wstring& title, int width, int height, Win32
     client_height_ = std::max(1L, client_rect.bottom - client_rect.top);
 
     if (is_main_window_) {
-        DragAcceptFiles(hwnd_, TRUE);
+        auto* dt = new HarbourDropTarget(callbacks_.on_drop_files, callbacks_.on_drop_text,
+                                         callbacks_.on_drag_state);
+        if (SUCCEEDED(RegisterDragDrop(hwnd_, dt))) {
+            drop_target_ = dt;
+        } else {
+            dt->Release();
+            DragAcceptFiles(hwnd_, TRUE);
+        }
         AddTrayIcon();
     }
     SetDarkTitleBar(true);
@@ -247,12 +482,23 @@ bool Win32Window::Create(const std::wstring& title, int width, int height, Win32
 
 void Win32Window::Destroy() noexcept {
     RemoveTrayIcon();
+    if (drop_target_ != nullptr) {
+        if (hwnd_ != nullptr) {
+            RevokeDragDrop(hwnd_);
+        }
+        drop_target_->Release();
+        drop_target_ = nullptr;
+    }
+    if (taskbar_list_ != nullptr) {
+        taskbar_list_->Release();
+        taskbar_list_ = nullptr;
+    }
     if (hwnd_ != nullptr) {
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
     }
     if (com_initialized_) {
-        CoUninitialize();
+        OleUninitialize();
         com_initialized_ = false;
     }
 }
@@ -746,6 +992,12 @@ LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         }
         return 0;
     }
+    case WM_CAPTURECHANGED: {
+        if (reinterpret_cast<HWND>(lparam) != hwnd && callbacks_.on_capture_lost) {
+            callbacks_.on_capture_lost();
+        }
+        return 0;
+    }
     case WM_MOUSEWHEEL: {
         POINT pt{static_cast<LONG>(ExtractX(lparam)), static_cast<LONG>(ExtractY(lparam))};
         ScreenToClient(hwnd, &pt);
@@ -856,9 +1108,51 @@ LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         return 0;
     }
     default:
+        if (is_main_window_ && taskbar_btn_created_msg_ != 0U && msg == taskbar_btn_created_msg_) {
+            if (taskbar_list_ == nullptr) {
+                ITaskbarList3* tbl = nullptr;
+                if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+                                               IID_ITaskbarList3,
+                                               reinterpret_cast<void**>(&tbl))) &&
+                    tbl != nullptr) {
+                    if (SUCCEEDED(tbl->HrInit())) {
+                        taskbar_list_ = tbl;
+                    } else {
+                        tbl->Release();
+                    }
+                }
+            }
+            return 0;
+        }
         break;
     }
     return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+void Win32Window::SetTaskbarProgress(TaskbarProgressMode mode, std::uint64_t completed,
+                                     std::uint64_t total) noexcept {
+    if (taskbar_list_ == nullptr || hwnd_ == nullptr) {
+        return;
+    }
+    TBPFLAG flag = TBPF_NOPROGRESS;
+    switch (mode) {
+    case TaskbarProgressMode::None:
+        flag = TBPF_NOPROGRESS;
+        break;
+    case TaskbarProgressMode::Normal:
+        flag = TBPF_NORMAL;
+        break;
+    case TaskbarProgressMode::Paused:
+        flag = TBPF_PAUSED;
+        break;
+    case TaskbarProgressMode::Error:
+        flag = TBPF_ERROR;
+        break;
+    }
+    if (mode != TaskbarProgressMode::None && total > 0ULL) {
+        (void)taskbar_list_->SetProgressValue(hwnd_, completed, total);
+    }
+    (void)taskbar_list_->SetProgressState(hwnd_, flag);
 }
 
 void Win32Window::AddTrayIcon() noexcept {
@@ -871,7 +1165,12 @@ void Win32Window::AddTrayIcon() noexcept {
     nid.uID = kTrayIconId;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = kWmTrayCallback;
-    static HICON tray_icon = CreateHarbourHicon(GetSystemMetrics(SM_CXSMICON));
+    static HICON tray_icon = static_cast<HICON>(
+        LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_HARBOUR_APP), IMAGE_ICON,
+                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
+    if (tray_icon == nullptr) {
+        tray_icon = CreateHarbourHicon(GetSystemMetrics(SM_CXSMICON));
+    }
     nid.hIcon = tray_icon != nullptr ? tray_icon : LoadIconW(nullptr, IDI_APPLICATION);
     wcsncpy_s(nid.szTip, L"Harbour", _TRUNCATE);
     if (Shell_NotifyIconW(NIM_ADD, &nid)) {
@@ -900,6 +1199,9 @@ void Win32Window::ShowTrayContextMenu() noexcept {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kTrayCmdPauseAll, L"Pause All");
     AppendMenuW(menu, MF_STRING, kTrayCmdResumeAll, L"Resume All");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (tray_alt_speed_checked_ ? MF_CHECKED : MF_UNCHECKED),
+                kTrayCmdToggleAltSpeed, L"Alternative Speed Limits");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kTrayCmdExit, L"Exit");
 

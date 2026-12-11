@@ -44,6 +44,7 @@ public:
     [[nodiscard]] Result<void> SetReuseAddr(bool enabled);
     [[nodiscard]] Result<void> SetIpv6Only(bool enabled);
     [[nodiscard]] Result<void> JoinMulticastV4(const IpAddress& group);
+    [[nodiscard]] Result<void> JoinMulticastV6(const IpAddress& group);
     [[nodiscard]] Result<void> Bind(const Endpoint& endpoint);
     [[nodiscard]] Result<void> Listen(int backlog = 128);
     [[nodiscard]] Result<std::optional<std::pair<NativeSocket, Endpoint>>> Accept();

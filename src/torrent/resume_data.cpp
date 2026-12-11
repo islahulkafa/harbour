@@ -15,7 +15,8 @@ namespace {
     for (std::size_t i = 0; i < bits.size(); ++i) {
         if (bits[i]) {
             const auto bit_mask = static_cast<unsigned char>(1U << (7U - (i % 8U)));
-            packed[i / 8U] = static_cast<char>(static_cast<unsigned char>(packed[i / 8U]) | bit_mask);
+            packed[i / 8U] =
+                static_cast<char>(static_cast<unsigned char>(packed[i / 8U]) | bit_mask);
         }
     }
     return packed;
@@ -38,10 +39,8 @@ namespace {
 
 std::vector<std::byte> EncodeResumeData(const ResumeData& resume) {
     BencodeDict dict;
-    dict.emplace(
-        "info_hash",
-        BencodeValue{std::string(reinterpret_cast<const char*>(resume.info_hash.data()), 20U)}
-    );
+    dict.emplace("info_hash", BencodeValue{std::string(
+                                  reinterpret_cast<const char*>(resume.info_hash.data()), 20U)});
     dict.emplace("name", BencodeValue{resume.name});
     dict.emplace("save_path", BencodeValue{resume.save_path});
     dict.emplace("piece_count", BencodeValue{static_cast<std::int64_t>(resume.have_pieces.size())});
@@ -89,13 +88,9 @@ std::vector<std::byte> EncodeResumeData(const ResumeData& resume) {
     dict.emplace(
         "seed_ratio_ovr_milli",
         BencodeValue{static_cast<std::int64_t>(
-            resume.seed_ratio_override < 0.0 ? -1000.0 : resume.seed_ratio_override * 1000.0
-        )}
-    );
-    dict.emplace(
-        "seed_time_ovr_min",
-        BencodeValue{static_cast<std::int64_t>(resume.seed_time_override_minutes)}
-    );
+            resume.seed_ratio_override < 0.0 ? -1000.0 : resume.seed_ratio_override * 1000.0)});
+    dict.emplace("seed_time_ovr_min",
+                 BencodeValue{static_cast<std::int64_t>(resume.seed_time_override_minutes)});
     dict.emplace("final_save_path", BencodeValue{resume.final_save_path});
     dict.emplace("uses_inc_ext", BencodeValue{std::int64_t{resume.uses_incomplete_ext ? 1 : 0}});
     if (resume.first_last_piece_priority) {
@@ -103,6 +98,9 @@ std::vector<std::byte> EncodeResumeData(const ResumeData& resume) {
     }
     if (resume.super_seeding) {
         dict.emplace("super_seeding", BencodeValue{std::int64_t{1}});
+    }
+    if (resume.auto_tmm) {
+        dict.emplace("auto_tmm", BencodeValue{std::int64_t{1}});
     }
     if (!resume.file_path_overrides.empty()) {
         BencodeDict renames;
@@ -116,10 +114,9 @@ std::vector<std::byte> EncodeResumeData(const ResumeData& resume) {
         }
     }
     if (resume.info_hash_v2.has_value()) {
-        dict.emplace(
-            "info_hash_v2",
-            BencodeValue{std::string(reinterpret_cast<const char*>(resume.info_hash_v2->data()), 32U)}
-        );
+        dict.emplace("info_hash_v2",
+                     BencodeValue{std::string(
+                         reinterpret_cast<const char*>(resume.info_hash_v2->data()), 32U)});
     }
     if (!resume.piece_layers.empty()) {
         BencodeDict pl;
@@ -129,10 +126,8 @@ std::vector<std::byte> EncodeResumeData(const ResumeData& resume) {
             for (const auto& h : hashes) {
                 raw.append(reinterpret_cast<const char*>(h.data()), 32U);
             }
-            pl.emplace(
-                std::string(reinterpret_cast<const char*>(root.data()), 32U),
-                BencodeValue{std::move(raw)}
-            );
+            pl.emplace(std::string(reinterpret_cast<const char*>(root.data()), 32U),
+                       BencodeValue{std::move(raw)});
         }
         dict.emplace("piece_layers", BencodeValue{std::move(pl)});
     }
@@ -186,10 +181,12 @@ Result<ResumeData> DecodeResumeData(std::span<const std::byte> data) {
     }
 
     if (const auto it = dict->find("uploaded"); it != dict->end() && it->second.IsInt()) {
-        out.uploaded_bytes = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+        out.uploaded_bytes =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
     }
     if (const auto it = dict->find("downloaded"); it != dict->end() && it->second.IsInt()) {
-        out.downloaded_bytes = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+        out.downloaded_bytes =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
     }
     if (const auto it = dict->find("paused"); it != dict->end() && it->second.IsInt()) {
         out.paused = (*it->second.AsInt() != 0);
@@ -218,16 +215,20 @@ Result<ResumeData> DecodeResumeData(std::span<const std::byte> data) {
         }
     }
     if (const auto it = dict->find("queue_pos"); it != dict->end() && it->second.IsInt()) {
-        out.queue_position = static_cast<std::uint32_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+        out.queue_position =
+            static_cast<std::uint32_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
     }
     if (const auto it = dict->find("seeding_sec"); it != dict->end() && it->second.IsInt()) {
-        out.seeding_seconds = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+        out.seeding_seconds =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
     }
     if (const auto it = dict->find("dl_limit"); it != dict->end() && it->second.IsInt()) {
-        out.download_limit_bps = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+        out.download_limit_bps =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
     }
     if (const auto it = dict->find("ul_limit"); it != dict->end() && it->second.IsInt()) {
-        out.upload_limit_bps = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+        out.upload_limit_bps =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
     }
     if (const auto it = dict->find("web_seeds"); it != dict->end() && it->second.IsList()) {
         for (const auto& elem : *it->second.AsList()) {
@@ -236,7 +237,8 @@ Result<ResumeData> DecodeResumeData(std::span<const std::byte> data) {
             }
         }
     }
-    if (const auto it = dict->find("seed_ratio_ovr_milli"); it != dict->end() && it->second.IsInt()) {
+    if (const auto it = dict->find("seed_ratio_ovr_milli");
+        it != dict->end() && it->second.IsInt()) {
         const std::int64_t milli = *it->second.AsInt();
         out.seed_ratio_override = milli < 0 ? -1.0 : static_cast<double>(milli) / 1000.0;
     }
@@ -249,11 +251,15 @@ Result<ResumeData> DecodeResumeData(std::span<const std::byte> data) {
     if (const auto it = dict->find("uses_inc_ext"); it != dict->end() && it->second.IsInt()) {
         out.uses_incomplete_ext = (*it->second.AsInt() != 0);
     }
-    if (const auto it = dict->find("first_last_priority"); it != dict->end() && it->second.IsInt()) {
+    if (const auto it = dict->find("first_last_priority");
+        it != dict->end() && it->second.IsInt()) {
         out.first_last_piece_priority = (*it->second.AsInt() != 0);
     }
     if (const auto it = dict->find("super_seeding"); it != dict->end() && it->second.IsInt()) {
         out.super_seeding = (*it->second.AsInt() != 0);
+    }
+    if (const auto it = dict->find("auto_tmm"); it != dict->end() && it->second.IsInt()) {
+        out.auto_tmm = (*it->second.AsInt() != 0);
     }
     if (const auto it = dict->find("file_renames"); it != dict->end() && it->second.IsDict()) {
         for (const auto& [k, v] : *it->second.AsDict()) {

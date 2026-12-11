@@ -20,13 +20,15 @@ namespace harbour {
 
 void AddTorrentDialog::OpenTorrent(std::filesystem::path torrent_path, TorrentMeta meta,
                                    std::filesystem::path default_save_dir,
-                                   std::vector<CategoryConfig> categories) {
+                                   std::vector<CategoryConfig> categories, bool default_auto_tmm) {
     mode_ = Mode::TorrentFile;
     torrent_path_ = std::move(torrent_path);
     meta_ = std::move(meta);
     categories_ = std::move(categories);
     selected_category_idx_ = 0U;
     default_save_dir_ = default_save_dir;
+    auto_tmm_ = default_auto_tmm;
+    auto_tmm_anim_.Snap(auto_tmm_ ? 1.0F : 0.0F);
     selected_files_.assign(meta_.files.size(), true);
     file_anims_.assign(meta_.files.size(), AnimatedFloat{});
     for (auto& anim : file_anims_) {
@@ -68,13 +70,15 @@ void AddTorrentDialog::RebuildFileTree() {
 }
 
 void AddTorrentDialog::OpenMagnet(std::filesystem::path default_save_dir, std::string initial_text,
-                                  std::vector<CategoryConfig> categories) {
+                                  std::vector<CategoryConfig> categories, bool default_auto_tmm) {
     mode_ = Mode::MagnetUri;
     torrent_path_.clear();
     meta_ = {};
     categories_ = std::move(categories);
     selected_category_idx_ = 0U;
     default_save_dir_ = default_save_dir;
+    auto_tmm_ = default_auto_tmm;
+    auto_tmm_anim_.Snap(auto_tmm_ ? 1.0F : 0.0F);
     selected_files_.clear();
     save_dir_input_.SetText(default_save_dir.string());
     save_dir_input_.placeholder = "Download folder path";
@@ -212,6 +216,11 @@ void AddTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
                          left_pane.right(), left_pane.bottom());
     DrawGroupBox(canvas, opts_box, "Download Options", fonts.body, palette);
     float oy = opts_box.top() + DialogMetrics::kGroupTopOffset;
+    auto_tmm_box_ = SkRect::MakeXYWH(lx, oy, lw, 22.0F);
+    auto_tmm_anim_.SetTarget(auto_tmm_ ? 1.0F : 0.0F);
+    DrawCheckbox(canvas, auto_tmm_box_, auto_tmm_, "Automatic Torrent Management", fonts.body,
+                 palette, auto_tmm_anim_.current);
+    oy += 26.0F;
     DrawTextBox(canvas, "Save at", fonts.small, palette.text_secondary,
                 SkRect::MakeXYWH(lx, oy, lw, 16.0F), TextAlign::Left, false);
     oy += 18.0F;
@@ -410,20 +419,36 @@ bool AddTorrentDialog::OnMouseDown(
         }
         if (const auto hit = dropdown_.HitTestItem(x, y)) {
             selected_category_idx_ = *hit;
-            if (selected_category_idx_ == 0U) {
-                save_dir_input_.SetText(default_save_dir_.string());
-            } else if (selected_category_idx_ - 1U < categories_.size()) {
-                const auto& cat = categories_[selected_category_idx_ - 1U];
-                if (!cat.save_path.empty()) {
-                    save_dir_input_.SetText(cat.save_path.string());
-                } else {
+            if (auto_tmm_) {
+                if (selected_category_idx_ == 0U) {
                     save_dir_input_.SetText(default_save_dir_.string());
+                } else if (selected_category_idx_ - 1U < categories_.size()) {
+                    const auto& cat = categories_[selected_category_idx_ - 1U];
+                    if (!cat.save_path.empty()) {
+                        save_dir_input_.SetText(cat.save_path.string());
+                    } else {
+                        save_dir_input_.SetText(default_save_dir_.string());
+                    }
                 }
             }
             dropdown_.Close();
             return true;
         }
         dropdown_.Close();
+        return true;
+    }
+
+    if (auto_tmm_box_.contains(x, y)) {
+        auto_tmm_ = !auto_tmm_;
+        if (auto_tmm_) {
+            if (selected_category_idx_ > 0U && selected_category_idx_ - 1U < categories_.size() &&
+                !categories_[selected_category_idx_ - 1U].save_path.empty()) {
+                save_dir_input_.SetText(
+                    categories_[selected_category_idx_ - 1U].save_path.string());
+            } else {
+                save_dir_input_.SetText(default_save_dir_.string());
+            }
+        }
         return true;
     }
 
@@ -441,6 +466,7 @@ bool AddTorrentDialog::OnMouseDown(
         if (pick_folder) {
             if (auto chosen = pick_folder()) {
                 save_dir_input_.SetText(chosen->string());
+                auto_tmm_ = false;
             }
         }
         return true;
@@ -474,6 +500,13 @@ bool AddTorrentDialog::OnMouseDown(
             return true;
         }
         if (file_list_rect_.contains(x, y)) {
+            if (file_scroll_.BeginScrollbarDrag(
+                    ScrollState::ScrollbarTrackRect(
+                        UiRect{file_list_rect_.left(), file_list_rect_.top(),
+                               file_list_rect_.width(), file_list_rect_.height()}),
+                    x, y)) {
+                return true;
+            }
             constexpr float kRowH = 22.0F;
             const float rel_y = y - file_list_rect_.top() + file_scroll_.offset_y;
             const auto vis_idx = static_cast<std::size_t>(std::max(0.0F, rel_y) / kRowH);
@@ -523,6 +556,7 @@ void AddTorrentDialog::TrySubmit() {
     if (selected_category_idx_ > 0U && selected_category_idx_ <= categories_.size()) {
         sub.category = categories_[selected_category_idx_ - 1U].name;
     }
+    sub.auto_tmm = auto_tmm_;
     if (mode_ == Mode::MagnetUri) {
         auto parsed = ParseMagnetUri(magnet_input_.text);
         if (!parsed) {
@@ -632,6 +666,7 @@ bool AddTorrentDialog::OnChar(std::uint32_t codepoint) {
         magnet_input_.InsertChar(codepoint);
     } else if (save_dir_input_.focused) {
         save_dir_input_.InsertChar(codepoint);
+        auto_tmm_ = false;
     }
     return true;
 }
@@ -643,7 +678,7 @@ std::optional<AddTorrentSubmission> AddTorrentDialog::TakeSubmission() {
 }
 
 bool AddTorrentDialog::StepAnimation(float dt_sec, bool animations_enabled) noexcept {
-    bool active = false;
+    bool active = auto_tmm_anim_.Step(dt_sec, animations_enabled);
     for (auto& anim : file_anims_) {
         active |= anim.Step(dt_sec, animations_enabled);
     }
@@ -651,6 +686,9 @@ bool AddTorrentDialog::StepAnimation(float dt_sec, bool animations_enabled) noex
 }
 
 bool AddTorrentDialog::IsAnimating() const noexcept {
+    if (auto_tmm_anim_.IsActive()) {
+        return true;
+    }
     for (const auto& anim : file_anims_) {
         if (anim.IsActive()) {
             return true;

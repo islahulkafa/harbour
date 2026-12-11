@@ -29,6 +29,7 @@ struct AddTorrentSubmission {
     std::optional<TorrentMeta> resolved_meta;
     std::filesystem::path save_dir;
     std::string category;
+    bool auto_tmm{true};
     std::vector<FilePriority> priorities;
 };
 
@@ -38,9 +39,9 @@ public:
 
     void OpenTorrent(std::filesystem::path torrent_path, TorrentMeta meta,
                      std::filesystem::path default_save_dir,
-                     std::vector<CategoryConfig> categories = {});
+                     std::vector<CategoryConfig> categories = {}, bool default_auto_tmm = true);
     void OpenMagnet(std::filesystem::path default_save_dir, std::string initial_text = {},
-                    std::vector<CategoryConfig> categories = {});
+                    std::vector<CategoryConfig> categories = {}, bool default_auto_tmm = true);
     void ApplyMetadataPreview(TorrentMeta meta);
     void Close() noexcept;
 
@@ -55,6 +56,7 @@ public:
     bool OnMouseMove(float x, float y);
     bool OnMouseDown(float x, float y,
                      const std::function<std::optional<std::filesystem::path>()>& pick_folder);
+    void OnMouseUp() noexcept { file_scroll_.EndScrollbarDrag(); }
     bool OnMouseWheel(float delta_y);
     bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
                    const std::function<std::string()>& get_clipboard);
@@ -86,6 +88,9 @@ private:
 
     SkRect browse_btn_{};
     SkRect category_btn_{};
+    SkRect auto_tmm_box_{};
+    bool auto_tmm_{true};
+    AnimatedFloat auto_tmm_anim_{};
     SkRect select_all_btn_{};
     SkRect select_none_btn_{};
     SkRect ok_btn_{};

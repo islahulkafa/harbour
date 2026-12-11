@@ -31,11 +31,14 @@ void TrackerManager::UnregisterTorrent(TorrentId id) {
 
 void TrackerManager::UpdateNetworkConfig(ProxySettings proxy,
                                          std::shared_ptr<const IpFilter> ip_filter,
-                                         bool filter_trackers) {
+                                         bool filter_trackers, BindConfig bind_cfg,
+                                         std::optional<std::string> ipv6_hint) {
     std::scoped_lock lock(config_mutex_);
     proxy_ = std::move(proxy);
     ip_filter_ = std::move(ip_filter);
     filter_trackers_ = filter_trackers;
+    bind_cfg_ = std::move(bind_cfg);
+    ipv6_hint_ = std::move(ipv6_hint);
 }
 
 void TrackerManager::PushResultAndWake(TrackerAnnounceResult result) {
@@ -62,15 +65,19 @@ Result<TrackerResponse>
 TrackerManager::AnnounceSingleUrl(const std::string& url, const TrackerAnnounceRequest& req,
                                   std::chrono::milliseconds timeout, const ProxySettings& proxy,
                                   const std::shared_ptr<const IpFilter>& ip_filter,
-                                  bool filter_trackers) {
+                                  bool filter_trackers, const BindConfig& bind_cfg) {
+    if (bind_cfg.IsBlocked()) {
+        return MakeError(ErrorCode::NetworkError, "Tracker halted by interface kill-switch");
+    }
     const ProxySettings* p_ptr = proxy.enabled ? &proxy : nullptr;
     const IpFilter* f_ptr = (filter_trackers && ip_filter) ? ip_filter.get() : nullptr;
+    const BindConfig* b_ptr = bind_cfg.restricted ? &bind_cfg : nullptr;
     auto parsed = ParseUrl(url);
     if (!parsed) {
         return MakeError(ErrorCode::InvalidArgument, "Invalid tracker URL");
     }
     if (parsed->scheme == "http" || parsed->scheme == "https") {
-        return AnnounceHttpTracker(url, req, timeout, p_ptr, f_ptr);
+        return AnnounceHttpTracker(url, req, timeout, p_ptr, f_ptr, b_ptr);
     }
     if (parsed->scheme == "udp") {
         if (proxy.enabled && proxy.strict_leak_guard) {
@@ -85,7 +92,7 @@ TrackerManager::AnnounceSingleUrl(const std::string& url, const TrackerAnnounceR
                 return MakeError(ErrorCode::PermissionDenied, "Tracker IP blocked by IP filter");
             }
         }
-        return AnnounceUdpTracker(url, req, timeout);
+        return AnnounceUdpTracker(url, req, timeout, b_ptr);
     }
     return MakeError(ErrorCode::InvalidArgument, "Unsupported tracker scheme");
 }
@@ -99,20 +106,30 @@ void TrackerManager::RequestAnnounceUrl(TorrentId id, std::string url, TrackerAn
     ProxySettings proxy_copy;
     std::shared_ptr<const IpFilter> filter_copy;
     bool filter_trackers_copy = false;
+    BindConfig bind_copy;
+    std::optional<std::string> ipv6_hint_copy;
     {
         std::scoped_lock lock(config_mutex_);
         proxy_copy = proxy_;
         filter_copy = ip_filter_;
         filter_trackers_copy = filter_trackers_;
+        bind_copy = bind_cfg_;
+        ipv6_hint_copy = ipv6_hint_;
+    }
+
+    if (!proxy_copy.enabled && !bind_copy.IsBlocked() && !req.ipv6_hint.has_value() &&
+        ipv6_hint_copy.has_value()) {
+        req.ipv6_hint = ipv6_hint_copy;
     }
 
     pool_.Enqueue([this, id, url = std::move(url), req, timeout, stop_flag = stop_flag_,
                    proxy = std::move(proxy_copy), ip_filter = std::move(filter_copy),
-                   filter_trackers = filter_trackers_copy]() mutable {
+                   filter_trackers = filter_trackers_copy, bind_cfg = bind_copy]() mutable {
         if (stop_flag->load(std::memory_order_relaxed)) {
             return;
         }
-        auto res = AnnounceSingleUrl(url, req, timeout, proxy, ip_filter, filter_trackers);
+        auto res =
+            AnnounceSingleUrl(url, req, timeout, proxy, ip_filter, filter_trackers, bind_cfg);
         if (stop_flag->load(std::memory_order_relaxed)) {
             return;
         }
@@ -153,23 +170,33 @@ void TrackerManager::RequestAnnounce(TorrentId id, TrackerAnnounceRequest req,
     ProxySettings proxy_copy;
     std::shared_ptr<const IpFilter> filter_copy;
     bool filter_trackers_copy = false;
+    BindConfig bind_copy;
+    std::optional<std::string> ipv6_hint_copy;
     {
         std::scoped_lock lock(config_mutex_);
         proxy_copy = proxy_;
         filter_copy = ip_filter_;
         filter_trackers_copy = filter_trackers_;
+        bind_copy = bind_cfg_;
+        ipv6_hint_copy = ipv6_hint_;
+    }
+
+    if (!proxy_copy.enabled && !bind_copy.IsBlocked() && !req.ipv6_hint.has_value() &&
+        ipv6_hint_copy.has_value()) {
+        req.ipv6_hint = ipv6_hint_copy;
     }
 
     pool_.Enqueue([this, id, req, timeout, stop_flag = stop_flag_,
                    tiers = std::move(entry_copy.tiers), proxy = std::move(proxy_copy),
-                   ip_filter = std::move(filter_copy),
-                   filter_trackers = filter_trackers_copy]() mutable {
+                   ip_filter = std::move(filter_copy), filter_trackers = filter_trackers_copy,
+                   bind_cfg = bind_copy]() mutable {
         for (auto& tier : tiers) {
             for (const auto& url : tier) {
                 if (stop_flag->load(std::memory_order_relaxed)) {
                     return;
                 }
-                auto res = AnnounceSingleUrl(url, req, timeout, proxy, ip_filter, filter_trackers);
+                auto res = AnnounceSingleUrl(url, req, timeout, proxy, ip_filter, filter_trackers,
+                                             bind_cfg);
                 if (stop_flag->load(std::memory_order_relaxed)) {
                     return;
                 }
@@ -188,15 +215,19 @@ Result<TrackerScrapeStats>
 TrackerManager::ScrapeSingleUrl(const std::string& url, const InfoHash& info_hash,
                                 std::chrono::milliseconds timeout, const ProxySettings& proxy,
                                 const std::shared_ptr<const IpFilter>& ip_filter,
-                                bool filter_trackers) {
+                                bool filter_trackers, const BindConfig& bind_cfg) {
+    if (bind_cfg.IsBlocked()) {
+        return MakeError(ErrorCode::NetworkError, "Scrape halted by interface kill-switch");
+    }
     const ProxySettings* p_ptr = proxy.enabled ? &proxy : nullptr;
     const IpFilter* f_ptr = (filter_trackers && ip_filter) ? ip_filter.get() : nullptr;
+    const BindConfig* b_ptr = bind_cfg.restricted ? &bind_cfg : nullptr;
     auto parsed = ParseUrl(url);
     if (!parsed) {
         return MakeError(ErrorCode::InvalidArgument, "Invalid tracker URL");
     }
     if (parsed->scheme == "http" || parsed->scheme == "https") {
-        return ScrapeHttpTracker(url, info_hash, timeout, p_ptr, f_ptr);
+        return ScrapeHttpTracker(url, info_hash, timeout, p_ptr, f_ptr, b_ptr);
     }
     if (parsed->scheme == "udp") {
         if (proxy.enabled && proxy.strict_leak_guard) {
@@ -211,7 +242,7 @@ TrackerManager::ScrapeSingleUrl(const std::string& url, const InfoHash& info_has
                 return MakeError(ErrorCode::PermissionDenied, "Tracker IP blocked by IP filter");
             }
         }
-        return ScrapeUdpTracker(url, info_hash, timeout);
+        return ScrapeUdpTracker(url, info_hash, timeout, b_ptr);
     }
     return MakeError(ErrorCode::InvalidArgument, "Unsupported tracker scheme");
 }
@@ -234,11 +265,13 @@ void TrackerManager::RequestScrape(TorrentId id, InfoHash info_hash,
     ProxySettings proxy_copy;
     std::shared_ptr<const IpFilter> filter_copy;
     bool filter_trackers_copy = false;
+    BindConfig bind_copy;
     {
         std::scoped_lock lock(config_mutex_);
         proxy_copy = proxy_;
         filter_copy = ip_filter_;
         filter_trackers_copy = filter_trackers_;
+        bind_copy = bind_cfg_;
     }
 
     std::unordered_set<std::string> seen;
@@ -251,12 +284,13 @@ void TrackerManager::RequestScrape(TorrentId id, InfoHash info_hash,
             if (!url.empty() && seen.insert(url).second) {
                 pool_.Enqueue([this, id, url, info_hash, timeout, stop_flag = stop_flag_,
                                proxy = proxy_copy, ip_filter = filter_copy,
-                               filter_trackers = filter_trackers_copy]() mutable {
+                               filter_trackers = filter_trackers_copy,
+                               bind_cfg = bind_copy]() mutable {
                     if (stop_flag->load(std::memory_order_relaxed)) {
                         return;
                     }
-                    auto res =
-                        ScrapeSingleUrl(url, info_hash, timeout, proxy, ip_filter, filter_trackers);
+                    auto res = ScrapeSingleUrl(url, info_hash, timeout, proxy, ip_filter,
+                                               filter_trackers, bind_cfg);
                     if (stop_flag->load(std::memory_order_relaxed)) {
                         return;
                     }

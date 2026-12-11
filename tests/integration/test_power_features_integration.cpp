@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
@@ -9,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "platform/socket.hpp"
 #include "session/session.hpp"
 #include "torrent/torrent_creator.hpp"
 #include "torrent/torrent_meta.hpp"
@@ -50,7 +52,8 @@ TEST(PowerFeaturesIntegrationTest, SuperSeedsAcrossLoopbackSwarmWithRedistributi
     const auto payload = MakePatternBytes(16384U * 4U, 17U);
     {
         std::ofstream out(seed_dir / "pack.bin", std::ios::binary);
-        out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
     }
 
     harbour::TorrentCreateOptions copts;
@@ -95,7 +98,8 @@ TEST(PowerFeaturesIntegrationTest, SuperSeedsAcrossLoopbackSwarmWithRedistributi
     ASSERT_NE(s_port, 0U);
     ASSERT_NE(l1_port, 0U);
 
-    // Connect both leechers to the super-seeder AND to each other so HAVE redistributions unlock offers.
+    // Connect both leechers to the super-seeder AND to each other so HAVE redistributions unlock
+    // offers.
     leech1.AddTorrentPeer(*l1id, harbour::Endpoint{harbour::IpAddress::LoopbackV4(), s_port});
     leech2.AddTorrentPeer(*l2id, harbour::Endpoint{harbour::IpAddress::LoopbackV4(), s_port});
     leech2.AddTorrentPeer(*l2id, harbour::Endpoint{harbour::IpAddress::LoopbackV4(), l1_port});
@@ -120,7 +124,8 @@ TEST(PowerFeaturesIntegrationTest, RenamesTorrentAndFileAndExportsTorrentFromMag
     const auto payload = MakePatternBytes(16384U * 2U, 42U);
     {
         std::ofstream out(seed_dir / "movie.bin", std::ios::binary);
-        out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
     }
 
     harbour::TorrentCreateOptions copts;
@@ -148,11 +153,9 @@ TEST(PowerFeaturesIntegrationTest, RenamesTorrentAndFileAndExportsTorrentFromMag
     harbour::Session leecher(cfg);
     ASSERT_TRUE(leecher.Start().has_value());
 
-    const std::string magnet_uri = std::format(
-        "magnet:?xt=urn:btih:{}&dn=Initial+Magnet+Name&x.pe=127.0.0.1:{}",
-        meta.InfoHashHex(),
-        seeder.ListenPort()
-    );
+    const std::string magnet_uri =
+        std::format("magnet:?xt=urn:btih:{}&dn=Initial+Magnet+Name&x.pe=127.0.0.1:{}",
+                    meta.InfoHashHex(), seeder.ListenPort());
     auto lid = leecher.AddMagnet(magnet_uri, dl_dir);
     ASSERT_TRUE(lid.has_value());
     leecher.SetFirstLastPiecePriority(*lid, true);
@@ -174,8 +177,7 @@ TEST(PowerFeaturesIntegrationTest, RenamesTorrentAndFileAndExportsTorrentFromMag
     bool observed = false;
     while (std::chrono::steady_clock::now() < deadline) {
         const auto snap = leecher.GetSnapshot();
-        if (!snap->torrents.empty() &&
-            snap->torrents[0].name == "Custom Title" &&
+        if (!snap->torrents.empty() && snap->torrents[0].name == "Custom Title" &&
             !snap->torrents[0].files.empty() &&
             snap->torrents[0].files[0].relative_path == "renamed_folder/final_movie.bin") {
             observed = true;
@@ -189,5 +191,233 @@ TEST(PowerFeaturesIntegrationTest, RenamesTorrentAndFileAndExportsTorrentFromMag
 
     seeder.Stop();
     leecher.Stop();
+    std::filesystem::remove_all(root);
+}
+
+TEST(PowerFeaturesIntegrationTest, PersistsLifetimeStatsAcrossSessionRestarts) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_stats_persist_integ";
+    const auto seed_dir = root / "seed";
+    const auto dl_dir = root / "dl";
+    const auto state_dir = root / "state";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(dl_dir);
+    std::filesystem::create_directories(state_dir);
+
+    const auto payload = MakePatternBytes(98304U, 61);
+    {
+        std::ofstream out(seed_dir / "stats.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
+    }
+
+    harbour::TorrentCreateOptions copts;
+    copts.source_path = seed_dir / "stats.bin";
+    copts.version = harbour::TorrentVersion::V1;
+    copts.piece_length = 32768U;
+    auto torrent_bytes = harbour::CreateTorrentBytes(copts);
+    ASSERT_TRUE(torrent_bytes.has_value());
+
+    harbour::SessionSettings seed_cfg;
+    seed_cfg.download_dir = seed_dir;
+    seed_cfg.listen_port = 0;
+    seed_cfg.enable_dht = false;
+    seed_cfg.enable_lsd = false;
+    seed_cfg.enable_port_mapping = false;
+    seed_cfg.encryption = harbour::EncryptionPolicy::Disable;
+    seed_cfg.transport_mode = harbour::TransportMode::TcpOnly;
+    harbour::Session seeder(seed_cfg);
+    ASSERT_TRUE(seeder.Start().has_value());
+    ASSERT_TRUE(seeder.AddTorrentBytes(*torrent_bytes, seed_dir).has_value());
+    ASSERT_TRUE(WaitUntilSeeding(seeder, std::chrono::seconds(10)));
+
+    harbour::SessionSettings leech_cfg = seed_cfg;
+    leech_cfg.download_dir = dl_dir;
+    leech_cfg.state_dir = state_dir;
+
+    std::uint64_t first_dl = 0;
+    {
+        harbour::Session leecher(leech_cfg);
+        ASSERT_TRUE(leecher.Start().has_value());
+        auto lid = leecher.AddTorrentBytes(*torrent_bytes, dl_dir);
+        ASSERT_TRUE(lid.has_value());
+        leecher.AddTorrentPeer(
+            *lid, harbour::Endpoint{harbour::IpAddress::LoopbackV4(), seeder.ListenPort()});
+        ASSERT_TRUE(WaitUntilSeeding(leecher, std::chrono::seconds(10)));
+        const auto snap = leecher.GetSnapshot();
+        EXPECT_GE(snap->global_stats.session_downloaded_bytes, payload.size());
+        EXPECT_EQ(snap->global_stats.all_time_downloaded_bytes,
+                  snap->global_stats.session_downloaded_bytes);
+        EXPECT_EQ(snap->global_stats.session_count, 1ULL);
+        first_dl = snap->global_stats.all_time_downloaded_bytes;
+        leecher.Stop();
+    }
+
+    EXPECT_TRUE(std::filesystem::exists(state_dir / "stats.dat"));
+
+    // Restart session with same state_dir -> all_time_downloaded persists while session_downloaded
+    // starts at 0
+    {
+        harbour::Session leecher2(leech_cfg);
+        ASSERT_TRUE(leecher2.Start().has_value());
+        const auto snap2 = leecher2.GetSnapshot();
+        EXPECT_EQ(snap2->global_stats.all_time_downloaded_bytes, first_dl);
+        EXPECT_EQ(snap2->global_stats.session_downloaded_bytes, 0ULL);
+        EXPECT_EQ(snap2->global_stats.session_count, 2ULL);
+
+        leecher2.ResetLifetimeStats();
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const auto snap3 = leecher2.GetSnapshot();
+        EXPECT_EQ(snap3->global_stats.all_time_downloaded_bytes, 0ULL);
+        leecher2.Stop();
+    }
+
+    seeder.Stop();
+    std::filesystem::remove_all(root);
+}
+
+TEST(PowerFeaturesIntegrationTest, PollsLocalRssFeedMatchesRuleAndIngestsTorrentWithDedup) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_rss_integ";
+    const auto src_dir = root / "src";
+    const auto dl_dir = root / "dl";
+    const auto state_dir = root / "state";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(src_dir);
+    std::filesystem::create_directories(dl_dir);
+    std::filesystem::create_directories(state_dir);
+
+    const auto payload = MakePatternBytes(32768U, 99);
+    {
+        std::ofstream out(src_dir / "distro_s01e01.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
+    }
+
+    harbour::TorrentCreateOptions copts;
+    copts.source_path = src_dir / "distro_s01e01.bin";
+    copts.version = harbour::TorrentVersion::V1;
+    copts.piece_length = 16384U;
+    auto torrent_bytes = harbour::CreateTorrentBytes(copts);
+    ASSERT_TRUE(torrent_bytes.has_value());
+    auto meta = harbour::ParseTorrentBytes(*torrent_bytes).value();
+
+    auto listener = harbour::NativeSocket::CreateTcp(false);
+    ASSERT_TRUE(listener.has_value());
+    ASSERT_TRUE(listener->SetReuseAddr(true).has_value());
+    ASSERT_TRUE(listener->Bind(harbour::Endpoint{harbour::IpAddress::LoopbackV4(), 0}).has_value());
+    ASSERT_TRUE(listener->Listen(16).has_value());
+    ASSERT_TRUE(listener->SetNonBlocking(true).has_value());
+    const std::uint16_t port = listener->LocalEndpoint()->port;
+
+    const std::string xml_body =
+        std::format("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                    "<rss version=\"2.0\"><channel><title>Local Distro Feed</title>"
+                    "<item><title>Distro.S01E01.1080p</title><guid>ep1-1080</guid>"
+                    "<enclosure url=\"http://127.0.0.1:{}/distro.torrent\" length=\"{}\" "
+                    "type=\"application/x-bittorrent\"/></item>"
+                    "<item><title>Distro.S01E01.720p</title><guid>ep1-720</guid>"
+                    "<enclosure url=\"http://127.0.0.1:{}/distro.torrent\" length=\"{}\" "
+                    "type=\"application/x-bittorrent\"/></item>"
+                    "<item><title>Other.Show.S01E01.1080p</title><guid>other-1</guid>"
+                    "<enclosure url=\"http://127.0.0.1:{}/other.torrent\" length=\"100\" "
+                    "type=\"application/x-bittorrent\"/></item>"
+                    "</channel></rss>",
+                    port, torrent_bytes->size(), port, torrent_bytes->size(), port);
+
+    std::atomic<bool> stop_server{false};
+    std::thread server_thread([&]() {
+        while (!stop_server.load(std::memory_order_relaxed)) {
+            auto acc = listener->Accept();
+            if (!acc.has_value() || !acc->has_value()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            harbour::NativeSocket client = std::move((*acc)->first);
+            std::string req;
+            std::byte buf[2048];
+            const auto read_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            while (std::chrono::steady_clock::now() < read_deadline) {
+                auto rd = client.Recv(buf);
+                if (rd.has_value() && rd->bytes > 0) {
+                    req.append(reinterpret_cast<const char*>(buf), rd->bytes);
+                    if (req.find("\r\n\r\n") != std::string::npos) {
+                        break;
+                    }
+                } else {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+            }
+            std::string resp;
+            if (req.find("GET /distro.torrent ") != std::string::npos) {
+                resp = std::format("HTTP/1.1 200 OK\r\nContent-Type: application/x-bittorrent\r\n"
+                                   "Content-Length: {}\r\nConnection: close\r\n\r\n",
+                                   torrent_bytes->size());
+                const auto hdr_bytes = std::as_bytes(std::span(resp));
+                (void)client.Send(hdr_bytes);
+                (void)client.Send(*torrent_bytes);
+            } else {
+                resp = std::format("HTTP/1.1 200 OK\r\nContent-Type: application/rss+xml\r\n"
+                                   "Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                   xml_body.size(), xml_body);
+                (void)client.Send(std::as_bytes(std::span(resp)));
+            }
+            client.Close();
+        }
+    });
+
+    harbour::SessionSettings cfg;
+    cfg.download_dir = dl_dir;
+    cfg.state_dir = state_dir;
+    cfg.listen_port = 0;
+    cfg.enable_dht = false;
+    cfg.enable_lsd = false;
+    cfg.enable_port_mapping = false;
+
+    harbour::Session session(cfg);
+    ASSERT_TRUE(session.Start().has_value());
+
+    const std::string feed_url = std::format("http://127.0.0.1:{}/feed.xml", port);
+    harbour::RssRule rule;
+    rule.name = "Distro HD";
+    rule.enabled = true;
+    rule.feed_url = feed_url;
+    rule.must_contain = "Distro";
+    rule.smart_episode_filter = true;
+    rule.add_paused = true;
+    rule.category = "Linux";
+    session.UpsertRssRule(rule);
+    session.AddRssFeed(feed_url, 15);
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    bool matched_and_added = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto snap = session.GetSnapshot();
+        if (!snap->torrents.empty() && !snap->rss.feeds.empty() &&
+            snap->rss.feeds[0].articles.size() == 3U) {
+            matched_and_added = true;
+            EXPECT_EQ(snap->torrents.size(), 1U);
+            EXPECT_EQ(snap->torrents[0].info_hash_hex, meta.InfoHashHex());
+            EXPECT_EQ(snap->torrents[0].state, harbour::TorrentState::Paused);
+            EXPECT_EQ(snap->torrents[0].category, "Linux");
+            EXPECT_TRUE(snap->rss.feeds[0].articles[0].downloaded);
+            EXPECT_FALSE(snap->rss.feeds[0].articles[1].downloaded);
+            EXPECT_FALSE(snap->rss.feeds[0].articles[2].downloaded);
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_TRUE(matched_and_added);
+
+    // Refreshing again must not duplicate the torrent or re-download S01E01
+    session.RefreshAllRssFeeds();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    EXPECT_EQ(session.GetSnapshot()->torrents.size(), 1U);
+
+    session.Stop();
+    stop_server.store(true, std::memory_order_relaxed);
+    server_thread.join();
+    listener->Close();
+
+    EXPECT_TRUE(std::filesystem::exists(state_dir / "rss.dat"));
     std::filesystem::remove_all(root);
 }

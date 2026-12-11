@@ -175,3 +175,76 @@ TEST(DhtKrpcCodecTest, RoundTripsIpv6Nodes6AndValues) {
     EXPECT_TRUE(parsed->nodes[0].ep.ip.IsV6());
     EXPECT_EQ(parsed->nodes[0].ep.port, 6882U);
 }
+
+TEST(DhtBep32Test, IsolatesFamiliesAndHonorsWantWithSiblingNode) {
+    harbour::NodeId id4{};
+    id4.fill(std::byte{0x11});
+    harbour::NodeId id6 = id4;
+
+    std::vector<std::vector<std::byte>> sent_v4;
+    std::vector<std::vector<std::byte>> sent_v6;
+
+    auto node4 = harbour::DhtNode::CreateShared(
+        harbour::Endpoint{harbour::IpAddress::AnyV4(), 6881},
+        [&](std::span<const std::byte> pkt, const harbour::Endpoint&) {
+            sent_v4.emplace_back(pkt.begin(), pkt.end());
+            return true;
+        },
+        {}, id4);
+    auto node6 = harbour::DhtNode::CreateShared(
+        harbour::Endpoint{harbour::IpAddress::AnyV6(), 6881},
+        [&](std::span<const std::byte> pkt, const harbour::Endpoint&) {
+            sent_v6.emplace_back(pkt.begin(), pkt.end());
+            return true;
+        },
+        {}, id6);
+    node4->SetSiblingNode(node6.get());
+    node6->SetSiblingNode(node4.get());
+
+    harbour::NodeId seed4_id{};
+    seed4_id.fill(std::byte{0x22});
+    harbour::NodeId seed6_id{};
+    seed6_id.fill(std::byte{0x33});
+    const harbour::Endpoint ep4{harbour::IpAddress(harbour::IpAddress::V4Bytes{10, 0, 0, 5}), 6881};
+    const harbour::Endpoint ep6{*harbour::IpAddress::Parse("2001:db8::5"), 6881};
+
+    // Cross-family seeds must be ignored by each routing table
+    const std::array<harbour::DhtNodeInfo, 2> mixed_seeds{harbour::DhtNodeInfo{seed4_id, ep4},
+                                                          harbour::DhtNodeInfo{seed6_id, ep6}};
+    node4->LoadSeedNodes(mixed_seeds);
+    node6->LoadSeedNodes(mixed_seeds);
+    EXPECT_EQ(node4->RoutingTableSize(), 1U);
+    EXPECT_EQ(node6->RoutingTableSize(), 1U);
+
+    // Querying node4 with want=[n4, n6] must return both IPv4 and IPv6 nodes via sibling
+    harbour::NodeId requester_id{};
+    requester_id.fill(std::byte{0x44});
+    const auto q_both =
+        harbour::KrpcCodec::BuildFindNodeQuery("tx1", requester_id, id4, true, true);
+    node4->HandleDatagram(q_both, harbour::Endpoint{harbour::IpAddress::LoopbackV4(), 7000});
+    ASSERT_EQ(sent_v4.size(), 1U);
+    auto r_both = harbour::KrpcCodec::Parse(sent_v4.back());
+    ASSERT_TRUE(r_both.has_value());
+    EXPECT_EQ(r_both->nodes.size(), 3U);
+    bool has_seed4 = false;
+    bool has_seed6 = false;
+    for (const auto& n : r_both->nodes) {
+        if (n.ep == ep4) {
+            has_seed4 = true;
+        } else if (n.ep == ep6) {
+            has_seed6 = true;
+        }
+    }
+    EXPECT_TRUE(has_seed4);
+    EXPECT_TRUE(has_seed6);
+
+    // Querying node4 with want=[n6] only must return only the IPv6 node
+    const auto q_v6_only =
+        harbour::KrpcCodec::BuildFindNodeQuery("tx2", requester_id, id4, false, true);
+    node4->HandleDatagram(q_v6_only, harbour::Endpoint{harbour::IpAddress::LoopbackV4(), 7000});
+    ASSERT_EQ(sent_v4.size(), 2U);
+    auto r_v6_only = harbour::KrpcCodec::Parse(sent_v4.back());
+    ASSERT_TRUE(r_v6_only.has_value());
+    ASSERT_EQ(r_v6_only->nodes.size(), 1U);
+    EXPECT_TRUE(r_v6_only->nodes[0].ep.ip.IsV6());
+}

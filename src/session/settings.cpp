@@ -113,6 +113,12 @@ std::vector<std::byte> EncodeSettings(const SessionSettings& settings) {
     dict.emplace("theme_mode", BencodeValue{static_cast<std::int64_t>(settings.theme_mode)});
     dict.emplace("dark_theme", BencodeValue{std::int64_t{settings.dark_theme ? 1 : 0}});
     dict.emplace("close_to_tray", BencodeValue{std::int64_t{settings.close_to_tray ? 1 : 0}});
+    dict.emplace("prevent_sleep_dl",
+                 BencodeValue{std::int64_t{settings.prevent_sleep_while_downloading ? 1 : 0}});
+    dict.emplace("default_auto_tmm", BencodeValue{std::int64_t{settings.default_auto_tmm ? 1 : 0}});
+    if (!settings.bind_interface.empty()) {
+        dict.emplace("bind_interface", BencodeValue{settings.bind_interface});
+    }
     return EncodeBencode(BencodeValue{std::move(dict)});
 }
 
@@ -343,6 +349,15 @@ Result<SessionSettings> DecodeSettings(std::span<const std::byte> data) {
     }
     if (const auto it = dict->find("close_to_tray"); it != dict->end() && it->second.IsInt()) {
         s.close_to_tray = (*it->second.AsInt() != 0);
+    }
+    if (const auto it = dict->find("prevent_sleep_dl"); it != dict->end() && it->second.IsInt()) {
+        s.prevent_sleep_while_downloading = (*it->second.AsInt() != 0);
+    }
+    if (const auto it = dict->find("default_auto_tmm"); it != dict->end() && it->second.IsInt()) {
+        s.default_auto_tmm = (*it->second.AsInt() != 0);
+    }
+    if (const auto it = dict->find("bind_interface"); it != dict->end() && it->second.IsBytes()) {
+        s.bind_interface = *it->second.AsBytes();
     }
     return s;
 }

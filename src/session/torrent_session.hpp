@@ -20,6 +20,7 @@
 #include "peer/extension_protocol.hpp"
 #include "peer/peer_connection.hpp"
 #include "platform/endpoint.hpp"
+#include "platform/network_interface.hpp"
 #include "platform/poller.hpp"
 #include "session/session_log.hpp"
 #include "session/settings.hpp"
@@ -64,6 +65,8 @@ public:
     void MoveStorage(std::filesystem::path new_save_path);
     void DeletePayloadFiles() const;
     void SetCategory(std::string category) { category_ = std::move(category); }
+    void SetAutoTmm(bool enabled) noexcept { auto_tmm_ = enabled; }
+    [[nodiscard]] bool IsAutoTmm() const noexcept { return auto_tmm_; }
     void AddTag(const std::string& tag);
     void RemoveTag(const std::string& tag);
     void SetQueuePosition(std::uint32_t pos) noexcept { queue_position_ = pos; }
@@ -85,6 +88,10 @@ public:
     void SetLogCallback(std::function<void(LogLevel, LogCategory, std::string)> cb) noexcept {
         on_log_ = std::move(cb);
     }
+    using TrafficCallback =
+        std::function<void(std::uint64_t dl, std::uint64_t ul, std::uint64_t wasted,
+                           std::uint64_t hashfail_bytes, std::uint64_t hashfail_count)>;
+    void SetTrafficCallback(TrafficCallback cb) noexcept { on_traffic_ = std::move(cb); }
     bool RequestHolepunch(const Endpoint& relay_ep, const Endpoint& target_ep);
     void SetTrackers(std::vector<std::vector<std::string>> tiers);
     void SetWebSeeds(std::vector<std::string> urls);
@@ -96,6 +103,7 @@ public:
         ip_filter_ = std::move(ip_filter);
         blocked_counter_ = blocked_counter;
     }
+    void SetBindConfig(BindConfig bind_cfg) noexcept { bind_cfg_ = std::move(bind_cfg); }
 
     void AddCandidatePeers(std::span<const Endpoint> peers);
     void AttachInboundPeer(std::unique_ptr<PeerConnection> peer);
@@ -188,6 +196,7 @@ private:
     RateLimiter* global_ul_limiter_{nullptr};
     std::shared_ptr<const IpFilter> ip_filter_;
     std::atomic<std::uint64_t>* blocked_counter_{nullptr};
+    BindConfig bind_cfg_{};
 
     TorrentState state_{TorrentState::FetchingMetadata};
     std::string error_message_;
@@ -205,6 +214,7 @@ private:
     bool sequential_{false};
     bool first_last_piece_priority_{false};
     bool super_seeding_{false};
+    bool auto_tmm_{false};
     bool user_paused_{false};
     bool resume_after_check_{true};
     bool resume_after_move_{true};
@@ -223,6 +233,7 @@ private:
     std::optional<TorrentMeta> preview_meta_;
     std::function<void(CompletionNotice)> on_completed_;
     std::function<void(LogLevel, LogCategory, std::string)> on_log_;
+    TrafficCallback on_traffic_;
 
     std::unordered_map<std::uint64_t, std::unique_ptr<PeerConnection>> peers_;
     std::unordered_map<NativeSocketHandle, std::uint64_t> handle_to_peer_;
@@ -235,6 +246,9 @@ private:
 
     std::uint64_t uploaded_bytes_{0};
     std::uint64_t downloaded_bytes_{0};
+    std::uint64_t wasted_bytes_{0};
+    std::uint64_t hashfail_bytes_{0};
+    std::uint32_t hashfail_count_{0};
     double total_dl_bps_{0.0};
     double total_ul_bps_{0.0};
 

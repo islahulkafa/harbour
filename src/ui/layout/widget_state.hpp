@@ -2,6 +2,7 @@
 
 #include "ui/layout/yoga_node.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -45,6 +46,8 @@ struct ScrollState {
     float target_offset_y{0.0F};
     float content_height{0.0F};
     float viewport_height{0.0F};
+    bool scrollbar_dragging{false};
+    float scrollbar_drag_offset{0.0F};
 
     void SetBounds(float content_h, float viewport_h) noexcept;
     void ScrollBy(float delta_y) noexcept;
@@ -54,7 +57,15 @@ struct ScrollState {
     void Clamp() noexcept;
     [[nodiscard]] bool IsAnimating() const noexcept;
     [[nodiscard]] float MaxScroll() const noexcept;
+    [[nodiscard]] float ScrollbarInset(float width = 12.0F) const noexcept {
+        return MaxScroll() > 0.0F ? width : 0.0F;
+    }
     [[nodiscard]] UiRect ScrollbarThumbRect(UiRect track) const noexcept;
+    [[nodiscard]] static UiRect ScrollbarTrackRect(UiRect container, float width = 10.0F,
+                                                   float margin = 2.0F) noexcept;
+    bool BeginScrollbarDrag(UiRect track, float x, float y) noexcept;
+    bool UpdateScrollbarDrag(UiRect track, float y) noexcept;
+    void EndScrollbarDrag() noexcept { scrollbar_dragging = false; }
 };
 
 struct SplitPaneState {
@@ -132,5 +143,99 @@ struct BatchTorrentOptionsInit {
 
 [[nodiscard]] BatchTorrentOptionsInit
 ComputeBatchTorrentOptionsInit(std::span<const BatchTorrentOptionValues> items);
+
+enum class TaskbarProgressMode : std::uint8_t { None = 0, Normal = 1, Paused = 2, Error = 3 };
+
+struct TaskbarTorrentProgressInput {
+    bool is_downloading{false};
+    bool is_paused{false};
+    bool is_error{false};
+    bool is_complete{false};
+    std::uint64_t verified_bytes{0};
+    std::uint64_t wanted_bytes{0};
+};
+
+struct TaskbarProgressSummary {
+    TaskbarProgressMode mode{TaskbarProgressMode::None};
+    std::uint64_t completed{0};
+    std::uint64_t total{0};
+
+    [[nodiscard]] bool operator==(const TaskbarProgressSummary&) const = default;
+};
+
+[[nodiscard]] TaskbarProgressSummary
+ComputeTaskbarProgress(std::span<const TaskbarTorrentProgressInput> torrents) noexcept;
+
+struct PeerFlagsInput {
+    bool am_interested{false};
+    bool choked_by_peer{true};
+    bool peer_interested{false};
+    bool choking_peer{true};
+    bool encrypted{false};
+    bool is_utp{false};
+    bool incoming{false};
+    bool snubbed{false};
+    bool supports_v2{false};
+    bool supports_holepunch{false};
+};
+
+[[nodiscard]] std::string FormatPeerFlags(const PeerFlagsInput& p);
+[[nodiscard]] std::string DescribePeerFlags(const PeerFlagsInput& p);
+[[nodiscard]] std::string FormatShareRatio(std::uint64_t uploaded, std::uint64_t downloaded);
+[[nodiscard]] std::string ExtractIpFromEndpointString(std::string_view endpoint);
+
+enum class SearchFilterBy : std::uint8_t {
+    All = 0,
+    Name = 1,
+    Category = 2,
+    Tag = 3,
+    Tracker = 4,
+    SavePath = 5,
+    Hash = 6,
+};
+
+struct TorrentSearchInput {
+    std::string_view name;
+    std::string_view category;
+    std::span<const std::string> tags;
+    std::span<const std::string> tracker_urls;
+    std::string_view save_path;
+    std::string_view info_hash_hex;
+    std::string_view info_hash_v2_hex;
+};
+
+[[nodiscard]] bool MatchesTorrentSearchFilter(const TorrentSearchInput& t, std::string_view query,
+                                              SearchFilterBy mode) noexcept;
+[[nodiscard]] UiRect ComputeSearchClearRect(UiRect search_rect) noexcept;
+
+enum class PostDownloadAction : std::uint8_t {
+    None = 0,
+    ExitHarbour = 1,
+    Sleep = 2,
+    Hibernate = 3,
+    Shutdown = 4,
+};
+
+[[nodiscard]] std::string_view PostDownloadActionLabel(PostDownloadAction action) noexcept;
+
+class PostDownloadStateMachine {
+public:
+    static constexpr auto kCountdownDuration = std::chrono::seconds(30);
+
+    void SetAction(PostDownloadAction action) noexcept;
+    [[nodiscard]] PostDownloadAction OnTick(bool has_active_downloads,
+                                            std::chrono::steady_clock::time_point now) noexcept;
+    void Cancel() noexcept;
+    [[nodiscard]] PostDownloadAction ExecuteNow() noexcept;
+
+    [[nodiscard]] PostDownloadAction Action() const noexcept { return action_; }
+    [[nodiscard]] bool IsCountdownActive() const noexcept { return deadline_.has_value(); }
+    [[nodiscard]] int RemainingSeconds(std::chrono::steady_clock::time_point now) const noexcept;
+
+private:
+    PostDownloadAction action_{PostDownloadAction::None};
+    bool saw_active_downloads_{false};
+    std::optional<std::chrono::steady_clock::time_point> deadline_;
+};
 
 } // namespace harbour

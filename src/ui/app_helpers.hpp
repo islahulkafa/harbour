@@ -40,6 +40,7 @@ enum class ContextAction : int {
     RenameTorrent = 15,
     ExportTorrent = 16,
     ForceScrape = 17,
+    ToggleAutoTmm = 18,
     MoveQueueTop = 20,
     MoveQueueUp = 21,
     MoveQueueDown = 22,
@@ -62,8 +63,15 @@ enum class ContextAction : int {
     ViewSidebar = 510,
     ViewInspector = 511,
     ViewExecutionLog = 512,
+    ViewStatistics = 513,
     OpenSettings = 520,
     OpenAbout = 530,
+    OpenRssDownloader = 535,
+    ToggleAltSpeed = 540,
+    SetDlLimitBase = 550,
+    SetUlLimitBase = 560,
+    OpenSpeedSettings = 570,
+    PostDlBase = 580,
 };
 
 [[nodiscard]] inline std::wstring ToWide(std::string_view utf8) {

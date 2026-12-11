@@ -745,3 +745,178 @@ TEST(NetworkingPrivacyIntegrationTest, UtpHolepunchDisabledUnderLeakGuardAndTcpO
     s1.Stop();
     std::filesystem::remove_all(root);
 }
+
+TEST(NetworkingPrivacyIntegrationTest, TransfersAndBansPeerOverIpv6LoopbackWithCompactPeers6) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_it_ipv6_swarm_ban";
+    std::filesystem::remove_all(root);
+    const auto seed_dir = root / "seed";
+    const auto leech_dir = root / "leech";
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(leech_dir);
+
+    const auto payload = MakeDeterministicBytes(128ULL * 1024ULL, 0x37U);
+    {
+        std::ofstream out(seed_dir / "v6.bin", std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
+    }
+
+    harbour::SessionSettings seed_cfg;
+    seed_cfg.download_dir = seed_dir;
+    seed_cfg.listen_port = 0;
+    seed_cfg.enable_dht = false;
+    seed_cfg.enable_lsd = false;
+    seed_cfg.enable_port_mapping = false;
+    seed_cfg.encryption = harbour::EncryptionPolicy::Disable;
+    seed_cfg.transport_mode = harbour::TransportMode::TcpOnly;
+
+    harbour::Session seeder(seed_cfg);
+    ASSERT_TRUE(seeder.Start().has_value());
+
+    auto tr_sock = harbour::NativeSocket::CreateTcp(true);
+    ASSERT_TRUE(tr_sock.has_value());
+    ASSERT_TRUE(tr_sock->Bind(harbour::Endpoint{harbour::IpAddress::LoopbackV6(), 0}).has_value());
+    ASSERT_TRUE(tr_sock->Listen(8).has_value());
+    const auto tr_ep = tr_sock->LocalEndpoint();
+    ASSERT_TRUE(tr_ep.has_value());
+    ASSERT_TRUE(tr_sock->SetNonBlocking(true).has_value());
+
+    std::string peers6(18, '\0');
+    const auto v6_lo = harbour::IpAddress::LoopbackV6().AsV6();
+    std::memcpy(peers6.data(), v6_lo.data(), 16U);
+    const std::uint16_t sp = seeder.ListenPort();
+    peers6[16] = static_cast<char>((sp >> 8U) & 0xFFU);
+    peers6[17] = static_cast<char>(sp & 0xFFU);
+
+    std::atomic<bool> stop_tr{false};
+    std::jthread tr_thread([&] {
+        while (!stop_tr.load()) {
+            auto acc = tr_sock->Accept();
+            if (!acc || !acc->has_value()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+            auto& client = (*acc)->first;
+            std::array<std::byte, 2048> req_buf{};
+            (void)client.Recv(req_buf);
+            const std::string body = "d8:intervali60e6:peers618:" + peers6 + "e";
+            const std::string resp =
+                std::format("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.size(), body);
+            (void)client.Send(std::span<const std::byte>(
+                reinterpret_cast<const std::byte*>(resp.data()), resp.size()));
+        }
+    });
+
+    const auto torrent_bytes = BuildSingleFileTorrent(
+        "v6.bin", payload, std::format("http://[::1]:{}/announce", tr_ep->port));
+    ASSERT_TRUE(seeder.AddTorrentBytes(torrent_bytes, seed_dir).has_value());
+    ASSERT_TRUE(WaitUntilSeeding(seeder, std::chrono::seconds(10)));
+
+    harbour::SessionSettings leech_cfg = seed_cfg;
+    leech_cfg.download_dir = leech_dir;
+    harbour::Session leecher(leech_cfg);
+    ASSERT_TRUE(leecher.Start().has_value());
+    ASSERT_TRUE(leecher.AddTorrentBytes(torrent_bytes, leech_dir).has_value());
+
+    bool saw_v6_peer_in_snapshot = false;
+    bool completed = false;
+    const auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (std::chrono::steady_clock::now() < dl) {
+        const auto snap = leecher.GetSnapshot();
+        if (snap->global_stats.ipv6_peers > 0U && !snap->torrents.empty()) {
+            for (const auto& p : snap->torrents[0].peers) {
+                if (p.is_ipv6 && p.address.starts_with("[::1]:")) {
+                    saw_v6_peer_in_snapshot = true;
+                }
+            }
+        }
+        if (!snap->torrents.empty() && snap->torrents[0].state == harbour::TorrentState::Seeding) {
+            completed = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_TRUE(completed);
+    EXPECT_TRUE(saw_v6_peer_in_snapshot);
+    EXPECT_EQ(ReadFileAll(leech_dir / "v6.bin"), payload);
+
+    seeder.BanPeerIp("::1");
+    const auto ban_dl = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    bool banned = false;
+    while (std::chrono::steady_clock::now() < ban_dl) {
+        const auto snap = seeder.GetSnapshot();
+        if (snap->banned_peer_count == 1U && !snap->torrents.empty() &&
+            snap->torrents[0].peers.empty()) {
+            banned = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_TRUE(banned);
+
+    leecher.Stop();
+    seeder.Stop();
+    stop_tr.store(true);
+    std::filesystem::remove_all(root);
+}
+
+TEST(NetworkingPrivacyIntegrationTest, PerformsIpv6LoopbackDhtLookupAndAnnounce) {
+    harbour::InfoHash target{};
+    target.fill(std::byte{0x7E});
+
+    std::vector<harbour::Endpoint> discovered;
+    auto node_a = harbour::DhtNode::Create(
+        harbour::Endpoint{harbour::IpAddress::LoopbackV6(), 0},
+        [&](const harbour::InfoHash&, std::span<const harbour::Endpoint>) {});
+    ASSERT_TRUE(node_a.has_value());
+
+    auto node_b = harbour::DhtNode::Create(
+        harbour::Endpoint{harbour::IpAddress::LoopbackV6(), 0},
+        [&](const harbour::InfoHash& h, std::span<const harbour::Endpoint> eps) {
+            if (h == target) {
+                discovered.insert(discovered.end(), eps.begin(), eps.end());
+            }
+        });
+    ASSERT_TRUE(node_b.has_value());
+
+    const std::array<harbour::Endpoint, 1> seeds{(*node_a)->LocalEndpoint()};
+    (*node_b)->BootstrapFrom(seeds);
+
+    auto poller = harbour::Poller::Create();
+    ASSERT_TRUE(poller.has_value());
+    ASSERT_TRUE(poller->Add((*node_a)->NativeHandle(), harbour::PollEvents::Read));
+    ASSERT_TRUE(poller->Add((*node_b)->NativeHandle(), harbour::PollEvents::Read));
+
+    const auto pump = [&](std::chrono::milliseconds dur) {
+        const auto end = std::chrono::steady_clock::now() + dur;
+        while (std::chrono::steady_clock::now() < end) {
+            auto evs = poller->Poll(std::chrono::milliseconds(15));
+            if (evs.has_value()) {
+                for (const auto& ev : *evs) {
+                    if (ev.handle == (*node_a)->NativeHandle()) {
+                        (*node_a)->OnReadable();
+                    } else if (ev.handle == (*node_b)->NativeHandle()) {
+                        (*node_b)->OnReadable();
+                    }
+                }
+            }
+            const auto now = std::chrono::steady_clock::now();
+            (*node_a)->OnTick(now);
+            (*node_b)->OnTick(now);
+        }
+    };
+
+    pump(std::chrono::milliseconds(250));
+    EXPECT_GE((*node_b)->RoutingTableSize(), 1U);
+
+    (*node_b)->StartGetPeersLookup(target, 51413, true);
+    pump(std::chrono::milliseconds(250));
+
+    discovered.clear();
+    (*node_b)->StartGetPeersLookup(target, 0, false);
+    pump(std::chrono::milliseconds(250));
+
+    ASSERT_FALSE(discovered.empty());
+    EXPECT_EQ(discovered[0].ip, harbour::IpAddress::LoopbackV6());
+    EXPECT_EQ(discovered[0].port, 51413U);
+}

@@ -264,6 +264,46 @@ UiRect ScrollState::ScrollbarThumbRect(UiRect track) const noexcept {
     return UiRect{track.x, thumb_y, track.w, thumb_h};
 }
 
+UiRect ScrollState::ScrollbarTrackRect(UiRect container, float width, float margin) noexcept {
+    if (container.w <= width + margin || container.h <= margin * 2.0F) {
+        return {};
+    }
+    return UiRect{container.x + container.w - width - margin, container.y + margin, width,
+                  container.h - margin * 2.0F};
+}
+
+bool ScrollState::BeginScrollbarDrag(UiRect track, float x, float y) noexcept {
+    if (MaxScroll() <= 0.0F || !track.Contains(x, y)) {
+        return false;
+    }
+    const UiRect thumb = ScrollbarThumbRect(track);
+    if (thumb.Contains(x, y)) {
+        scrollbar_drag_offset = y - thumb.y;
+    } else {
+        scrollbar_drag_offset = thumb.h * 0.5F;
+        UpdateScrollbarDrag(track, y);
+    }
+    scrollbar_dragging = true;
+    return true;
+}
+
+bool ScrollState::UpdateScrollbarDrag(UiRect track, float y) noexcept {
+    const float max_s = MaxScroll();
+    if (max_s <= 0.0F || track.h <= 0.0F) {
+        return false;
+    }
+    const UiRect thumb = ScrollbarThumbRect(track);
+    const float travel = std::max(0.0F, track.h - thumb.h);
+    if (travel <= 0.0F) {
+        return false;
+    }
+    const float rel = std::clamp((y - scrollbar_drag_offset) - track.y, 0.0F, travel);
+    offset_y = (rel / travel) * max_s;
+    target_offset_y = offset_y;
+    Clamp();
+    return true;
+}
+
 void SplitPaneState::BeginDrag(float pointer_y) noexcept {
     dragging = true;
     drag_start_y = pointer_y;
@@ -400,6 +440,122 @@ ComputeBatchTorrentOptionsInit(std::span<const BatchTorrentOptionValues> items) 
     return out;
 }
 
+TaskbarProgressSummary
+ComputeTaskbarProgress(std::span<const TaskbarTorrentProgressInput> torrents) noexcept {
+    TaskbarProgressSummary out;
+    bool any_downloading = false;
+    bool any_paused = false;
+    bool any_error = false;
+    for (const auto& t : torrents) {
+        if (t.is_complete) {
+            continue;
+        }
+        if (t.is_error) {
+            any_error = true;
+        }
+        if (t.is_downloading) {
+            any_downloading = true;
+        } else if (t.is_paused) {
+            any_paused = true;
+        }
+        if (t.wanted_bytes > 0ULL) {
+            out.total += t.wanted_bytes;
+            out.completed += std::min(t.verified_bytes, t.wanted_bytes);
+        }
+    }
+    if (out.total == 0ULL) {
+        return TaskbarProgressSummary{};
+    }
+    if (any_error) {
+        out.mode = TaskbarProgressMode::Error;
+    } else if (any_downloading) {
+        out.mode = TaskbarProgressMode::Normal;
+    } else if (any_paused) {
+        out.mode = TaskbarProgressMode::Paused;
+    } else {
+        return TaskbarProgressSummary{};
+    }
+    return out;
+}
+
+std::string FormatPeerFlags(const PeerFlagsInput& p) {
+    std::string flags;
+    if (p.am_interested) {
+        flags.push_back(p.choked_by_peer ? 'd' : 'D');
+    }
+    if (p.peer_interested) {
+        flags.push_back(p.choking_peer ? 'u' : 'U');
+    }
+    if (p.encrypted) {
+        flags.push_back('E');
+    }
+    if (p.is_utp) {
+        flags.push_back('P');
+    }
+    if (p.incoming) {
+        flags.push_back('I');
+    }
+    if (p.snubbed) {
+        flags.push_back('S');
+    }
+    if (p.supports_v2) {
+        flags.push_back('2');
+    }
+    if (p.supports_holepunch) {
+        flags.push_back('H');
+    }
+    return flags.empty() ? std::string("-") : flags;
+}
+
+std::string DescribePeerFlags(const PeerFlagsInput& p) {
+    std::vector<std::string_view> parts;
+    if (p.am_interested) {
+        parts.push_back(p.choked_by_peer ? "d: Interested (choked)" : "D: Downloading");
+    }
+    if (p.peer_interested) {
+        parts.push_back(p.choking_peer ? "u: Peer interested (choked)" : "U: Uploading");
+    }
+    if (p.encrypted) {
+        parts.push_back("E: Encrypted (MSE)");
+    }
+    if (p.is_utp) {
+        parts.push_back("P: uTP");
+    }
+    if (p.incoming) {
+        parts.push_back("I: Incoming");
+    }
+    if (p.snubbed) {
+        parts.push_back("S: Snubbed");
+    }
+    if (p.supports_v2) {
+        parts.push_back("2: BitTorrent v2");
+    }
+    if (p.supports_holepunch) {
+        parts.push_back("H: Holepunch (BEP 55)");
+    }
+    if (parts.empty()) {
+        return "Idle peer connection";
+    }
+    std::string out;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0U) {
+            out += ", ";
+        }
+        out += parts[i];
+    }
+    return out;
+}
+
+std::string FormatShareRatio(std::uint64_t uploaded, std::uint64_t downloaded) {
+    if (downloaded == 0ULL) {
+        return uploaded > 0ULL ? "inf" : "0.00";
+    }
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), "%.2f",
+                  static_cast<double>(uploaded) / static_cast<double>(downloaded));
+    return buf;
+}
+
 void DropdownState::Close() noexcept {
     open = false;
     popup_rect = {};
@@ -495,6 +651,174 @@ bool CycleTextInputFocus(std::span<TextInputState* const> inputs, bool reverse) 
         return true;
     }
     return false;
+}
+
+std::string ExtractIpFromEndpointString(std::string_view endpoint) {
+    while (!endpoint.empty() && endpoint.front() == ' ') {
+        endpoint.remove_prefix(1U);
+    }
+    while (!endpoint.empty() && endpoint.back() == ' ') {
+        endpoint.remove_suffix(1U);
+    }
+    if (endpoint.empty()) {
+        return {};
+    }
+    if (endpoint.front() == '[') {
+        const std::size_t close = endpoint.find(']');
+        if (close != std::string_view::npos) {
+            return std::string(endpoint.substr(1U, close - 1U));
+        }
+    }
+    const std::size_t first_colon = endpoint.find(':');
+    const std::size_t last_colon = endpoint.rfind(':');
+    if (first_colon != std::string_view::npos && first_colon == last_colon) {
+        return std::string(endpoint.substr(0, last_colon));
+    }
+    return std::string(endpoint);
+}
+
+namespace {
+
+[[nodiscard]] bool ContainsCI(std::string_view haystack, std::string_view needle) noexcept {
+    if (needle.empty()) {
+        return true;
+    }
+    const auto it = std::search(
+        haystack.begin(), haystack.end(), needle.begin(), needle.end(),
+        [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); });
+    return it != haystack.end();
+}
+
+} // namespace
+
+bool MatchesTorrentSearchFilter(const TorrentSearchInput& t, std::string_view query,
+                                SearchFilterBy mode) noexcept {
+    if (query.empty()) {
+        return true;
+    }
+    auto match_tag = [&]() noexcept {
+        for (const auto& tag : t.tags) {
+            if (ContainsCI(tag, query)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto match_tracker = [&]() noexcept {
+        for (const auto& url : t.tracker_urls) {
+            if (ContainsCI(url, query)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto match_hash = [&]() noexcept {
+        return ContainsCI(t.info_hash_hex, query) || ContainsCI(t.info_hash_v2_hex, query);
+    };
+
+    switch (mode) {
+    case SearchFilterBy::All:
+        return ContainsCI(t.name, query) || ContainsCI(t.category, query) || match_tag() ||
+               match_tracker() || ContainsCI(t.save_path, query) || match_hash();
+    case SearchFilterBy::Name:
+        return ContainsCI(t.name, query);
+    case SearchFilterBy::Category:
+        return ContainsCI(t.category, query);
+    case SearchFilterBy::Tag:
+        return match_tag();
+    case SearchFilterBy::Tracker:
+        return match_tracker();
+    case SearchFilterBy::SavePath:
+        return ContainsCI(t.save_path, query);
+    case SearchFilterBy::Hash:
+        return match_hash();
+    }
+    return false;
+}
+
+UiRect ComputeSearchClearRect(UiRect search_rect) noexcept {
+    constexpr float kBtnSize = 18.0F;
+    const float x = std::max(search_rect.x, search_rect.x + search_rect.w - kBtnSize - 4.0F);
+    const float y = search_rect.y + std::max(0.0F, (search_rect.h - kBtnSize) * 0.5F);
+    return UiRect{x, y, kBtnSize, kBtnSize};
+}
+
+std::string_view PostDownloadActionLabel(PostDownloadAction action) noexcept {
+    switch (action) {
+    case PostDownloadAction::None:
+        return "Do Nothing";
+    case PostDownloadAction::ExitHarbour:
+        return "Exit Harbour";
+    case PostDownloadAction::Sleep:
+        return "Sleep System";
+    case PostDownloadAction::Hibernate:
+        return "Hibernate System";
+    case PostDownloadAction::Shutdown:
+        return "Shutdown System";
+    }
+    return "Do Nothing";
+}
+
+void PostDownloadStateMachine::SetAction(PostDownloadAction action) noexcept {
+    action_ = action;
+    deadline_.reset();
+    if (action_ == PostDownloadAction::None) {
+        saw_active_downloads_ = false;
+    }
+}
+
+PostDownloadAction
+PostDownloadStateMachine::OnTick(bool has_active_downloads,
+                                 std::chrono::steady_clock::time_point now) noexcept {
+    if (action_ == PostDownloadAction::None) {
+        saw_active_downloads_ = has_active_downloads;
+        deadline_.reset();
+        return PostDownloadAction::None;
+    }
+    if (has_active_downloads) {
+        saw_active_downloads_ = true;
+        deadline_.reset();
+        return PostDownloadAction::None;
+    }
+    if (!deadline_.has_value()) {
+        if (saw_active_downloads_) {
+            deadline_ = now + kCountdownDuration;
+        }
+        return PostDownloadAction::None;
+    }
+    if (now >= *deadline_) {
+        const PostDownloadAction fire = action_;
+        action_ = PostDownloadAction::None;
+        saw_active_downloads_ = false;
+        deadline_.reset();
+        return fire;
+    }
+    return PostDownloadAction::None;
+}
+
+void PostDownloadStateMachine::Cancel() noexcept {
+    action_ = PostDownloadAction::None;
+    saw_active_downloads_ = false;
+    deadline_.reset();
+}
+
+PostDownloadAction PostDownloadStateMachine::ExecuteNow() noexcept {
+    const PostDownloadAction fire = action_;
+    Cancel();
+    return fire;
+}
+
+int PostDownloadStateMachine::RemainingSeconds(
+    std::chrono::steady_clock::time_point now) const noexcept {
+    if (!deadline_.has_value()) {
+        return 0;
+    }
+    if (now >= *deadline_) {
+        return 0;
+    }
+    const auto rem_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(*deadline_ - now).count();
+    return static_cast<int>((rem_ms + 999) / 1000);
 }
 
 } // namespace harbour

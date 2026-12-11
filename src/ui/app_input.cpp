@@ -39,6 +39,26 @@ void HarbourApp::OnMouseMove(float phys_x, float phys_y) {
         RebuildLayout();
     }
 
+    auto to_ui = [](SkRect r) { return UiRect{r.left(), r.top(), r.width(), r.height()}; };
+    if (table_scroll_.scrollbar_dragging) {
+        table_scroll_.UpdateScrollbarDrag(ScrollState::ScrollbarTrackRect(to_ui(table_body_rect_)),
+                                          mouse_y_);
+        window_.RequestRedraw();
+        return;
+    }
+    if (sidebar_scroll_.scrollbar_dragging) {
+        sidebar_scroll_.UpdateScrollbarDrag(ScrollState::ScrollbarTrackRect(to_ui(sidebar_rect_)),
+                                            mouse_y_);
+        window_.RequestRedraw();
+        return;
+    }
+    if (inspector_scroll_.scrollbar_dragging) {
+        inspector_scroll_.UpdateScrollbarDrag(
+            ScrollState::ScrollbarTrackRect(to_ui(inspector_scroll_rect_)), mouse_y_);
+        window_.RequestRedraw();
+        return;
+    }
+
     if (context_menu_open_ && open_menu_idx_.has_value()) {
         for (std::size_t i = 0; i < menu_item_rects_.size(); ++i) {
             if (menu_item_rects_[i].contains(mouse_x_, mouse_y_) && i != *open_menu_idx_) {
@@ -81,7 +101,9 @@ void HarbourApp::UpdateMainCursor() {
         return;
     }
     if (resizing_col_.has_value() ||
-        (table_rect_.contains(mouse_x_, mouse_y_) && mouse_y_ < table_rect_.top() + kTableHeaderH &&
+        (table_rect_.contains(mouse_x_, mouse_y_) &&
+         mouse_y_ >= table_rect_.top() + TableTopOffset() &&
+         mouse_y_ < table_rect_.top() + TableTopOffset() + kTableHeaderH &&
          HitTestColumnDivider(mouse_x_ - (table_rect_.left() + 4.0F), col_widths_).has_value())) {
         window_.SetCursorShape(CursorShape::SizeWE);
         return;
@@ -128,7 +150,9 @@ void HarbourApp::UpdateMainCursor() {
         }
     }
     if (filter_by_btn_rect_.contains(mouse_x_, mouse_y_) ||
-        status_alt_btn_rect_.contains(mouse_x_, mouse_y_)) {
+        status_alt_btn_rect_.contains(mouse_x_, mouse_y_) ||
+        (post_dl_sm_.IsCountdownActive() && (post_dl_exec_btn_.contains(mouse_x_, mouse_y_) ||
+                                             post_dl_cancel_btn_.contains(mouse_x_, mouse_y_)))) {
         window_.SetCursorShape(CursorShape::Hand);
         return;
     }
@@ -173,7 +197,9 @@ void HarbourApp::UpdateMainCursor() {
             }
         }
     }
-    if (table_rect_.contains(mouse_x_, mouse_y_) && mouse_y_ < table_rect_.top() + kTableHeaderH) {
+    if (table_rect_.contains(mouse_x_, mouse_y_) &&
+        mouse_y_ >= table_rect_.top() + TableTopOffset() &&
+        mouse_y_ < table_rect_.top() + TableTopOffset() + kTableHeaderH) {
         window_.SetCursorShape(CursorShape::Hand);
         return;
     }
@@ -222,6 +248,13 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
             window_.SetCursorShape(CursorShape::Arrow);
             window_.RequestRedraw();
         }
+        if (table_scroll_.scrollbar_dragging || sidebar_scroll_.scrollbar_dragging ||
+            inspector_scroll_.scrollbar_dragging) {
+            table_scroll_.EndScrollbarDrag();
+            sidebar_scroll_.EndScrollbarDrag();
+            inspector_scroll_.EndScrollbarDrag();
+            window_.RequestRedraw();
+        }
         return;
     }
 
@@ -251,7 +284,8 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
             const float logical_h = static_cast<float>(backend_.Height()) / dpi;
             active_dropdown_.id = 1;
             active_dropdown_.selected_index = static_cast<std::size_t>(filter_by_);
-            active_dropdown_.options = {"Name", "Category", "Tracker", "Save Path"};
+            active_dropdown_.options = {"All",     "Name",      "Category", "Tag",
+                                        "Tracker", "Save Path", "Hash"};
             LayoutDropdownPopup(active_dropdown_,
                                 UiRect{filter_by_btn_rect_.left(), filter_by_btn_rect_.top(),
                                        filter_by_btn_rect_.width(), filter_by_btn_rect_.height()},
@@ -334,8 +368,26 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
     }
 
     if (btn == MouseButton::Left) {
+        auto to_ui = [](SkRect r) { return UiRect{r.left(), r.top(), r.width(), r.height()}; };
+        if (table_scroll_.BeginScrollbarDrag(
+                ScrollState::ScrollbarTrackRect(to_ui(table_body_rect_)), x, y) ||
+            (sidebar_visible_ &&
+             sidebar_scroll_.BeginScrollbarDrag(
+                 ScrollState::ScrollbarTrackRect(to_ui(sidebar_rect_)), x, y)) ||
+            (inspector_open_ &&
+             inspector_scroll_.BeginScrollbarDrag(
+                 ScrollState::ScrollbarTrackRect(to_ui(inspector_scroll_rect_)), x, y))) {
+            window_.RequestRedraw();
+            return;
+        }
 
         if (search_rect_.contains(x, y)) {
+            if (!search_input_.text.empty() && SearchInputClearRect(search_rect_).contains(x, y)) {
+                search_input_.SetText("");
+                table_scroll_.offset_y = 0.0F;
+                window_.RequestRedraw();
+                return;
+            }
             search_input_.Focus();
             ResetCursorBlink();
             window_.RequestRedraw();
@@ -383,6 +435,25 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
             window_.RequestRedraw();
             return;
         }
+    } else if (btn == MouseButton::Right) {
+        if (status_dl_rect_.contains(x, y)) {
+            OpenSpeedLimitMenu(x, y, false);
+            window_.RequestRedraw();
+            return;
+        }
+        if (status_ul_rect_.contains(x, y)) {
+            OpenSpeedLimitMenu(x, y, true);
+            window_.RequestRedraw();
+            return;
+        }
+        if (status_alt_btn_rect_.contains(x, y)) {
+            OpenSpeedLimitMenu(x, y, false);
+            window_.RequestRedraw();
+            return;
+        }
+    }
+
+    if (btn == MouseButton::Left) {
 
         if (inspector_tab_strip_rect_.contains(x, y)) {
             for (std::size_t i = 0; i < inspector_tab_rects_.size(); ++i) {
@@ -506,7 +577,21 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
     const auto rows = FilteredAndSortedRows(snap);
 
     if (table_rect_.contains(x, y)) {
-        if (y < table_rect_.top() + kTableHeaderH) {
+        if (post_dl_sm_.IsCountdownActive() && y < table_rect_.top() + TableTopOffset()) {
+            if (btn == MouseButton::Left) {
+                if (post_dl_cancel_btn_.contains(x, y)) {
+                    post_dl_sm_.Cancel();
+                    window_.RequestRedraw();
+                } else if (post_dl_exec_btn_.contains(x, y)) {
+                    const auto act = post_dl_sm_.ExecuteNow();
+                    window_.RequestRedraw();
+                    ExecutePostDownloadAction(act);
+                }
+            }
+            return;
+        }
+        const float hdr_top = table_rect_.top() + TableTopOffset();
+        if (y < hdr_top + kTableHeaderH) {
             if (btn == MouseButton::Right) {
                 OpenHeaderColumnMenu(x, y);
                 window_.RequestRedraw();
@@ -547,7 +632,8 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
             }
         }
 
-        const float rel_y = y - (table_rect_.top() + kTableHeaderH) + table_scroll_.offset_y;
+        const float rel_y =
+            y - (table_rect_.top() + TableTopOffset() + kTableHeaderH) + table_scroll_.offset_y;
         const auto row_idx = static_cast<std::size_t>(std::max(0.0F, rel_y) / kTableRowH);
         if (row_idx < rows.size()) {
             const TorrentId tid = rows[row_idx]->id;
@@ -728,6 +814,20 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
                 return out;
             };
 
+            if (inspector_tab_ == InspectorTab::Speed) {
+                if (speed_global_btn_.contains(x, y)) {
+                    speed_show_global_ = true;
+                    window_.RequestRedraw();
+                    return;
+                }
+                if (speed_selected_btn_.contains(x, y) && snapshot_ &&
+                    PrimarySelectedTorrent(*snapshot_) != nullptr) {
+                    speed_show_global_ = false;
+                    window_.RequestRedraw();
+                    return;
+                }
+            }
+
             if (log_info_btn_.contains(x, y)) {
                 log_show_info_ = !log_show_info_;
                 inspector_scroll_.offset_y = 0.0F;
@@ -748,6 +848,13 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
             }
             if (log_filter_rect_.contains(x, y)) {
                 search_input_.Blur();
+                if (!log_filter_input_.text.empty() &&
+                    SearchInputClearRect(log_filter_rect_).contains(x, y)) {
+                    log_filter_input_.SetText("");
+                    inspector_scroll_.offset_y = 0.0F;
+                    window_.RequestRedraw();
+                    return;
+                }
                 log_filter_input_.Focus();
                 ResetCursorBlink();
                 window_.RequestRedraw();
@@ -923,7 +1030,12 @@ void HarbourApp::OnKey(std::uint32_t vk, bool down, bool ctrl, bool shift, bool)
         context_menu_open_ = false;
         open_menu_idx_.reset();
         active_dropdown_.Close();
-        search_input_.Blur();
+        if (search_input_.focused && !search_input_.text.empty()) {
+            search_input_.SetText("");
+            table_scroll_.offset_y = 0.0F;
+        } else {
+            search_input_.Blur();
+        }
     } else if (ctrl && vk == 'O') {
         if (auto p = Win32Window::OpenTorrentFileDialog(window_.Hwnd())) {
             OpenTorrentFromPath(*p);
@@ -935,6 +1047,8 @@ void HarbourApp::OnKey(std::uint32_t vk, bool down, bool ctrl, bool shift, bool)
         OpenMagnetWindow();
     } else if (ctrl && vk == 'N') {
         OpenCreateTorrentWindow();
+    } else if (ctrl && vk == 'R') {
+        OpenRssWindow();
     } else if (log_filter_input_.focused) {
         ResetCursorBlink();
         if (ctrl && vk == 'V') {
@@ -972,6 +1086,8 @@ void HarbourApp::OnKey(std::uint32_t vk, bool down, bool ctrl, bool shift, bool)
         }
     } else if (vk == VK_DELETE && !selected_ids_.empty()) {
         OpenRemoveWindow(shift);
+    } else if (ctrl && vk == 'I') {
+        OpenStatisticsWindow();
     } else if (ctrl && vk == 'A' && snapshot_) {
         const auto rows = FilteredAndSortedRows(*snapshot_);
         selected_ids_.clear();
@@ -981,7 +1097,9 @@ void HarbourApp::OnKey(std::uint32_t vk, bool down, bool ctrl, bool shift, bool)
         if (!rows.empty()) {
             last_anchor_id_ = rows.front()->id;
         }
-    } else if ((vk == VK_UP || vk == VK_DOWN) && snapshot_) {
+    } else if ((vk == VK_UP || vk == VK_DOWN || vk == VK_PRIOR || vk == VK_NEXT || vk == VK_HOME ||
+                vk == VK_END) &&
+               snapshot_) {
         const auto rows = FilteredAndSortedRows(*snapshot_);
         if (!rows.empty()) {
             std::size_t cur_idx = 0;
@@ -1004,13 +1122,23 @@ void HarbourApp::OnKey(std::uint32_t vk, bool down, bool ctrl, bool shift, bool)
                     }
                 }
             }
+            const std::size_t page_rows = std::max<std::size_t>(
+                1U, static_cast<std::size_t>(table_body_rect_.height() / kTableRowH));
             std::size_t next_idx = cur_idx;
-            if (!has_cur) {
-                next_idx = (vk == VK_UP) ? (rows.size() - 1U) : 0U;
+            if (vk == VK_HOME) {
+                next_idx = 0U;
+            } else if (vk == VK_END) {
+                next_idx = rows.size() - 1U;
+            } else if (!has_cur) {
+                next_idx = (vk == VK_UP || vk == VK_PRIOR) ? (rows.size() - 1U) : 0U;
             } else if (vk == VK_UP && cur_idx > 0U) {
                 next_idx = cur_idx - 1U;
             } else if (vk == VK_DOWN && cur_idx + 1U < rows.size()) {
                 next_idx = cur_idx + 1U;
+            } else if (vk == VK_PRIOR) {
+                next_idx = cur_idx > page_rows ? (cur_idx - page_rows) : 0U;
+            } else if (vk == VK_NEXT) {
+                next_idx = std::min(rows.size() - 1U, cur_idx + page_rows);
             }
             if (shift && has_cur) {
                 const auto [lo, hi] = std::minmax(cur_idx, next_idx);
@@ -1059,13 +1187,13 @@ void HarbourApp::OnChar(std::uint32_t codepoint) {
 }
 
 void HarbourApp::OnDropFiles(std::vector<std::filesystem::path> paths) {
+    window_.ShowAndRestore();
     for (const auto& p : paths) {
         if (p.extension() == ".torrent") {
             OpenTorrentFromPath(p);
             break;
         }
     }
-    window_.ShowAndRestore();
     window_.RequestRedraw();
 }
 
@@ -1081,6 +1209,8 @@ void HarbourApp::OnTrayCommand(std::uint32_t command_id) {
         for (const auto& t : snapshot_->torrents) {
             session_->ResumeTorrent(t.id);
         }
+    } else if (command_id == kTrayCmdToggleAltSpeed && snapshot_) {
+        session_->SetAltSpeedEnabled(!snapshot_->alt_speed_active);
     } else if (command_id == kTrayCmdExit) {
         allow_background_quit_ = true;
         window_.RequestQuit();

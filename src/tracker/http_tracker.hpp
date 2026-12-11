@@ -13,6 +13,7 @@
 #include "crypto/error.hpp"
 #include "net/ip_filter.hpp"
 #include "platform/endpoint.hpp"
+#include "platform/network_interface.hpp"
 #include "session/settings.hpp"
 #include "torrent/torrent_meta.hpp"
 
@@ -29,6 +30,8 @@ struct TrackerAnnounceRequest {
     std::uint64_t left{0};
     TrackerEvent event{TrackerEvent::None};
     std::uint32_t numwant{50};
+    std::optional<std::string> ipv6_hint;
+    std::optional<std::string> ipv4_hint;
 };
 
 struct TrackerResponse {
@@ -57,17 +60,21 @@ struct TrackerScrapeStats {
 [[nodiscard]] Result<TrackerResponse>
 ParseHttpTrackerResponse(std::span<const std::byte> bencode_body);
 
+void MergeTrackerResponses(TrackerResponse& base, TrackerResponse&& extra);
+
 [[nodiscard]] Result<TrackerScrapeStats>
 ParseHttpScrapeResponse(std::span<const std::byte> bencode_body, const InfoHash& info_hash);
 
 [[nodiscard]] Result<TrackerResponse>
 AnnounceHttpTracker(std::string_view url, const TrackerAnnounceRequest& req,
                     std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
-                    const ProxySettings* proxy = nullptr, const IpFilter* ip_filter = nullptr);
+                    const ProxySettings* proxy = nullptr, const IpFilter* ip_filter = nullptr,
+                    const BindConfig* bind_cfg = nullptr);
 
 [[nodiscard]] Result<TrackerScrapeStats>
 ScrapeHttpTracker(std::string_view announce_url, const InfoHash& info_hash,
                   std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
-                  const ProxySettings* proxy = nullptr, const IpFilter* ip_filter = nullptr);
+                  const ProxySettings* proxy = nullptr, const IpFilter* ip_filter = nullptr,
+                  const BindConfig* bind_cfg = nullptr);
 
 } // namespace harbour

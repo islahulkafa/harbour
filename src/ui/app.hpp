@@ -7,7 +7,9 @@
 #include "ui/dialogs/create_torrent_dialog.hpp"
 #include "ui/dialogs/label_dialog.hpp"
 #include "ui/dialogs/remove_torrent_dialog.hpp"
+#include "ui/dialogs/rss_dialog.hpp"
 #include "ui/dialogs/settings_dialog.hpp"
+#include "ui/dialogs/statistics_dialog.hpp"
 #include "ui/dialogs/torrent_options_dialog.hpp"
 #include "ui/layout/animation.hpp"
 #include "ui/layout/file_tree.hpp"
@@ -52,8 +54,6 @@ public:
     void Shutdown() noexcept;
 
 private:
-    enum class SearchFilterBy { Name = 0, Category, Tracker, SavePath };
-
     enum class SidebarFilter {
         All = 0,
         Downloading,
@@ -110,7 +110,8 @@ private:
     void DrawLogInspector(SkCanvas* canvas, SkRect body);
     void DrawInspectorTabStrip(SkCanvas* canvas, SkRect area);
     [[nodiscard]] std::vector<const LogEntry*> FilteredLogEntries() const;
-    void DrawStatusBar(SkCanvas* canvas, SkRect area, const SessionSnapshot& snap);
+    void DrawStatusBar(SkCanvas* canvas, SkRect area, const SessionSnapshot& snap,
+                       std::size_t visible_count);
     void OpenMenuDropdown(std::size_t menu_idx);
 
     void OnMouseMove(float phys_x, float phys_y);
@@ -130,7 +131,7 @@ private:
     void OpenRenameWindow(TorrentId torrent_id, std::string current_name,
                           std::optional<std::size_t> file_index = std::nullopt);
     void OpenOptionsWindow();
-    void OpenSettingsWindow();
+    void OpenSettingsWindow(int initial_tab = -1);
     void OpenRemoveWindow(bool default_delete_files);
     bool EnsureSecondaryHost(SecondaryHost& host, const std::wstring& title, int width, int height,
                              Win32Callbacks callbacks, bool resizable);
@@ -139,8 +140,11 @@ private:
     template <typename Dialog>
     Win32Callbacks MakeBaseDialogCallbacks(SecondaryHost& host, Dialog& dialog);
     void OpenAboutWindow();
+    void OpenStatisticsWindow();
+    void OpenRssWindow();
     void OpenHeaderColumnMenu(float x, float y);
     void OpenRowContextMenu(float x, float y);
+    void OpenSpeedLimitMenu(float x, float y, bool upload_focus);
     void ScrollTableRowIntoView(std::size_t row_idx) noexcept;
     void SaveUiStateNow() const noexcept;
     void ApplyThemeMode(ThemeMode mode);
@@ -151,6 +155,11 @@ private:
     void ResumeSelected();
     void RemoveSelected(bool delete_files);
     void ExecuteContextAction(int action);
+    void ExecutePostDownloadAction(PostDownloadAction action);
+    [[nodiscard]] bool HasActiveDownloads() const noexcept;
+    [[nodiscard]] float TableTopOffset() const noexcept {
+        return post_dl_sm_.IsCountdownActive() ? 32.0F : 0.0F;
+    }
     [[nodiscard]] std::vector<const TorrentSnapshot*>
     FilteredAndSortedRows(const SessionSnapshot& snap) const;
     [[nodiscard]] const TorrentSnapshot* PrimarySelectedTorrent(const SessionSnapshot& snap) const;
@@ -188,13 +197,21 @@ private:
         SkRect rect{};
     };
 
-    SearchFilterBy filter_by_{SearchFilterBy::Name};
+    SearchFilterBy filter_by_{SearchFilterBy::All};
     std::array<SkRect, 5> menu_item_rects_{};
     std::optional<std::size_t> open_menu_idx_;
     SkRect filter_by_btn_rect_{};
     SkRect status_alt_btn_rect_{};
+    SkRect status_dl_rect_{};
+    SkRect status_ul_rect_{};
+    SkRect post_dl_exec_btn_{};
+    SkRect post_dl_cancel_btn_{};
+    PostDownloadStateMachine post_dl_sm_;
+    bool sleep_inhibited_{false};
     bool sidebar_visible_{true};
     bool inspector_open_{true};
+    bool drag_overlay_active_{false};
+    std::string drag_overlay_hint_;
     bool sec_status_open_{true};
     bool sec_cats_open_{true};
     bool sec_tags_open_{true};
@@ -226,6 +243,7 @@ private:
     std::string active_tracker_;
 
     ScrollState table_scroll_;
+    SkRect table_body_rect_{};
     std::vector<float> col_widths_{36.0F, 240.0F, 76.0F, 124.0F, 96.0F, 72.0F,
                                    72.0F, 84.0F,  84.0F, 64.0F,  52.0F, 84.0F};
     std::array<float, 12> custom_col_widths_{};
@@ -251,6 +269,7 @@ private:
     SkRect inspector_first_last_rect_{};
     SkRect inspector_super_seed_rect_{};
     ScrollState inspector_scroll_;
+    SkRect inspector_scroll_rect_{};
     FileTreeModel content_tree_;
     std::optional<TorrentId> content_tree_torrent_id_;
     std::vector<SkRect> file_chevron_rects_;
@@ -276,7 +295,12 @@ private:
     std::optional<std::uint64_t> selected_log_seq_;
 
     std::unordered_map<TorrentId, SpeedChart> torrent_charts_;
+    SpeedChart global_chart_;
     SpeedChart empty_chart_;
+    bool speed_show_global_{true};
+    SkRect speed_global_btn_{};
+    SkRect speed_selected_btn_{};
+    TaskbarProgressSummary last_taskbar_summary_{};
     std::chrono::steady_clock::time_point last_chart_sample_{};
     bool cursor_visible_{true};
     bool animations_enabled_{true};
@@ -308,6 +332,8 @@ private:
     SettingsDialog settings_dialog_;
     RemoveTorrentDialog remove_dialog_;
     AboutDialog about_dialog_;
+    StatisticsDialog stats_dialog_;
+    RssDialog rss_dialog_;
     SecondaryHost add_host_;
     SecondaryHost create_host_;
     SecondaryHost label_host_;
@@ -315,6 +341,8 @@ private:
     SecondaryHost settings_host_;
     SecondaryHost remove_host_;
     SecondaryHost about_host_;
+    SecondaryHost stats_host_;
+    SecondaryHost rss_host_;
     std::filesystem::path ui_state_path_;
 
     float mouse_x_{-1.0F};

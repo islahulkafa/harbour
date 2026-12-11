@@ -7,7 +7,9 @@
 #include <vector>
 
 #include "peer/peer_wire_transport.hpp"
+#include "session/rss_engine.hpp"
 #include "session/session_log.hpp"
+#include "session/session_stats.hpp"
 #include "storage/disk_manager.hpp"
 #include "torrent/torrent_meta.hpp"
 
@@ -22,9 +24,16 @@ struct PeerSnapshot {
     double upload_bps{0.0};
     double progress{0.0};
     bool encrypted{false};
+    bool is_ipv6{false};
     TransportKind transport{TransportKind::Tcp};
     bool choked_by_peer{true};
     bool choking_peer{true};
+    bool am_interested{false};
+    bool peer_interested{false};
+    bool incoming{false};
+    bool snubbed{false};
+    bool supports_v2{false};
+    bool supports_holepunch{false};
 };
 
 struct TrackerSnapshot {
@@ -65,6 +74,9 @@ struct TorrentSnapshot {
     std::uint64_t verified_bytes{0};
     std::uint64_t uploaded_bytes{0};
     std::uint64_t downloaded_bytes{0};
+    std::uint64_t wasted_bytes{0};
+    std::uint64_t hashfail_bytes{0};
+    std::uint32_t hashfail_count{0};
     double progress{0.0};
     double download_bps{0.0};
     double upload_bps{0.0};
@@ -84,6 +96,7 @@ struct TorrentSnapshot {
     bool sequential{false};
     bool first_last_piece_priority{false};
     bool super_seeding{false};
+    bool auto_tmm{false};
     std::string category;
     std::vector<std::string> tags;
     std::uint32_t queue_position{0};
@@ -111,7 +124,11 @@ struct SessionSnapshot {
     double total_download_bps{0.0};
     double total_upload_bps{0.0};
     std::size_t dht_nodes{0};
+    std::size_t dht_nodes_v4{0};
+    std::size_t dht_nodes_v6{0};
     bool proxy_active{false};
+    std::string bound_interface;
+    bool kill_switch_active{false};
     std::size_t ip_filter_rules{0};
     std::uint64_t ip_filter_blocked_count{0};
     std::size_t banned_peer_count{0};
@@ -119,6 +136,8 @@ struct SessionSnapshot {
     std::uint64_t effective_download_limit_bps{0};
     std::uint64_t effective_upload_limit_bps{0};
     DiskStats disk_stats{};
+    GlobalStatsSnapshot global_stats{};
+    RssSnapshot rss{};
     std::uint64_t log_generation{0};
     std::shared_ptr<const std::vector<LogEntry>> log_entries;
     std::string preview_info_hash_hex;

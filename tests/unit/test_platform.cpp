@@ -12,6 +12,7 @@
 
 #include "platform/endpoint.hpp"
 #include "platform/file.hpp"
+#include "platform/network_interface.hpp"
 #include "platform/poller.hpp"
 #include "platform/socket.hpp"
 #include "platform/thread_pool.hpp"
@@ -89,8 +90,7 @@ TEST(PlatformPollerTest, WakeUpInterruptsBlockedPollImmediately) {
     const auto start = std::chrono::steady_clock::now();
     const auto events = poller->Poll(std::chrono::milliseconds(2000));
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - start
-    );
+        std::chrono::steady_clock::now() - start);
     ASSERT_TRUE(events.has_value());
     EXPECT_LT(elapsed.count(), 500);
 }
@@ -107,9 +107,7 @@ TEST(PlatformSocketTest, LoopbackUdpRoundTrip) {
     ASSERT_TRUE(sender.has_value());
     const std::string payload = "udp-ok";
     const auto sent = sender->SendTo(
-        std::as_bytes(std::span<const char>(payload.data(), payload.size())),
-        *recv_ep
-    );
+        std::as_bytes(std::span<const char>(payload.data(), payload.size())), *recv_ep);
     ASSERT_TRUE(sent.has_value());
     EXPECT_EQ(*sent, payload.size());
 
@@ -118,10 +116,7 @@ TEST(PlatformSocketTest, LoopbackUdpRoundTrip) {
     const auto got = receiver->RecvFrom(buf);
     ASSERT_TRUE(got.has_value());
     ASSERT_TRUE(got->has_value());
-    EXPECT_EQ(
-        std::string(reinterpret_cast<const char*>(buf.data()), (*got)->first),
-        payload
-    );
+    EXPECT_EQ(std::string(reinterpret_cast<const char*>(buf.data()), (*got)->first), payload);
 }
 
 TEST(PlatformFileTest, SparseWriteAtAndReadAtRoundTrip) {
@@ -136,9 +131,7 @@ TEST(PlatformFileTest, SparseWriteAtAndReadAtRoundTrip) {
 
         const std::string data = "sparse-block";
         const auto written = file->WriteAt(
-            524288ULL,
-            std::as_bytes(std::span<const char>(data.data(), data.size()))
-        );
+            524288ULL, std::as_bytes(std::span<const char>(data.data(), data.size())));
         ASSERT_TRUE(written.has_value());
         EXPECT_EQ(*written, data.size());
         ASSERT_TRUE(file->Flush().has_value());
@@ -174,4 +167,40 @@ TEST(PlatformThreadPoolTest, ExecutesTasksAndShutsDownCleanly) {
     });
     EXPECT_EQ(f1.get() + f2.get(), 42);
     EXPECT_EQ(sum.load(std::memory_order_relaxed), 42);
+}
+
+TEST(PlatformInterfaceTest, EnumeratesLoopbackAndResolvesUpDownMissing) {
+    const auto ifaces = harbour::EnumerateNetworkInterfaces();
+    bool saw_loopback = false;
+    for (const auto& iface : ifaces) {
+        if (iface.is_loopback && iface.is_up && iface.ipv4.has_value()) {
+            saw_loopback = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(saw_loopback);
+
+    const std::array<harbour::NetworkInterfaceInfo, 2> mock_ifaces{{
+        {"WireGuard", "WireGuard Tunnel", true, false, harbour::IpAddress::LoopbackV4(),
+         std::nullopt},
+        {"Ethernet", "Intel NIC", false, false, harbour::IpAddress::LoopbackV4(), std::nullopt},
+    }};
+
+    const auto any_res = harbour::ResolveBoundInterface("", mock_ifaces);
+    EXPECT_FALSE(any_res.requested);
+    EXPECT_TRUE(any_res.available);
+
+    const auto up_res = harbour::ResolveBoundInterface("WireGuard", mock_ifaces);
+    EXPECT_TRUE(up_res.requested);
+    EXPECT_TRUE(up_res.available);
+    EXPECT_EQ(up_res.ipv4, harbour::IpAddress::LoopbackV4());
+
+    const auto down_res = harbour::ResolveBoundInterface("Ethernet", mock_ifaces);
+    EXPECT_TRUE(down_res.requested);
+    EXPECT_FALSE(down_res.available);
+    EXPECT_FALSE(down_res.ipv4.has_value());
+
+    const auto missing_res = harbour::ResolveBoundInterface("NonExistent", mock_ifaces);
+    EXPECT_TRUE(missing_res.requested);
+    EXPECT_FALSE(missing_res.available);
 }

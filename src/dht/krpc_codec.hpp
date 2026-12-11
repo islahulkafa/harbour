@@ -31,6 +31,9 @@ struct KrpcMessage {
     std::string token;
     std::vector<Endpoint> peers;
     std::vector<DhtNodeInfo> nodes;
+    bool has_want{false};
+    bool want_v4{false};
+    bool want_v6{false};
     std::int64_t error_code{0};
     std::string error_message;
 };
@@ -40,21 +43,26 @@ public:
     [[nodiscard]] static std::vector<std::byte> BuildPingQuery(std::string_view tx_id,
                                                                const NodeId& self_id);
     [[nodiscard]] static std::vector<std::byte>
-    BuildFindNodeQuery(std::string_view tx_id, const NodeId& self_id, const NodeId& target);
+    BuildFindNodeQuery(std::string_view tx_id, const NodeId& self_id, const NodeId& target,
+                       bool want_v4 = true, bool want_v6 = true);
     [[nodiscard]] static std::vector<std::byte>
-    BuildGetPeersQuery(std::string_view tx_id, const NodeId& self_id, const NodeId& info_hash);
+    BuildGetPeersQuery(std::string_view tx_id, const NodeId& self_id, const NodeId& info_hash,
+                       bool want_v4 = true, bool want_v6 = true);
     [[nodiscard]] static std::vector<std::byte>
     BuildAnnouncePeerQuery(std::string_view tx_id, const NodeId& self_id, const NodeId& info_hash,
-                           std::uint16_t port, std::string_view token, bool implied_port = false);
+                           std::uint16_t port, std::string_view token, bool implied_port = false,
+                           bool want_v4 = true, bool want_v6 = true);
 
     [[nodiscard]] static std::vector<std::byte> BuildPingResponse(std::string_view tx_id,
                                                                   const NodeId& self_id);
     [[nodiscard]] static std::vector<std::byte>
     BuildFindNodeResponse(std::string_view tx_id, const NodeId& self_id,
-                          std::span<const DhtNodeInfo> nodes);
+                          std::span<const DhtNodeInfo> nodes, bool include_v4 = true,
+                          bool include_v6 = true);
     [[nodiscard]] static std::vector<std::byte>
     BuildGetPeersResponse(std::string_view tx_id, const NodeId& self_id, std::string_view token,
-                          std::span<const Endpoint> peers, std::span<const DhtNodeInfo> nodes);
+                          std::span<const Endpoint> peers, std::span<const DhtNodeInfo> nodes,
+                          bool include_v4 = true, bool include_v6 = true);
     [[nodiscard]] static std::vector<std::byte>
     BuildErrorResponse(std::string_view tx_id, std::int64_t code, std::string_view msg);
 

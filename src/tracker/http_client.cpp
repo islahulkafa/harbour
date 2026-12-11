@@ -176,15 +176,22 @@ Result<HttpResponse> ParseHttpResponse(std::span<const std::byte> raw_bytes) {
 
 Result<HttpResponse> HttpClient::Get(std::string_view url, std::chrono::milliseconds timeout,
                                      int max_redirects, const ProxySettings* proxy,
-                                     const IpFilter* ip_filter) {
-    return Request("GET", url, {}, {}, timeout, max_redirects, proxy, ip_filter);
+                                     const IpFilter* ip_filter, const BindConfig* bind_cfg,
+                                     AddressFamilyFilter family_filter) {
+    return Request("GET", url, {}, {}, timeout, max_redirects, proxy, ip_filter, bind_cfg,
+                   family_filter);
 }
 
 Result<HttpResponse>
 HttpClient::Request(std::string_view method, std::string_view url,
                     const std::vector<std::pair<std::string, std::string>>& extra_headers,
                     std::span<const std::byte> body, std::chrono::milliseconds timeout,
-                    int max_redirects, const ProxySettings* proxy, const IpFilter* ip_filter) {
+                    int max_redirects, const ProxySettings* proxy, const IpFilter* ip_filter,
+                    const BindConfig* bind_cfg, AddressFamilyFilter family_filter) {
+    if (bind_cfg != nullptr && bind_cfg->IsBlocked()) {
+        return MakeError(ErrorCode::NetworkError,
+                         "Network traffic halted by interface kill-switch");
+    }
     std::string current_url(url);
     for (int hop = 0; hop <= max_redirects; ++hop) {
         auto parsed = ParseUrl(current_url);
@@ -222,15 +229,31 @@ HttpClient::Request(std::string_view method, std::string_view url,
 
             bool all_blocked = (ip_filter != nullptr);
             for (const auto& ep : *endpoints) {
+                if (family_filter == AddressFamilyFilter::Ipv4Only && ep.ip.IsV6()) {
+                    continue;
+                }
+                if (family_filter == AddressFamilyFilter::Ipv6Only && ep.ip.IsV4()) {
+                    continue;
+                }
                 if (ip_filter != nullptr && ip_filter->IsBlocked(ep.ip)) {
                     continue;
                 }
                 all_blocked = false;
+                std::optional<IpAddress> bind_ip;
+                if (bind_cfg != nullptr && bind_cfg->restricted) {
+                    bind_ip = bind_cfg->ForFamily(ep.ip.IsV6());
+                    if (!bind_ip.has_value()) {
+                        continue;
+                    }
+                }
                 auto sock = NativeSocket::CreateTcp(ep.ip.IsV6());
                 if (!sock)
                     continue;
                 if (!sock->SetNonBlocking(true))
                     continue;
+                if (bind_ip.has_value() && !sock->Bind(Endpoint{*bind_ip, 0})) {
+                    continue;
+                }
                 auto conn = sock->Connect(ep);
                 if (!conn)
                     continue;
@@ -312,13 +335,16 @@ HttpClient::Request(std::string_view method, std::string_view url,
             }
         }
 
+        const std::string host_header = parsed->host.find(':') != std::string::npos
+                                            ? std::format("[{}]", parsed->host)
+                                            : parsed->host;
         std::string req_str =
             std::format("{} {} HTTP/1.1\r\n"
                         "Host: {}:{}\r\n"
                         "User-Agent: Harbour/0.1\r\n"
                         "Accept: */*\r\n"
                         "Connection: close\r\n",
-                        method, parsed->path_and_query, parsed->host, parsed->port);
+                        method, parsed->path_and_query, host_header, parsed->port);
         for (const auto& [k, v] : extra_headers) {
             req_str += std::format("{}: {}\r\n", k, v);
         }

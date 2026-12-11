@@ -13,8 +13,8 @@ namespace harbour {
 
 DhtNode::DhtNode(NativeSocket socket, Endpoint local_ep, NodeId self_id, PeerCallback on_peers,
                  SendCallback send_fn)
-    : socket_(std::move(socket)), local_ep_(local_ep), table_(self_id),
-      on_peers_(std::move(on_peers)), send_fn_(std::move(send_fn)) {
+    : socket_(std::move(socket)), local_ep_(local_ep), is_ipv6_(local_ep.ip.IsV6()),
+      table_(self_id), on_peers_(std::move(on_peers)), send_fn_(std::move(send_fn)) {
     (void)FillRandomBytes(secret_cur_);
     secret_prev_ = secret_cur_;
 }
@@ -70,10 +70,27 @@ Result<std::unique_ptr<DhtNode>> DhtNode::Create(const Endpoint& bind_ep, PeerCa
 void DhtNode::LoadSeedNodes(std::span<const DhtNodeInfo> nodes) {
     const auto now = std::chrono::steady_clock::now();
     for (const auto& n : nodes) {
-        if (n.ep.port != 0U) {
+        if (n.ep.port != 0U && n.ep.ip.IsV6() == is_ipv6_) {
             (void)table_.InsertOrUpdate(n.id, n.ep, now);
         }
     }
+}
+
+std::vector<DhtNodeInfo> DhtNode::FindClosestNodes(const NodeId& target, std::size_t count) const {
+    const auto closest = table_.FindClosest(target, count);
+    std::vector<DhtNodeInfo> nodes;
+    nodes.reserve(closest.size());
+    for (const auto& c : closest) {
+        nodes.push_back(DhtNodeInfo{c.id, c.ep});
+    }
+    return nodes;
+}
+
+std::vector<Endpoint> DhtNode::FindStoredPeers(const InfoHash& info_hash) const {
+    if (const auto it = peer_store_.find(info_hash); it != peer_store_.end()) {
+        return it->second;
+    }
+    return {};
 }
 
 std::vector<DhtNodeInfo> DhtNode::ExportContacts(std::size_t max_nodes) const {
@@ -208,7 +225,7 @@ void DhtNode::BootstrapDefaults() {
     for (const auto& [host, port] : seeds) {
         if (auto res = ResolveHost(host, port); res.has_value()) {
             for (const auto& ep : *res) {
-                if (ep.ip.IsV4()) {
+                if (ep.ip.IsV6() == is_ipv6_) {
                     eps.push_back(ep);
                     break;
                 }
@@ -231,12 +248,13 @@ void DhtNode::StartFindNodeLookup(const NodeId& target, std::span<const Endpoint
     state.started_at = std::chrono::steady_clock::now();
 
     for (const auto& ep : extra_seeds) {
-        if (ep.port == 0U) {
+        if (ep.port == 0U || ep.ip.IsV6() != is_ipv6_) {
             continue;
         }
         state.queried_eps.insert(ep);
         const std::string tx = NextTxId();
-        const auto pkt = KrpcCodec::BuildFindNodeQuery(tx, table_.SelfId(), target);
+        const auto pkt =
+            KrpcCodec::BuildFindNodeQuery(tx, table_.SelfId(), target, !is_ipv6_, is_ipv6_);
         if (SendPacket(pkt, ep)) {
             pending_queries_.insert_or_assign(
                 tx, PendingQuery{"find_node", target, ep, std::nullopt, lid, state.started_at});
@@ -300,8 +318,10 @@ void DhtNode::AdvanceLookup(LookupState& lookup) {
         lookup.queried_eps.insert(cand.ep);
         const std::string tx = NextTxId();
         const auto pkt = lookup.is_bootstrap
-                             ? KrpcCodec::BuildFindNodeQuery(tx, table_.SelfId(), lookup.info_hash)
-                             : KrpcCodec::BuildGetPeersQuery(tx, table_.SelfId(), lookup.info_hash);
+                             ? KrpcCodec::BuildFindNodeQuery(tx, table_.SelfId(), lookup.info_hash,
+                                                             !is_ipv6_, is_ipv6_)
+                             : KrpcCodec::BuildGetPeersQuery(tx, table_.SelfId(), lookup.info_hash,
+                                                             !is_ipv6_, is_ipv6_);
         if (SendPacket(pkt, cand.ep)) {
             pending_queries_.insert_or_assign(
                 tx, PendingQuery{lookup.is_bootstrap ? "find_node" : "get_peers", lookup.info_hash,
@@ -336,37 +356,56 @@ void DhtNode::HandleDatagram(std::span<const std::byte> data, const Endpoint& fr
 }
 
 void DhtNode::HandleQuery(const KrpcMessage& msg, const Endpoint& from) {
-    (void)table_.InsertOrUpdate(msg.sender_id, from, std::chrono::steady_clock::now());
+    if (from.ip.IsV6() == is_ipv6_) {
+        (void)table_.InsertOrUpdate(msg.sender_id, from, std::chrono::steady_clock::now());
+    }
+
+    const bool req_v4 = msg.has_want ? msg.want_v4 : !from.ip.IsV6();
+    const bool req_v6 = msg.has_want ? msg.want_v6 : from.ip.IsV6();
+
+    auto collect_nodes = [&](const NodeId& target) {
+        std::vector<DhtNodeInfo> nodes;
+        const bool need_self = (is_ipv6_ && req_v6) || (!is_ipv6_ && req_v4);
+        if (need_self) {
+            auto self_nodes = FindClosestNodes(target, 8U);
+            nodes.insert(nodes.end(), self_nodes.begin(), self_nodes.end());
+        }
+        if (sibling_ != nullptr) {
+            const bool need_sib = (sibling_->IsIpv6() && req_v6) || (!sibling_->IsIpv6() && req_v4);
+            if (need_sib) {
+                auto sib_nodes = sibling_->FindClosestNodes(target, 8U);
+                nodes.insert(nodes.end(), sib_nodes.begin(), sib_nodes.end());
+            }
+        }
+        return nodes;
+    };
 
     if (msg.method == "ping") {
         (void)SendPacket(KrpcCodec::BuildPingResponse(msg.transaction_id, table_.SelfId()), from);
         return;
     }
     if (msg.method == "find_node") {
-        const auto closest = table_.FindClosest(msg.target_or_info_hash, 8U);
-        std::vector<DhtNodeInfo> nodes;
-        nodes.reserve(closest.size());
-        for (const auto& c : closest) {
-            nodes.push_back(DhtNodeInfo{c.id, c.ep});
-        }
-        (void)SendPacket(
-            KrpcCodec::BuildFindNodeResponse(msg.transaction_id, table_.SelfId(), nodes), from);
+        const auto nodes = collect_nodes(msg.target_or_info_hash);
+        (void)SendPacket(KrpcCodec::BuildFindNodeResponse(msg.transaction_id, table_.SelfId(),
+                                                          nodes, req_v4, req_v6),
+                         from);
         return;
     }
     if (msg.method == "get_peers") {
         const std::string tok = ComputeToken(from.ip, secret_cur_);
         std::vector<Endpoint> peers;
-        if (const auto it = peer_store_.find(msg.target_or_info_hash); it != peer_store_.end()) {
-            peers = it->second;
+        if ((is_ipv6_ && req_v6) || (!is_ipv6_ && req_v4)) {
+            auto self_peers = FindStoredPeers(msg.target_or_info_hash);
+            peers.insert(peers.end(), self_peers.begin(), self_peers.end());
         }
-        const auto closest = table_.FindClosest(msg.target_or_info_hash, 8U);
-        std::vector<DhtNodeInfo> nodes;
-        nodes.reserve(closest.size());
-        for (const auto& c : closest) {
-            nodes.push_back(DhtNodeInfo{c.id, c.ep});
+        if (sibling_ != nullptr &&
+            ((sibling_->IsIpv6() && req_v6) || (!sibling_->IsIpv6() && req_v4))) {
+            auto sib_peers = sibling_->FindStoredPeers(msg.target_or_info_hash);
+            peers.insert(peers.end(), sib_peers.begin(), sib_peers.end());
         }
+        const auto nodes = collect_nodes(msg.target_or_info_hash);
         (void)SendPacket(KrpcCodec::BuildGetPeersResponse(msg.transaction_id, table_.SelfId(), tok,
-                                                          peers, nodes),
+                                                          peers, nodes, req_v4, req_v6),
                          from);
         return;
     }
@@ -401,14 +440,17 @@ void DhtNode::HandleResponse(const KrpcMessage& msg, const Endpoint& from) {
     const PendingQuery pq = std::move(qit->second);
     pending_queries_.erase(qit);
 
-    const auto ins = table_.InsertOrUpdate(msg.sender_id, from, now);
+    const auto ins = (from.ip.IsV6() == is_ipv6_) ? table_.InsertOrUpdate(msg.sender_id, from, now)
+                                                  : RoutingTable::InsertResult{};
     if (ins.outcome == RoutingTable::InsertOutcome::NeedPingEvict &&
         ins.evict_candidate.has_value()) {
         Ping(ins.evict_candidate->ep);
     }
 
     for (const auto& n : msg.nodes) {
-        (void)table_.InsertOrUpdate(n.id, n.ep, now);
+        if (n.ep.ip.IsV6() == is_ipv6_) {
+            (void)table_.InsertOrUpdate(n.id, n.ep, now);
+        }
     }
 
     if (pq.lookup_id != 0ULL) {
@@ -424,11 +466,12 @@ void DhtNode::HandleResponse(const KrpcMessage& msg, const Endpoint& from) {
                 !msg.token.empty()) {
                 const std::string tx = NextTxId();
                 const auto apkt = KrpcCodec::BuildAnnouncePeerQuery(
-                    tx, table_.SelfId(), lookup.info_hash, lookup.announce_port, msg.token, false);
+                    tx, table_.SelfId(), lookup.info_hash, lookup.announce_port, msg.token, false,
+                    !is_ipv6_, is_ipv6_);
                 (void)SendPacket(apkt, from);
             }
             for (const auto& n : msg.nodes) {
-                if (!lookup.queried_eps.contains(n.ep)) {
+                if (n.ep.ip.IsV6() == is_ipv6_ && !lookup.queried_eps.contains(n.ep)) {
                     lookup.candidates.push_back(n);
                 }
             }

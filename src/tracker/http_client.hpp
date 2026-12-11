@@ -11,9 +11,12 @@
 
 #include "crypto/error.hpp"
 #include "net/ip_filter.hpp"
+#include "platform/network_interface.hpp"
 #include "session/settings.hpp"
 
 namespace harbour {
+
+enum class AddressFamilyFilter : std::uint8_t { Any = 0, Ipv4Only = 1, Ipv6Only = 2 };
 
 struct HttpResponse {
     int status_code{0};
@@ -28,7 +31,8 @@ public:
     [[nodiscard]] static Result<HttpResponse>
     Get(std::string_view url, std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
         int max_redirects = 3, const ProxySettings* proxy = nullptr,
-        const IpFilter* ip_filter = nullptr);
+        const IpFilter* ip_filter = nullptr, const BindConfig* bind_cfg = nullptr,
+        AddressFamilyFilter family_filter = AddressFamilyFilter::Any);
 
     [[nodiscard]] static Result<HttpResponse>
     Request(std::string_view method, std::string_view url,
@@ -36,7 +40,8 @@ public:
             std::span<const std::byte> body,
             std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
             int max_redirects = 3, const ProxySettings* proxy = nullptr,
-            const IpFilter* ip_filter = nullptr);
+            const IpFilter* ip_filter = nullptr, const BindConfig* bind_cfg = nullptr,
+            AddressFamilyFilter family_filter = AddressFamilyFilter::Any);
 };
 
 } // namespace harbour

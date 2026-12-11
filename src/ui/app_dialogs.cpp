@@ -33,12 +33,18 @@ void HarbourApp::OpenTorrentFromPath(const std::filesystem::path& path) {
     }
     CloseSecondaryHost(add_host_);
     const auto cur_cfg = session_->CurrentSettings();
-    add_dialog_.OpenTorrent(path, std::move(*meta), cur_cfg.download_dir, cur_cfg.categories);
+    add_dialog_.OpenTorrent(path, std::move(*meta), cur_cfg.download_dir, cur_cfg.categories,
+                            cur_cfg.default_auto_tmm);
     ResetCursorBlink();
 
     Win32Callbacks cb = MakeBaseDialogCallbacks(add_host_, add_dialog_);
     cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
-        if (!down || btn != MouseButton::Left) {
+        if (btn != MouseButton::Left) {
+            return;
+        }
+        if (!down) {
+            add_dialog_.OnMouseUp();
+            add_host_.window.RequestRedraw();
             return;
         }
         const float dpi = std::max(1.0F, add_host_.window.DpiScale());
@@ -88,7 +94,8 @@ void HarbourApp::OpenMagnetWindow(std::string initial_text) {
     }
     CloseSecondaryHost(add_host_);
     const auto cur_cfg = session_->CurrentSettings();
-    add_dialog_.OpenMagnet(cur_cfg.download_dir, std::move(initial_text), cur_cfg.categories);
+    add_dialog_.OpenMagnet(cur_cfg.download_dir, std::move(initial_text), cur_cfg.categories,
+                           cur_cfg.default_auto_tmm);
     ResetCursorBlink();
     last_magnet_preview_uri_ = std::string(add_dialog_.MagnetUriText());
     if (!last_magnet_preview_uri_.empty()) {
@@ -111,7 +118,12 @@ void HarbourApp::OpenMagnetWindow(std::string initial_text) {
     Win32Callbacks cb = MakeBaseDialogCallbacks(add_host_, add_dialog_);
     cb.on_mouse_button = [this, sync_preview](MouseButton btn, bool down, float px, float py, bool,
                                               bool) {
-        if (!down || btn != MouseButton::Left) {
+        if (btn != MouseButton::Left) {
+            return;
+        }
+        if (!down) {
+            add_dialog_.OnMouseUp();
+            add_host_.window.RequestRedraw();
             return;
         }
         const float dpi = std::max(1.0F, add_host_.window.DpiScale());
@@ -159,11 +171,14 @@ void HarbourApp::OpenMagnetWindow(std::string initial_text) {
     }
 }
 
-void HarbourApp::OpenSettingsWindow() {
+void HarbourApp::OpenSettingsWindow(int initial_tab) {
     if (!session_) {
         return;
     }
     if (settings_host_.active && settings_host_.window.Hwnd() != nullptr) {
+        if (initial_tab >= 0) {
+            settings_dialog_.SelectTab(initial_tab);
+        }
         settings_host_.window.ShowAndRestore();
         SetForegroundWindow(settings_host_.window.Hwnd());
         settings_host_.window.RequestRedraw();
@@ -176,6 +191,9 @@ void HarbourApp::OpenSettingsWindow() {
     pre_settings_theme_mode_ = theme_mode_;
     const std::size_t filter_rules = snapshot_ ? snapshot_->ip_filter_rules : 0U;
     settings_dialog_.Open(cur, AreShellAssociationsRegistered(), filter_rules);
+    if (initial_tab >= 0) {
+        settings_dialog_.SelectTab(initial_tab);
+    }
     ResetCursorBlink();
 
     Win32Callbacks cb = MakeBaseDialogCallbacks(settings_host_, settings_dialog_);
@@ -194,7 +212,12 @@ void HarbourApp::OpenSettingsWindow() {
         }
     };
     cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
-        if (!down || btn != MouseButton::Left) {
+        if (btn != MouseButton::Left) {
+            return;
+        }
+        if (!down) {
+            settings_dialog_.OnMouseUp();
+            settings_host_.window.RequestRedraw();
             return;
         }
         const float dpi = std::max(1.0F, settings_host_.window.DpiScale());
@@ -235,6 +258,11 @@ void HarbourApp::OpenSettingsWindow() {
             }
             ResetCursorBlink();
             RenderDialogHost(settings_host_, settings_dialog_);
+        }
+    };
+    cb.on_mouse_wheel = [this](float delta_y, float, float, bool) {
+        if (settings_dialog_.OnMouseWheel(delta_y)) {
+            settings_host_.window.RequestRedraw();
         }
     };
     cb.on_key = [this](std::uint32_t vk, bool down, bool ctrl, bool shift, bool) {
@@ -477,7 +505,12 @@ void HarbourApp::OpenOptionsWindow() {
 
     Win32Callbacks cb = MakeBaseDialogCallbacks(options_host_, options_dialog_);
     cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
-        if (!down || btn != MouseButton::Left) {
+        if (btn != MouseButton::Left) {
+            return;
+        }
+        if (!down) {
+            options_dialog_.OnMouseUp();
+            options_host_.window.RequestRedraw();
             return;
         }
         const float dpi = std::max(1.0F, options_host_.window.DpiScale());
@@ -556,9 +589,16 @@ void HarbourApp::CloseSecondaryHost(SecondaryHost& host) noexcept {
     if (!host.active && host.window.Hwnd() == nullptr) {
         return;
     }
+    const bool had_focus =
+        host.window.Hwnd() != nullptr && GetForegroundWindow() == host.window.Hwnd();
     host.active = false;
     host.backend.Shutdown();
     host.window.Destroy();
+    if (!shutdown_done_ && had_focus && window_.Hwnd() != nullptr &&
+        IsWindowVisible(window_.Hwnd()) && !window_.IsMinimized()) {
+        BringWindowToTop(window_.Hwnd());
+        SetForegroundWindow(window_.Hwnd());
+    }
 }
 
 template <typename Dialog> void HarbourApp::RenderDialogHost(SecondaryHost& host, Dialog& dialog) {
@@ -577,9 +617,21 @@ template <typename Dialog> void HarbourApp::RenderDialogHost(SecondaryHost& host
     canvas->scale(dpi, dpi);
     const DialogFonts fonts{font_header_, font_body_, font_small_};
     if constexpr (requires {
-                      dialog.Draw(canvas, logical_w, logical_h, fonts, palette_, cursor_visible_);
+                      dialog.Draw(canvas, logical_w, logical_h, fonts, palette_, cursor_visible_,
+                                  snapshot_.get());
                   }) {
+        dialog.Draw(canvas, logical_w, logical_h, fonts, palette_, cursor_visible_,
+                    snapshot_.get());
+    } else if constexpr (requires {
+                             dialog.Draw(canvas, logical_w, logical_h, fonts, palette_,
+                                         cursor_visible_);
+                         }) {
         dialog.Draw(canvas, logical_w, logical_h, fonts, palette_, cursor_visible_);
+    } else if constexpr (requires {
+                             dialog.Draw(canvas, logical_w, logical_h, fonts, palette_,
+                                         snapshot_.get());
+                         }) {
+        dialog.Draw(canvas, logical_w, logical_h, fonts, palette_, snapshot_.get());
     } else {
         dialog.Draw(canvas, logical_w, logical_h, fonts, palette_);
     }
@@ -639,6 +691,12 @@ Win32Callbacks HarbourApp::MakeBaseDialogCallbacks(SecondaryHost& host, Dialog& 
         CloseSecondaryHost(host);
         return true;
     };
+    if constexpr (requires { dialog.OnMouseUp(); }) {
+        cb.on_capture_lost = [&host, &dialog]() {
+            dialog.OnMouseUp();
+            host.window.RequestRedraw();
+        };
+    }
     cb.on_destroyed = [&host]() { host.active = false; };
     return cb;
 }
@@ -724,6 +782,110 @@ void HarbourApp::OpenAboutWindow() {
     }
 }
 
+void HarbourApp::OpenStatisticsWindow() {
+    if (stats_host_.active && stats_host_.window.Hwnd() != nullptr) {
+        stats_host_.window.ShowAndRestore();
+        SetForegroundWindow(stats_host_.window.Hwnd());
+        stats_host_.window.RequestRedraw();
+        return;
+    }
+    stats_dialog_.Open();
+
+    Win32Callbacks cb = MakeBaseDialogCallbacks(stats_host_, stats_dialog_);
+    cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
+        if (!down || btn != MouseButton::Left) {
+            return;
+        }
+        const float dpi = std::max(1.0F, stats_host_.window.DpiScale());
+        if (stats_dialog_.OnMouseDown(px / dpi, py / dpi)) {
+            if (stats_dialog_.TakeResetRequested() && session_) {
+                session_->ResetLifetimeStats();
+            }
+            if (!stats_dialog_.IsOpen()) {
+                CloseSecondaryHost(stats_host_);
+            } else {
+                RenderDialogHost(stats_host_, stats_dialog_);
+            }
+        }
+    };
+    cb.on_key = [this](std::uint32_t vk, bool down, bool, bool, bool) {
+        if (down && stats_dialog_.OnKeyDown(vk)) {
+            CloseSecondaryHost(stats_host_);
+        }
+    };
+
+    if (EnsureSecondaryHost(stats_host_, L"Statistics", 560, 404, std::move(cb), false)) {
+        RenderDialogHost(stats_host_, stats_dialog_);
+    }
+}
+
+void HarbourApp::OpenRssWindow() {
+    if (rss_host_.active && rss_host_.window.Hwnd() != nullptr) {
+        rss_host_.window.ShowAndRestore();
+        SetForegroundWindow(rss_host_.window.Hwnd());
+        rss_host_.window.RequestRedraw();
+        return;
+    }
+    rss_dialog_.Open(snapshot_.get());
+    ResetCursorBlink();
+
+    Win32Callbacks cb = MakeBaseDialogCallbacks(rss_host_, rss_dialog_);
+    cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
+        if (btn != MouseButton::Left) {
+            return;
+        }
+        if (!down) {
+            rss_dialog_.OnMouseUp();
+            rss_host_.window.RequestRedraw();
+            return;
+        }
+        const float dpi = std::max(1.0F, rss_host_.window.DpiScale());
+        auto pick_folder = [this]() {
+            return Win32Window::BrowseFolderDialog(rss_host_.window.Hwnd());
+        };
+        rss_dialog_.OnMouseDown(px / dpi, py / dpi, pick_folder);
+        ApplyPendingDialogSubmissions();
+        if (!rss_dialog_.IsOpen()) {
+            CloseSecondaryHost(rss_host_);
+            window_.RequestRedraw();
+        } else {
+            ResetCursorBlink();
+            rss_host_.window.RequestRedraw();
+        }
+    };
+    cb.on_mouse_wheel = [this](float delta_y, float, float, bool) {
+        if (rss_dialog_.OnMouseWheel(delta_y)) {
+            rss_host_.window.RequestRedraw();
+        }
+    };
+    cb.on_key = [this](std::uint32_t vk, bool down, bool ctrl, bool shift, bool) {
+        if (!down) {
+            return;
+        }
+        auto get_clip = [this]() { return Win32Window::GetClipboardText(rss_host_.window.Hwnd()); };
+        if (rss_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+            ApplyPendingDialogSubmissions();
+            if (!rss_dialog_.IsOpen()) {
+                CloseSecondaryHost(rss_host_);
+                window_.RequestRedraw();
+            } else {
+                ResetCursorBlink();
+                rss_host_.window.RequestRedraw();
+            }
+        }
+    };
+    cb.on_char = [this](std::uint32_t codepoint) {
+        if (rss_dialog_.OnChar(codepoint)) {
+            ResetCursorBlink();
+            rss_host_.window.RequestRedraw();
+        }
+    };
+
+    if (EnsureSecondaryHost(rss_host_, L"RSS Downloader", 780, 500, std::move(cb), true)) {
+        RenderDialogHost(rss_host_, rss_dialog_);
+    }
+}
+
 bool HarbourApp::ApplyPendingDialogSubmissions() {
     if (!session_) {
         return false;
@@ -733,19 +895,22 @@ bool HarbourApp::ApplyPendingDialogSubmissions() {
         session_->CancelMagnetMetadataPreview();
         last_magnet_preview_uri_.clear();
         if (sub->resolved_meta.has_value()) {
-            if (auto res = session_->AddTorrentMeta(std::move(*sub->resolved_meta), sub->save_dir,
-                                                    sub->priorities, sub->category)) {
+            if (auto res =
+                    session_->AddTorrentMeta(std::move(*sub->resolved_meta), sub->save_dir,
+                                             sub->priorities, sub->category, sub->auto_tmm)) {
                 selected_ids_.clear();
                 selected_ids_.insert(*res);
             }
         } else if (sub->is_magnet) {
-            if (auto res = session_->AddMagnet(sub->magnet_uri, sub->save_dir, sub->category)) {
+            if (auto res = session_->AddMagnet(sub->magnet_uri, sub->save_dir, sub->category,
+                                               sub->auto_tmm)) {
                 selected_ids_.clear();
                 selected_ids_.insert(*res);
             }
         } else {
-            if (auto res = session_->AddTorrentFile(sub->torrent_path, sub->save_dir,
-                                                    sub->priorities, sub->category)) {
+            if (auto res =
+                    session_->AddTorrentFile(sub->torrent_path, sub->save_dir, sub->priorities,
+                                             sub->category, sub->auto_tmm)) {
                 selected_ids_.clear();
                 selected_ids_.insert(*res);
             }
@@ -823,6 +988,31 @@ bool HarbourApp::ApplyPendingDialogSubmissions() {
         for (TorrentId id : dec->ids) {
             session_->RemoveTorrent(id, dec->delete_files);
             selected_ids_.erase(id);
+        }
+    }
+    for (auto& act : rss_dialog_.TakeActions()) {
+        switch (act.type) {
+        case RssDialogAction::Type::AddFeed:
+            session_->AddRssFeed(std::move(act.feed_url), act.refresh_minutes);
+            break;
+        case RssDialogAction::Type::RemoveFeed:
+            session_->RemoveRssFeed(std::move(act.feed_url));
+            break;
+        case RssDialogAction::Type::RefreshFeed:
+            session_->RefreshRssFeed(std::move(act.feed_url));
+            break;
+        case RssDialogAction::Type::RefreshAll:
+            session_->RefreshAllRssFeeds();
+            break;
+        case RssDialogAction::Type::DownloadArticle:
+            session_->DownloadRssArticle(std::move(act.feed_url), std::move(act.guid));
+            break;
+        case RssDialogAction::Type::UpsertRule:
+            session_->UpsertRssRule(std::move(act.rule));
+            break;
+        case RssDialogAction::Type::RemoveRule:
+            session_->RemoveRssRule(std::move(act.rule_name));
+            break;
         }
     }
     return settings_saved;

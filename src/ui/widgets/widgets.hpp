@@ -70,9 +70,15 @@ void DrawDropdownTrigger(SkCanvas* canvas, SkRect rect, std::string_view selecte
 void DrawDropdownPopup(SkCanvas* canvas, const DropdownState& state, float mouse_x, float mouse_y,
                        const SkFont& font, const ThemePalette& palette);
 
+[[nodiscard]] inline SkRect SearchInputClearRect(SkRect rect) noexcept {
+    return ToSkRect(
+        ComputeSearchClearRect(UiRect{rect.left(), rect.top(), rect.width(), rect.height()}));
+}
+
 void DrawSearchInput(SkCanvas* canvas, SkRect rect, const TextInputState& input, const SkFont& font,
                      const ThemePalette& palette, bool show_cursor,
-                     bool leading_search_icon = false, bool enabled = true);
+                     bool leading_search_icon = false, bool enabled = true,
+                     bool clear_hovered = false);
 
 [[nodiscard]] float DrawKeycap(SkCanvas* canvas, float x, float y, std::string_view label,
                                const SkFont& font, const ThemePalette& palette);
@@ -112,6 +118,9 @@ void DrawProgressBar(SkCanvas* canvas, SkRect rect, double progress, ColorRgba f
 
 void DrawSplitHandle(SkCanvas* canvas, SkRect rect, bool hovered_or_dragging,
                      const ThemePalette& palette);
+
+void DrawScrollbar(SkCanvas* canvas, SkRect container_rect, const ScrollState& scroll,
+                   float mouse_x, float mouse_y, const ThemePalette& palette);
 
 struct ContextMenuItem {
     std::string label;

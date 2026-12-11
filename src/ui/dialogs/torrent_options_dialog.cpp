@@ -366,12 +366,15 @@ void TorrentOptionsDialog::Draw(SkCanvas* canvas, float win_w, float win_h,
                 sbg.setColor(ToSkColor(palette.bg_selected));
                 canvas->drawRect(row, sbg);
             }
-            DrawTextBox(
-                canvas, items[i], fonts.body,
-                (sel.has_value() && *sel == i) ? palette.text_on_accent : palette.text_primary,
-                SkRect::MakeLTRB(row.left() + 8.0F, row.top(), row.right() - 8.0F, row.bottom()),
-                TextAlign::Left, true);
+            DrawTextBox(canvas, items[i], fonts.body,
+                        (sel.has_value() && *sel == i) ? palette.text_on_accent
+                                                       : palette.text_primary,
+                        SkRect::MakeLTRB(row.left() + 8.0F, row.top(),
+                                         row.right() - 8.0F - list_scroll_.ScrollbarInset(10.0F),
+                                         row.bottom()),
+                        TextAlign::Left, true);
         }
+        DrawScrollbar(canvas, list_rect_, list_scroll_, mouse_x_, mouse_y_, palette);
         canvas->restore();
     }
 
@@ -399,6 +402,13 @@ bool TorrentOptionsDialog::OnMouseMove(float x, float y) {
     }
     mouse_x_ = x;
     mouse_y_ = y;
+    if (list_scroll_.scrollbar_dragging) {
+        list_scroll_.UpdateScrollbarDrag(
+            ScrollState::ScrollbarTrackRect(UiRect{list_rect_.left(), list_rect_.top(),
+                                                   list_rect_.width(), list_rect_.height()}),
+            y);
+        return true;
+    }
     hovered_tab_.reset();
     for (std::size_t i = 0; i < 3; ++i) {
         if (tab_rects_[i].contains(x, y)) {
@@ -524,6 +534,12 @@ bool TorrentOptionsDialog::OnMouseDown(float x, float y) {
         return true;
     }
     if (list_rect_.contains(x, y)) {
+        if (list_scroll_.BeginScrollbarDrag(
+                ScrollState::ScrollbarTrackRect(UiRect{list_rect_.left(), list_rect_.top(),
+                                                       list_rect_.width(), list_rect_.height()}),
+                x, y)) {
+            return true;
+        }
         constexpr float kRowH = 22.0F;
         const float rel_y = y - list_rect_.top() + list_scroll_.offset_y;
         const auto idx = static_cast<std::size_t>(std::max(0.0F, rel_y) / kRowH);

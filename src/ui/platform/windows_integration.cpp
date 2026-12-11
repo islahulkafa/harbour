@@ -2,6 +2,7 @@
 
 #include "ui/layout/ipc_codec.hpp"
 
+#include <cstring>
 #include <shlobj.h>
 #include <string_view>
 
@@ -141,6 +142,8 @@ bool RegisterShellAssociations() noexcept {
     bool ok = true;
     ok &= WriteHkcuString(L"Software\\Classes\\.torrent", nullptr, kTorrentProgId);
     ok &= WriteHkcuString(L"Software\\Classes\\Harbour.Torrent", nullptr, L"BitTorrent File");
+    ok &= WriteHkcuString(L"Software\\Classes\\Harbour.Torrent\\DefaultIcon", nullptr,
+                          L"\"" + exe + L"\",0");
     ok &=
         WriteHkcuString(L"Software\\Classes\\Harbour.Torrent\\shell\\open\\command", nullptr, cmd);
     ok &= WriteHkcuString(L"Software\\Classes\\magnet", nullptr, L"URL:Magnet URI");
@@ -167,6 +170,44 @@ bool UnregisterShellAssociations() noexcept {
 
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return true;
+}
+
+void SetSystemSleepInhibited(bool inhibit) noexcept {
+    const EXECUTION_STATE flags = inhibit ? (ES_CONTINUOUS | ES_SYSTEM_REQUIRED) : ES_CONTINUOUS;
+    (void)SetThreadExecutionState(flags);
+}
+
+bool ExecuteSystemPowerAction(SystemPowerAction action) noexcept {
+    if (action == SystemPowerAction::Sleep || action == SystemPowerAction::Hibernate) {
+        HMODULE mod = LoadLibraryW(L"PowrProf.dll");
+        if (mod == nullptr) {
+            return false;
+        }
+        FARPROC proc = GetProcAddress(mod, "SetSuspendState");
+        if (proc == nullptr) {
+            FreeLibrary(mod);
+            return false;
+        }
+        using SetSuspendStateFn = BOOLEAN(WINAPI*)(BOOLEAN, BOOLEAN, BOOLEAN);
+        SetSuspendStateFn fn = nullptr;
+        std::memcpy(&fn, &proc, sizeof(fn));
+        const BOOLEAN hibernate = (action == SystemPowerAction::Hibernate) ? TRUE : FALSE;
+        const BOOLEAN ok = fn(hibernate, FALSE, FALSE);
+        FreeLibrary(mod);
+        return ok != FALSE;
+    }
+
+    HANDLE token = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
+        TOKEN_PRIVILEGES tp{};
+        if (LookupPrivilegeValueW(nullptr, SE_SHUTDOWN_NAME, &tp.Privileges[0].Luid)) {
+            tp.PrivilegeCount = 1;
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            AdjustTokenPrivileges(token, FALSE, &tp, 0, nullptr, nullptr);
+        }
+        CloseHandle(token);
+    }
+    return InitiateSystemShutdownExW(nullptr, nullptr, 0, TRUE, FALSE, 0x00040000U) != FALSE;
 }
 
 } // namespace harbour

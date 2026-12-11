@@ -70,6 +70,13 @@ bool SettingsDialog::OnMouseMove(float x, float y) {
     }
     mouse_x_ = x;
     mouse_y_ = y;
+    if (watch_scroll_.scrollbar_dragging) {
+        watch_scroll_.UpdateScrollbarDrag(ScrollState::ScrollbarTrackRect(UiRect{
+                                              watch_list_rect_.left(), watch_list_rect_.top(),
+                                              watch_list_rect_.width(), watch_list_rect_.height()}),
+                                          y);
+        return true;
+    }
     hovered_tab_ = HitTestSettingsRail(tab_bar_rect_, x, y);
 
     std::optional<TooltipZone> next_tip;
@@ -127,10 +134,12 @@ CursorShape SettingsDialog::CursorForPoint(float x, float y) const noexcept {
     if (HitTestSettingsRail(tab_bar_rect_, x, y).has_value() || ok_btn_.contains(x, y) ||
         cancel_btn_.contains(x, y) || browse_btn_.contains(x, y) ||
         (inc_on && inc_browse_btn_.contains(x, y)) || use_inc_dir_box_.contains(x, y) ||
-        append_hb_box_.contains(x, y) || notify_complete_box_.contains(x, y) ||
+        append_hb_box_.contains(x, y) || default_auto_tmm_box_.contains(x, y) ||
+        notify_complete_box_.contains(x, y) || prevent_sleep_box_.contains(x, y) ||
         theme_btn_.contains(x, y) || tray_box_.contains(x, y) || assoc_btn_.contains(x, y) ||
-        transport_btn_.contains(x, y) || dht_box_.contains(x, y) || pex_box_.contains(x, y) ||
-        lsd_box_.contains(x, y) || upnp_box_.contains(x, y) || sched_enabled_box_.contains(x, y) ||
+        transport_btn_.contains(x, y) || bind_iface_btn_.contains(x, y) ||
+        dht_box_.contains(x, y) || pex_box_.contains(x, y) || lsd_box_.contains(x, y) ||
+        upnp_box_.contains(x, y) || sched_enabled_box_.contains(x, y) ||
         (sched_on && sched_days_btn_.contains(x, y)) || watch_browse_btn_.contains(x, y) ||
         watch_add_btn_.contains(x, y) ||
         (selected_watch_.has_value() && watch_remove_btn_.contains(x, y)) ||
@@ -179,6 +188,8 @@ bool SettingsDialog::OnMouseDown(
                 draft_.transport_mode = static_cast<TransportMode>(*hit);
             } else if (dropdown_.id == 4) {
                 draft_.encryption = static_cast<EncryptionPolicy>(*hit);
+            } else if (dropdown_.id == 5 && *hit < iface_names_.size()) {
+                draft_.bind_interface = iface_names_[*hit];
             }
             dropdown_.Close();
             return true;
@@ -186,7 +197,8 @@ bool SettingsDialog::OnMouseDown(
         const bool on_other_trigger =
             theme_btn_.contains(x, y) ||
             (draft_.alt_speed.schedule_enabled && sched_days_btn_.contains(x, y)) ||
-            transport_btn_.contains(x, y) || enc_btn_.contains(x, y);
+            transport_btn_.contains(x, y) || bind_iface_btn_.contains(x, y) ||
+            enc_btn_.contains(x, y);
         dropdown_.Close();
         if (!on_other_trigger) {
             return true;
@@ -349,8 +361,15 @@ bool SettingsDialog::OnMouseDown(
         return true;
     }
     if (watch_list_rect_.contains(x, y)) {
-        const auto idx =
-            static_cast<std::size_t>(std::max(0.0F, y - watch_list_rect_.top()) / 22.0F);
+        if (watch_scroll_.BeginScrollbarDrag(
+                ScrollState::ScrollbarTrackRect(
+                    UiRect{watch_list_rect_.left(), watch_list_rect_.top(),
+                           watch_list_rect_.width(), watch_list_rect_.height()}),
+                x, y)) {
+            return true;
+        }
+        const float rel_y = std::max(0.0F, y - watch_list_rect_.top() + watch_scroll_.offset_y);
+        const auto idx = static_cast<std::size_t>(rel_y / 22.0F);
         if (idx < draft_.watch_folders.size()) {
             selected_watch_ = idx;
         }
@@ -405,6 +424,23 @@ bool SettingsDialog::OnMouseDown(
                             win_w_, win_h_, 24.0F, transport_btn_.width());
         return true;
     }
+    if (bind_iface_btn_.contains(x, y) && !iface_labels_.empty()) {
+        BlurAllInputs();
+        dropdown_.id = 5;
+        dropdown_.selected_index = 0U;
+        for (std::size_t i = 0; i < iface_names_.size(); ++i) {
+            if (iface_names_[i] == draft_.bind_interface) {
+                dropdown_.selected_index = i;
+                break;
+            }
+        }
+        dropdown_.options = iface_labels_;
+        LayoutDropdownPopup(dropdown_,
+                            UiRect{bind_iface_btn_.left(), bind_iface_btn_.top(),
+                                   bind_iface_btn_.width(), bind_iface_btn_.height()},
+                            win_w_, win_h_, 24.0F, bind_iface_btn_.width());
+        return true;
+    }
     if (enc_btn_.contains(x, y)) {
         BlurAllInputs();
         dropdown_.id = 4;
@@ -444,6 +480,14 @@ bool SettingsDialog::OnMouseDown(
     }
     if (tray_box_.contains(x, y)) {
         draft_.close_to_tray = !draft_.close_to_tray;
+        return true;
+    }
+    if (default_auto_tmm_box_.contains(x, y)) {
+        draft_.default_auto_tmm = !draft_.default_auto_tmm;
+        return true;
+    }
+    if (prevent_sleep_box_.contains(x, y)) {
+        draft_.prevent_sleep_while_downloading = !draft_.prevent_sleep_while_downloading;
         return true;
     }
     if (proxy_enabled_box_.contains(x, y)) {
@@ -613,6 +657,17 @@ bool SettingsDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
         active->MoveEnd(shift);
     }
     return true;
+}
+
+bool SettingsDialog::OnMouseWheel(float delta_y) {
+    if (!open_) {
+        return false;
+    }
+    if (active_tab_ == Tab::Automation && watch_list_rect_.contains(mouse_x_, mouse_y_)) {
+        watch_scroll_.ScrollBy(-delta_y * 36.0F);
+        return true;
+    }
+    return false;
 }
 
 bool SettingsDialog::OnChar(std::uint32_t codepoint) {

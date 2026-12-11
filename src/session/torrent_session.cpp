@@ -47,6 +47,7 @@ void TorrentSession::InitializeWithMeta(TorrentMeta meta, std::vector<FilePriori
         sequential_ = resume->sequential;
         first_last_piece_priority_ = resume->first_last_piece_priority;
         super_seeding_ = resume->super_seeding;
+        auto_tmm_ = resume->auto_tmm;
         if (!resume->name.empty()) {
             display_name_ = resume->name;
         }
@@ -185,6 +186,7 @@ void TorrentSession::InitMissingPieceLayers() {
 
 void TorrentSession::Pause() {
     user_paused_ = true;
+    resume_after_check_ = false;
     if (state_ == TorrentState::Paused) {
         return;
     }
@@ -787,6 +789,7 @@ ResumeData TorrentSession::BuildResumeData() const {
     res.sequential = sequential_;
     res.first_last_piece_priority = first_last_piece_priority_;
     res.super_seeding = super_seeding_;
+    res.auto_tmm = auto_tmm_;
     res.file_path_overrides = file_path_overrides_;
     res.category = category_;
     res.tags = tags_;
@@ -835,6 +838,9 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
     snap.error_message = error_message_;
     snap.uploaded_bytes = uploaded_bytes_;
     snap.downloaded_bytes = downloaded_bytes_;
+    snap.wasted_bytes = wasted_bytes_;
+    snap.hashfail_bytes = hashfail_bytes_;
+    snap.hashfail_count = hashfail_count_;
     snap.download_bps = total_dl_bps_;
     snap.upload_bps = total_ul_bps_;
     snap.download_limit_bps = dl_limiter_.LimitBytesPerSec();
@@ -844,6 +850,7 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
     snap.sequential = sequential_;
     snap.first_last_piece_priority = first_last_piece_priority_;
     snap.super_seeding = super_seeding_;
+    snap.auto_tmm = auto_tmm_;
     snap.category = category_;
     snap.tags = tags_;
     snap.queue_position = queue_position_;
@@ -936,15 +943,23 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
         if (p_total > 0U && p->PeerHaveCount() == p_total) {
             ++snap.connected_seeds;
         }
-        snap.peers.push_back(PeerSnapshot{.address = p->RemoteEndpoint().ToString(),
-                                          .client = p->ClientName(),
-                                          .download_bps = p->DownloadRateBps(),
-                                          .upload_bps = p->UploadRateBps(),
-                                          .progress = p_prog,
-                                          .encrypted = p->IsEncrypted(),
-                                          .transport = p->Transport(),
-                                          .choked_by_peer = p->peer_choking,
-                                          .choking_peer = p->am_choking});
+        snap.peers.push_back(
+            PeerSnapshot{.address = p->RemoteEndpoint().ToString(),
+                         .client = p->ClientName(),
+                         .download_bps = p->DownloadRateBps(),
+                         .upload_bps = p->UploadRateBps(),
+                         .progress = p_prog,
+                         .encrypted = p->IsEncrypted(),
+                         .is_ipv6 = p->RemoteEndpoint().ip.IsV6(),
+                         .transport = p->Transport(),
+                         .choked_by_peer = p->peer_choking,
+                         .choking_peer = p->am_choking,
+                         .am_interested = p->am_interested,
+                         .peer_interested = p->peer_interested,
+                         .incoming = p->IsIncoming(),
+                         .snubbed = p->snubbed,
+                         .supports_v2 = p->peer_supports_v2,
+                         .supports_holepunch = p->peer_ut_holepunch_id.has_value()});
     }
 
     return snap;

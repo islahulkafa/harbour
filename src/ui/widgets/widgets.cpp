@@ -409,7 +409,7 @@ void DrawDropdownPopup(SkCanvas* canvas, const DropdownState& state, float mouse
 
 void DrawSearchInput(SkCanvas* canvas, SkRect rect, const TextInputState& input, const SkFont& font,
                      const ThemePalette& palette, bool show_cursor, bool leading_search_icon,
-                     bool enabled) {
+                     bool enabled, bool clear_hovered) {
     if (canvas == nullptr) {
         return;
     }
@@ -443,6 +443,11 @@ void DrawSearchInput(SkCanvas* canvas, SkRect rect, const TextInputState& input,
     inner.inset(8.0F, 2.0F);
     if (leading_search_icon) {
         inner = SkRect::MakeLTRB(inner.left() + 20.0F, inner.top(), inner.right(), inner.bottom());
+    }
+    const bool show_clear = leading_search_icon && enabled && !input.text.empty();
+    if (show_clear) {
+        inner = SkRect::MakeLTRB(inner.left(), inner.top(),
+                                 std::max(inner.left(), inner.right() - 20.0F), inner.bottom());
     }
     canvas->save();
     canvas->clipRect(inner);
@@ -486,6 +491,26 @@ void DrawSearchInput(SkCanvas* canvas, SkRect rect, const TextInputState& input,
         canvas->drawLine(cx, inner.top() + 4.0F, cx, inner.bottom() - 4.0F, cur_paint);
     }
     canvas->restore();
+
+    if (show_clear) {
+        const SkRect clr = SearchInputClearRect(rect);
+        if (clear_hovered) {
+            SkPaint hbg;
+            hbg.setAntiAlias(true);
+            hbg.setColor(ToSkColor(palette.bg_elevated));
+            canvas->drawRRect(SkRRect::MakeRectXY(clr, 2.0F, 2.0F), hbg);
+        }
+        SkPaint x_paint;
+        x_paint.setAntiAlias(true);
+        x_paint.setStyle(SkPaint::kStroke_Style);
+        x_paint.setStrokeWidth(1.5F);
+        x_paint.setStrokeCap(SkPaint::kRound_Cap);
+        x_paint.setColor(ToSkColor(clear_hovered ? palette.text_primary : palette.text_muted));
+        const float cx = clr.centerX();
+        const float cy = clr.centerY();
+        canvas->drawLine(cx - 3.5F, cy - 3.5F, cx + 3.5F, cy + 3.5F, x_paint);
+        canvas->drawLine(cx + 3.5F, cy - 3.5F, cx - 3.5F, cy + 3.5F, x_paint);
+    }
 }
 
 float DrawKeycap(SkCanvas* canvas, float x, float y, std::string_view label, const SkFont& font,
@@ -786,6 +811,44 @@ void DrawSplitHandle(SkCanvas* canvas, SkRect rect, bool hovered_or_dragging,
     const float h = hovered_or_dragging ? 2.0F : 1.0F;
     const float cy = rect.centerY() - h * 0.5F;
     canvas->drawRect(SkRect::MakeXYWH(rect.left(), cy, rect.width(), h), line);
+}
+
+void DrawScrollbar(SkCanvas* canvas, SkRect container_rect, const ScrollState& scroll,
+                   float mouse_x, float mouse_y, const ThemePalette& palette) {
+    if (canvas == nullptr || scroll.MaxScroll() <= 0.0F) {
+        return;
+    }
+    const UiRect track =
+        ScrollState::ScrollbarTrackRect(UiRect{container_rect.left(), container_rect.top(),
+                                               container_rect.width(), container_rect.height()});
+    const UiRect thumb = scroll.ScrollbarThumbRect(track);
+    if (thumb.w <= 0.0F || thumb.h <= 0.0F) {
+        return;
+    }
+    const bool track_hovered = track.Contains(mouse_x, mouse_y);
+    const bool thumb_hovered = thumb.Contains(mouse_x, mouse_y);
+    const bool active_track = track_hovered || scroll.scrollbar_dragging;
+
+    if (active_track) {
+        SkPaint track_paint;
+        track_paint.setAntiAlias(true);
+        track_paint.setColor(ToSkColor(palette.bg_elevated, 140));
+        canvas->drawRRect(SkRRect::MakeRectXY(ToSkRect(track), 4.0F, 4.0F), track_paint);
+    }
+
+    const float pill_w = active_track ? 8.0F : 5.0F;
+    const float pill_r = pill_w * 0.5F;
+    const float pill_x = thumb.x + (thumb.w - pill_w) - (active_track ? 1.0F : 0.5F);
+    const SkRect pill_rect = SkRect::MakeXYWH(pill_x, thumb.y, pill_w, thumb.h);
+
+    const ColorRgba thumb_col = scroll.scrollbar_dragging
+                                    ? palette.accent_primary
+                                    : (thumb_hovered ? palette.text_secondary : palette.text_muted);
+    SkPaint thumb_paint;
+    thumb_paint.setAntiAlias(true);
+    thumb_paint.setColor(
+        ToSkColor(thumb_col, scroll.scrollbar_dragging || thumb_hovered ? 255 : 190));
+    canvas->drawRRect(SkRRect::MakeRectXY(pill_rect, pill_r, pill_r), thumb_paint);
 }
 
 void LayoutContextMenu(std::vector<ContextMenuItem>& items, SkRect& out_menu_rect, float anchor_x,

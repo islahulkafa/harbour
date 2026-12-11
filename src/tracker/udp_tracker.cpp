@@ -9,6 +9,7 @@
 #include "platform/endpoint.hpp"
 #include "platform/poller.hpp"
 #include "platform/socket.hpp"
+#include "tracker/http_client.hpp"
 #include "tracker/url.hpp"
 
 namespace harbour {
@@ -219,10 +220,14 @@ UdpTrackerCodec::ParseScrapeResponse(std::span<const std::byte> data,
 namespace {
 
 template <typename Fn>
-auto ExecuteUdpExchange(std::string_view url, std::chrono::milliseconds timeout, Fn&& fn)
+auto ExecuteUdpExchange(std::string_view url, std::chrono::milliseconds timeout,
+                        const BindConfig* bind_cfg, AddressFamilyFilter family_filter, Fn&& fn)
     -> decltype(fn(
         std::uint64_t{}, Endpoint{}, std::declval<NativeSocket&>(),
         std::declval<const std::function<Result<std::size_t>(std::span<std::byte>)>&>())) {
+    if (bind_cfg != nullptr && bind_cfg->IsBlocked()) {
+        return MakeError(ErrorCode::NetworkError, "UDP tracker halted by interface kill-switch");
+    }
     auto parsed = ParseUrl(url);
     if (!parsed || parsed->scheme != "udp") {
         return MakeError(ErrorCode::InvalidArgument, "Invalid UDP tracker URL");
@@ -235,13 +240,27 @@ auto ExecuteUdpExchange(std::string_view url, std::chrono::milliseconds timeout,
 
     const Endpoint* target = nullptr;
     for (const auto& ep : *endpoints) {
+        if (family_filter == AddressFamilyFilter::Ipv4Only && ep.ip.IsV6()) {
+            continue;
+        }
+        if (family_filter == AddressFamilyFilter::Ipv6Only && ep.ip.IsV4()) {
+            continue;
+        }
+        if (bind_cfg != nullptr && bind_cfg->restricted &&
+            !bind_cfg->ForFamily(ep.ip.IsV6()).has_value()) {
+            continue;
+        }
         if (ep.ip.IsV4()) {
             target = &ep;
             break;
         }
+        if (target == nullptr) {
+            target = &ep;
+        }
     }
     if (target == nullptr) {
-        target = &(*endpoints)[0];
+        return MakeError(ErrorCode::NetworkError,
+                         "No UDP tracker endpoint matches bound interface IP family");
     }
 
     auto sock = NativeSocket::CreateUdp(target->ip.IsV6());
@@ -250,6 +269,16 @@ auto ExecuteUdpExchange(std::string_view url, std::chrono::milliseconds timeout,
     }
     if (auto r = sock->SetNonBlocking(true); !r) {
         return std::unexpected(r.error());
+    }
+    if (bind_cfg != nullptr && bind_cfg->restricted) {
+        const auto bind_ip = bind_cfg->ForFamily(target->ip.IsV6());
+        if (!bind_ip.has_value()) {
+            return MakeError(ErrorCode::NetworkError,
+                             "Bound interface lacks matching IP family for UDP tracker");
+        }
+        if (auto b = sock->Bind(Endpoint{*bind_ip, 0}); !b) {
+            return std::unexpected(b.error());
+        }
     }
     auto poller = Poller::Create();
     if (!poller || !poller->Add(sock->NativeHandle(), PollEvents::Read)) {
@@ -300,31 +329,71 @@ auto ExecuteUdpExchange(std::string_view url, std::chrono::milliseconds timeout,
 } // namespace
 
 Result<TrackerResponse> AnnounceUdpTracker(std::string_view url, const TrackerAnnounceRequest& req,
-                                           std::chrono::milliseconds timeout) {
-    return ExecuteUdpExchange(
-        url, timeout,
-        [&](std::uint64_t conn_id, const Endpoint& target, NativeSocket& sock,
-            const std::function<Result<std::size_t>(std::span<std::byte>)>& wait_recv)
-            -> Result<TrackerResponse> {
-            const std::uint32_t ann_tx = RandomTxId();
-            const auto ann_req = UdpTrackerCodec::BuildAnnounceRequest(conn_id, ann_tx, req);
-            if (auto s = sock.SendTo(ann_req, target); !s) {
-                return std::unexpected(s.error());
+                                           std::chrono::milliseconds timeout,
+                                           const BindConfig* bind_cfg) {
+    auto single_udp = [&](AddressFamilyFilter fam) -> Result<TrackerResponse> {
+        return ExecuteUdpExchange(
+            url, timeout, bind_cfg, fam,
+            [&](std::uint64_t conn_id, const Endpoint& target, NativeSocket& sock,
+                const std::function<Result<std::size_t>(std::span<std::byte>)>& wait_recv)
+                -> Result<TrackerResponse> {
+                const std::uint32_t ann_tx = RandomTxId();
+                const auto ann_req = UdpTrackerCodec::BuildAnnounceRequest(conn_id, ann_tx, req);
+                if (auto s = sock.SendTo(ann_req, target); !s) {
+                    return std::unexpected(s.error());
+                }
+                std::array<std::byte, 4096> recv_buf{};
+                auto n2 = wait_recv(recv_buf);
+                if (!n2) {
+                    return std::unexpected(n2.error());
+                }
+                return UdpTrackerCodec::ParseAnnounceResponse(
+                    std::span<const std::byte>(recv_buf.data(), *n2), ann_tx, target.ip.IsV6());
+            });
+    };
+
+    auto parsed = ParseUrl(url);
+    if (parsed) {
+        auto endpoints = ResolveHost(parsed->host, parsed->port);
+        if (endpoints && !endpoints->empty()) {
+            bool has_v4 = false;
+            bool has_v6 = false;
+            for (const auto& ep : *endpoints) {
+                if (bind_cfg != nullptr && bind_cfg->restricted &&
+                    !bind_cfg->ForFamily(ep.ip.IsV6()).has_value()) {
+                    continue;
+                }
+                if (ep.ip.IsV4()) {
+                    has_v4 = true;
+                } else {
+                    has_v6 = true;
+                }
             }
-            std::array<std::byte, 4096> recv_buf{};
-            auto n2 = wait_recv(recv_buf);
-            if (!n2) {
-                return std::unexpected(n2.error());
+            if (has_v4 && has_v6) {
+                auto r4 = single_udp(AddressFamilyFilter::Ipv4Only);
+                auto r6 = single_udp(AddressFamilyFilter::Ipv6Only);
+                if (r4.has_value() && r6.has_value()) {
+                    MergeTrackerResponses(*r4, std::move(*r6));
+                    return r4;
+                }
+                if (r4.has_value()) {
+                    return r4;
+                }
+                if (r6.has_value()) {
+                    return r6;
+                }
+                return r4;
             }
-            return UdpTrackerCodec::ParseAnnounceResponse(
-                std::span<const std::byte>(recv_buf.data(), *n2), ann_tx, target.ip.IsV6());
-        });
+        }
+    }
+    return single_udp(AddressFamilyFilter::Any);
 }
 
 Result<TrackerScrapeStats> ScrapeUdpTracker(std::string_view url, const InfoHash& info_hash,
-                                            std::chrono::milliseconds timeout) {
+                                            std::chrono::milliseconds timeout,
+                                            const BindConfig* bind_cfg) {
     return ExecuteUdpExchange(
-        url, timeout,
+        url, timeout, bind_cfg, AddressFamilyFilter::Any,
         [&](std::uint64_t conn_id, const Endpoint& target, NativeSocket& sock,
             const std::function<Result<std::size_t>(std::span<std::byte>)>& wait_recv)
             -> Result<TrackerScrapeStats> {
