@@ -27,6 +27,8 @@ struct ExtendedHandshake {
     std::uint32_t metadata_size{0};
     std::uint16_t listen_port{0};
     std::string client_version;
+    std::optional<IpAddress> your_ip;
+    std::optional<std::uint32_t> reqq;
 };
 
 enum class HolepunchMsgType : std::uint8_t { Rendezvous = 0, Connect = 1, Error = 2 };
@@ -59,10 +61,10 @@ struct PexMessage {
     std::vector<Endpoint> dropped;
 };
 
-[[nodiscard]] std::vector<std::byte> EncodeExtendedHandshake(std::uint16_t listen_port,
-                                                             std::uint32_t metadata_size,
-                                                             bool is_private, bool enable_pex,
-                                                             bool enable_holepunch = false);
+[[nodiscard]] std::vector<std::byte> EncodeExtendedHandshake(
+    std::uint16_t listen_port, std::uint32_t metadata_size, bool is_private, bool enable_pex,
+    bool enable_holepunch = false, std::optional<IpAddress> your_ip = std::nullopt,
+    std::uint32_t reqq = 250U);
 
 [[nodiscard]] Result<ExtendedHandshake> ParseExtendedHandshake(std::span<const std::byte> payload);
 

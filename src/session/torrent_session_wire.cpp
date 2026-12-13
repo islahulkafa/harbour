@@ -264,6 +264,8 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
     if (const auto* m = std::get_if<WireBitfield>(&msg)) {
         if (!meta_.has_value()) {
             peer.deferred_bitfield = m->bitfield;
+            peer.deferred_have_all = false;
+            peer.deferred_have_none = false;
             return;
         }
         if (!ValidateBitfield(m->bitfield, meta_->PieceCount())) {
@@ -286,21 +288,105 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
         return;
     }
     if (const auto* m = std::get_if<WireRequest>(&msg)) {
-        if (peer.am_choking || !picker_ || !meta_.has_value()) {
+        if (!picker_ || !meta_.has_value()) {
+            if (peer.peer_supports_fast) {
+                peer.QueueMessage(WireRejectRequest{m->index, m->begin, m->length});
+            }
             return;
         }
-        if (m->index >= meta_->PieceCount() || m->length == 0U || m->length > kBlockSize ||
-            m->begin + m->length > meta_->PieceSize(m->index)) {
-            return;
-        }
-        if (!picker_->HavePieces()[m->index]) {
-            return;
-        }
-        if (super_seeding_ && state_ == TorrentState::Seeding && super_seeder_ &&
-            !super_seeder_->IsPieceAllowedForPeer(peer.Id(), m->index)) {
+        const bool allowed_while_choked =
+            peer.peer_supports_fast &&
+            std::ranges::find(peer.local_allowed_fast, m->index) != peer.local_allowed_fast.end();
+        const bool valid_bounds = m->index < meta_->PieceCount() && m->length > 0U &&
+                                  m->length <= kBlockSize &&
+                                  m->begin + m->length <= meta_->PieceSize(m->index);
+        const bool have_piece = valid_bounds && picker_->HavePieces()[m->index];
+        const bool super_blocked =
+            super_seeding_ && state_ == TorrentState::Seeding && super_seeder_ &&
+            !super_seeder_->IsPieceAllowedForPeer(peer.Id(), m->index);
+        if ((peer.am_choking && !allowed_while_choked) || !valid_bounds || !have_piece ||
+            super_blocked) {
+            if (peer.peer_supports_fast) {
+                peer.QueueMessage(WireRejectRequest{m->index, m->begin, m->length});
+            }
             return;
         }
         disk_->AsyncReadBlock(id_, m->index, m->begin, m->length, peer.Id());
+        return;
+    }
+    if (std::holds_alternative<WireHaveAll>(msg)) {
+        if (!meta_.has_value()) {
+            peer.deferred_have_all = true;
+            peer.deferred_have_none = false;
+            peer.deferred_bitfield.reset();
+            return;
+        }
+        if (picker_ && peer.PeerHaveCount() > 0U) {
+            picker_->OnPeerRemoved(peer.PeerPieces());
+        }
+        peer.SetPeerHasAll();
+        if (picker_) {
+            picker_->AddPeerBitfield(peer.PeerPieces());
+        }
+        if (super_seeder_) {
+            super_seeder_->OnPeerBitfield(peer.Id(), peer.PeerPieces());
+            MaybeOfferSuperSeedPiece(peer);
+        }
+        UpdateInterest(peer);
+        FillPipeline(peer);
+        return;
+    }
+    if (std::holds_alternative<WireHaveNone>(msg)) {
+        if (!meta_.has_value()) {
+            peer.deferred_have_none = true;
+            peer.deferred_have_all = false;
+            peer.deferred_bitfield.reset();
+            return;
+        }
+        if (picker_ && peer.PeerHaveCount() > 0U) {
+            picker_->OnPeerRemoved(peer.PeerPieces());
+        }
+        peer.SetPeerHasNone();
+        UpdateInterest(peer);
+        return;
+    }
+    if (const auto* m = std::get_if<WireRejectRequest>(&msg)) {
+        const BlockId rejected{m->index, m->begin, m->length};
+        std::erase_if(peer.outbound_requests, [&](const PeerConnection::OutboundRequest& r) {
+            return r.block == rejected;
+        });
+        if (picker_) {
+            picker_->CancelBlockRequest(rejected, peer.Id());
+        }
+        FillPipeline(peer);
+        return;
+    }
+    if (const auto* m = std::get_if<WireAllowedFast>(&msg)) {
+        if (meta_.has_value() && m->piece_index >= meta_->PieceCount()) {
+            return;
+        }
+        if (peer.peer_allowed_fast.size() < 64U &&
+            std::ranges::find(peer.peer_allowed_fast, m->piece_index) ==
+                peer.peer_allowed_fast.end()) {
+            peer.peer_allowed_fast.push_back(m->piece_index);
+        }
+        if (meta_.has_value()) {
+            FillPipeline(peer);
+        }
+        return;
+    }
+    if (const auto* m = std::get_if<WireSuggestPiece>(&msg)) {
+        if (meta_.has_value() && m->piece_index >= meta_->PieceCount()) {
+            return;
+        }
+        if (peer.peer_suggested_pieces.size() < 64U &&
+            std::ranges::find(peer.peer_suggested_pieces, m->piece_index) ==
+                peer.peer_suggested_pieces.end()) {
+            peer.peer_suggested_pieces.push_back(m->piece_index);
+        }
+        if (meta_.has_value()) {
+            FillPipeline(peer);
+        }
         return;
     }
     if (auto* m = std::get_if<WirePiece>(&msg)) {
@@ -370,6 +456,12 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
             peer.peer_ut_holepunch_id = ehs->ut_holepunch_id;
             peer.peer_listen_port = ehs->listen_port;
             peer.peer_metadata_size = ehs->metadata_size;
+            if (ehs->reqq.has_value()) {
+                peer.peer_reqq = *ehs->reqq;
+            }
+            if (ehs->your_ip.has_value() && on_external_ip_) {
+                on_external_ip_(peer.RemoteEndpoint().ip, *ehs->your_ip);
+            }
 
             if (!meta_.has_value() && ehs->metadata_size > 0U && ehs->ut_metadata_id.has_value()) {
                 if (!metadata_fetcher_) {

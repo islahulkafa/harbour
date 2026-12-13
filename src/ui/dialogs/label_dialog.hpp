@@ -42,6 +42,10 @@ public:
     bool OnMouseMove(float x, float y);
     bool OnMouseDown(float x, float y,
                      const std::function<std::optional<std::filesystem::path>()>& pick_folder);
+    void OnMouseUp() noexcept {
+        name_input_.mouse_selecting = false;
+        path_input_.mouse_selecting = false;
+    }
     bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
                    const std::function<std::string()>& get_clipboard);
     bool OnChar(std::uint32_t codepoint);
@@ -61,6 +65,7 @@ private:
     TextInputState path_input_;
     std::string error_text_;
     std::optional<LabelSubmission> result_;
+    SkFont input_font_{};
 
     SkRect name_rect_{};
     SkRect path_rect_{};

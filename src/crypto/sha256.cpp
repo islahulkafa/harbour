@@ -4,9 +4,53 @@
 #include <bit>
 #include <cstring>
 
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
+#define HARBOUR_HAS_X86_SHANI 1
+#include <immintrin.h>
+#ifdef _WIN32
+#include <intrin.h>
+#else
+#include <cpuid.h>
+#endif
+#endif
+
 namespace harbour {
 
 namespace {
+
+#ifdef HARBOUR_HAS_X86_SHANI
+[[nodiscard]] bool HasShaNi() noexcept {
+    static const bool supported = []() noexcept {
+        int info[4]{};
+#ifdef _WIN32
+        __cpuid(info, 0);
+        if (info[0] < 7) {
+            return false;
+        }
+        __cpuid(info, 1);
+        const bool sse41 = (info[2] & (1 << 19)) != 0;
+        const bool ssse3 = (info[2] & (1 << 9)) != 0;
+        if (!sse41 || !ssse3) {
+            return false;
+        }
+        __cpuidex(info, 7, 0);
+        return (info[1] & (1 << 29)) != 0;
+#else
+        unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+        if (__get_cpuid_max(0, nullptr) < 7) {
+            return false;
+        }
+        __cpuid(1, eax, ebx, ecx, edx);
+        if ((ecx & (1U << 19U)) == 0U || (ecx & (1U << 9U)) == 0U) {
+            return false;
+        }
+        __cpuid_count(7, 0, eax, ebx, ecx, edx);
+        return (ebx & (1U << 29U)) != 0U;
+#endif
+    }();
+    return supported;
+}
+#endif
 
 constexpr std::array<std::uint32_t, 64> kRoundConstants = {
     0x428A2F98U, 0x71374491U, 0xB5C0FBCFU, 0xE9B5DBA5U, 0x3956C25BU, 0x59F111F1U, 0x923F82A4U, 0xAB1C5ED5U,
@@ -101,7 +145,85 @@ Sha256Hash Sha256::Finalize() noexcept {
     return digest;
 }
 
+#ifdef HARBOUR_HAS_X86_SHANI
+__attribute__((target("sha,sse4.1"))) inline void
+Sha256Round4(__m128i& state0, __m128i& state1, __m128i& m0, const __m128i& m1, const __m128i& m2,
+             const __m128i& m3, std::size_t k_idx, bool update_schedule) noexcept {
+    const __m128i k = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&kRoundConstants[k_idx]));
+    __m128i msg = _mm_add_epi32(m0, k);
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    if (update_schedule) {
+        m0 = _mm_sha256msg1_epu32(m0, m1);
+    }
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+    if (update_schedule) {
+        m0 = _mm_add_epi32(m0, _mm_alignr_epi8(m3, m2, 4));
+        m0 = _mm_sha256msg2_epu32(m0, m3);
+    }
+}
+
+__attribute__((target("sha,sse4.1"))) void
+TransformBlockShaNi(std::array<std::uint32_t, 8>& state, const std::byte* block) noexcept {
+    const __m128i shuf_mask = _mm_set_epi64x(0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL);
+    __m128i state0 = _mm_set_epi32(static_cast<int>(state[0]), static_cast<int>(state[1]),
+                                   static_cast<int>(state[4]), static_cast<int>(state[5]));
+    __m128i state1 = _mm_set_epi32(static_cast<int>(state[2]), static_cast<int>(state[3]),
+                                   static_cast<int>(state[6]), static_cast<int>(state[7]));
+    const __m128i abef_save = state0;
+    const __m128i cdgh_save = state1;
+
+    __m128i msg0 = _mm_shuffle_epi8(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(block)), shuf_mask);
+    __m128i msg1 = _mm_shuffle_epi8(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(block + 16)), shuf_mask);
+    __m128i msg2 = _mm_shuffle_epi8(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(block + 32)), shuf_mask);
+    __m128i msg3 = _mm_shuffle_epi8(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(block + 48)), shuf_mask);
+
+    Sha256Round4(state0, state1, msg0, msg1, msg2, msg3, 0, true);
+    Sha256Round4(state0, state1, msg1, msg2, msg3, msg0, 4, true);
+    Sha256Round4(state0, state1, msg2, msg3, msg0, msg1, 8, true);
+    Sha256Round4(state0, state1, msg3, msg0, msg1, msg2, 12, true);
+    Sha256Round4(state0, state1, msg0, msg1, msg2, msg3, 16, true);
+    Sha256Round4(state0, state1, msg1, msg2, msg3, msg0, 20, true);
+    Sha256Round4(state0, state1, msg2, msg3, msg0, msg1, 24, true);
+    Sha256Round4(state0, state1, msg3, msg0, msg1, msg2, 28, true);
+    Sha256Round4(state0, state1, msg0, msg1, msg2, msg3, 32, true);
+    Sha256Round4(state0, state1, msg1, msg2, msg3, msg0, 36, true);
+    Sha256Round4(state0, state1, msg2, msg3, msg0, msg1, 40, true);
+    Sha256Round4(state0, state1, msg3, msg0, msg1, msg2, 44, true);
+    Sha256Round4(state0, state1, msg0, msg1, msg2, msg3, 48, false);
+    Sha256Round4(state0, state1, msg1, msg2, msg3, msg0, 52, false);
+    Sha256Round4(state0, state1, msg2, msg3, msg0, msg1, 56, false);
+    Sha256Round4(state0, state1, msg3, msg0, msg1, msg2, 60, false);
+
+    state0 = _mm_add_epi32(state0, abef_save);
+    state1 = _mm_add_epi32(state1, cdgh_save);
+
+    alignas(16) std::uint32_t out0[4]{};
+    alignas(16) std::uint32_t out1[4]{};
+    _mm_store_si128(reinterpret_cast<__m128i*>(out0), state0);
+    _mm_store_si128(reinterpret_cast<__m128i*>(out1), state1);
+    state[0] = out0[3];
+    state[1] = out0[2];
+    state[2] = out1[3];
+    state[3] = out1[2];
+    state[4] = out0[1];
+    state[5] = out0[0];
+    state[6] = out1[1];
+    state[7] = out1[0];
+}
+#endif
+
 void Sha256::TransformBlock(const std::byte* block) noexcept {
+#ifdef HARBOUR_HAS_X86_SHANI
+    if (HasShaNi()) {
+        TransformBlockShaNi(state_, block);
+        return;
+    }
+#endif
     std::array<std::uint32_t, 64> w{};
     for (std::size_t i = 0; i < 16U; ++i) {
         w[i] = ReadBe32(block + i * 4U);

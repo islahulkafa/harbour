@@ -142,6 +142,51 @@ TEST(StorageCacheTest, EvictsLeastRecentlyUsedDirtyBlock) {
     EXPECT_EQ(evicted3[0].offset, 16U);
 }
 
+TEST(StorageCacheTest, ZeroCopyGetAndPieceIndexStayConsistent) {
+    harbour::BlockCache cache(128);
+    (void)cache.Put(0, 0, MakePattern(16, 1), true);
+    (void)cache.Put(0, 16, MakePattern(16, 2), true);
+    (void)cache.Put(1, 0, MakePattern(16, 3), false);
+
+    const auto g1 = cache.Get(0, 0);
+    const auto g2 = cache.Get(0, 0);
+    ASSERT_TRUE(g1.has_value());
+    ASSERT_TRUE(g2.has_value());
+    EXPECT_EQ(g1->get(), g2->get());
+
+    const auto p0_blocks = cache.CollectPieceBlocks(0);
+    ASSERT_EQ(p0_blocks.size(), 2U);
+    EXPECT_EQ(p0_blocks[0].offset, 0U);
+    EXPECT_EQ(p0_blocks[1].offset, 16U);
+
+    const auto dirty0 = cache.TakePieceDirty(0);
+    EXPECT_EQ(dirty0.size(), 2U);
+    EXPECT_TRUE(cache.TakePieceDirty(0).empty());
+
+    cache.ClearPiece(0);
+    EXPECT_TRUE(cache.CollectPieceBlocks(0).empty());
+    EXPECT_FALSE(cache.Get(0, 0).has_value());
+    EXPECT_TRUE(cache.Get(1, 0).has_value());
+}
+
+TEST(StorageCacheTest, CoalescesAdjacentAndOverlappingBlocks) {
+    std::vector<harbour::CachedBlock> blocks;
+    blocks.push_back(harbour::CachedBlock{
+        0, 16, std::make_shared<const std::vector<std::byte>>(MakePattern(16, 2)), true});
+    blocks.push_back(harbour::CachedBlock{
+        0, 0, std::make_shared<const std::vector<std::byte>>(MakePattern(16, 1)), true});
+    blocks.push_back(harbour::CachedBlock{
+        0, 64, std::make_shared<const std::vector<std::byte>>(MakePattern(16, 3)), true});
+
+    const auto spans = harbour::CoalesceBlockRuns(std::move(blocks));
+    ASSERT_EQ(spans.size(), 2U);
+    EXPECT_EQ(spans[0].offset, 0U);
+    EXPECT_EQ(spans[0].data.size(), 32U);
+    EXPECT_EQ(spans[0].block_count, 2U);
+    EXPECT_EQ(spans[1].offset, 64U);
+    EXPECT_EQ(spans[1].data.size(), 16U);
+}
+
 TEST(StorageDiskManagerTest, VerifiesBoundaryPieceWithoutCreatingSkippedFile) {
     const auto dir = std::filesystem::temp_directory_path() / "harbour_storage_test";
     std::filesystem::remove_all(dir);

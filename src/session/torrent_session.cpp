@@ -124,11 +124,21 @@ void TorrentSession::InitializeWithMeta(TorrentMeta meta, std::vector<FilePriori
     for (auto& [_, p] : peers_) {
         if (p->State() == PeerState::Active) {
             p->InitBitfield(meta_->PieceCount());
-            if (p->deferred_bitfield.has_value() &&
-                ValidateBitfield(*p->deferred_bitfield, meta_->PieceCount())) {
+            if (p->deferred_have_all) {
+                p->SetPeerHasAll();
+                p->deferred_have_all = false;
+            } else if (p->deferred_have_none) {
+                p->SetPeerHasNone();
+                p->deferred_have_none = false;
+            } else if (p->deferred_bitfield.has_value() &&
+                       ValidateBitfield(*p->deferred_bitfield, meta_->PieceCount())) {
                 p->SetBitfield(*p->deferred_bitfield);
                 p->deferred_bitfield.reset();
             }
+            std::erase_if(p->peer_allowed_fast,
+                          [&](std::uint32_t idx) { return idx >= meta_->PieceCount(); });
+            std::erase_if(p->peer_suggested_pieces,
+                          [&](std::uint32_t idx) { return idx >= meta_->PieceCount(); });
             for (std::uint32_t hp : p->deferred_haves) {
                 if (hp < meta_->PieceCount()) {
                     p->SetPeerHasPiece(hp);
@@ -663,6 +673,18 @@ void TorrentSession::OnTick(std::chrono::steady_clock::time_point now, std::uint
             if (auto it = peers_.find(cid); it != peers_.end()) {
                 it->second->am_choking = true;
                 it->second->QueueMessage(WireChoke{});
+                if (it->second->peer_supports_fast) {
+                    const auto& allow = it->second->local_allowed_fast;
+                    for (const auto& blk : it->second->incoming_requests) {
+                        if (std::ranges::find(allow, blk.piece) == allow.end()) {
+                            it->second->QueueMessage(
+                                WireRejectRequest{blk.piece, blk.offset, blk.length});
+                        }
+                    }
+                    std::erase_if(it->second->incoming_requests, [&](const BlockId& blk) {
+                        return std::ranges::find(allow, blk.piece) == allow.end();
+                    });
+                }
                 FlushAndUpdatePeer(*it->second);
             }
         }
@@ -862,6 +884,11 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
             snap.total_seeders = std::max(snap.total_seeders, tr.seeders);
             snap.total_leechers = std::max(snap.total_leechers, tr.leechers);
         }
+    }
+    if (!snap.has_swarm_counts && has_dht_scrape_) {
+        snap.has_swarm_counts = true;
+        snap.total_seeders = dht_seeders_;
+        snap.total_leechers = dht_leechers_;
     }
     for (const auto& ws : web_seeds_) {
         snap.web_seeds.push_back(WebSeedSnapshot{.url = ws.url,

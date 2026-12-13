@@ -1,6 +1,7 @@
 #include "storage/disk_manager.hpp"
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstring>
 
 #include "crypto/merkle_tree.hpp"
@@ -13,9 +14,22 @@ namespace {
 constexpr std::uint32_t kDiskBlockSize = 16384U;
 constexpr std::uint32_t kReadAheadBytes = 128U * 1024U;
 
-[[nodiscard]] bool VerifyPieceBytes(const TorrentMeta& meta, std::uint32_t piece,
-                                    std::span<const std::byte> piece_bytes,
-                                    std::vector<Sha256Hash>* out_block_hashes) {
+struct PieceVerifySpec {
+    enum class Kind : std::uint8_t { None, V1, V2 };
+
+    Kind kind{Kind::None};
+    std::uint32_t piece_length{0};
+    std::size_t real_len{0};
+    bool pad_to_piece_length{false};
+    Sha1Hash expected_v1{};
+    Sha256Hash expected_v2{};
+};
+
+[[nodiscard]] PieceVerifySpec BuildPieceVerifySpec(const TorrentMeta& meta, std::uint32_t piece,
+                                                   std::size_t piece_bytes_len) {
+    PieceVerifySpec spec;
+    spec.piece_length = meta.piece_length;
+    spec.real_len = piece_bytes_len;
     if (meta.HasV2()) {
         if (const auto fidx = meta.FileIndexForPiece(piece);
             fidx.has_value() && meta.files[*fidx].pieces_root.has_value()) {
@@ -23,9 +37,8 @@ constexpr std::uint32_t kReadAheadBytes = 128U * 1024U;
             const std::uint32_t local_piece = piece - file.first_piece;
             const std::uint64_t file_rem =
                 file.length - static_cast<std::uint64_t>(local_piece) * meta.piece_length;
-            const std::size_t real_len =
-                static_cast<std::size_t>(std::min<std::uint64_t>(piece_bytes.size(), file_rem));
-            const auto real_span = piece_bytes.subspan(0, real_len);
+            spec.real_len =
+                static_cast<std::size_t>(std::min<std::uint64_t>(piece_bytes_len, file_rem));
 
             std::optional<Sha256Hash> expected_root;
             if (file.length <= meta.piece_length) {
@@ -34,33 +47,52 @@ constexpr std::uint32_t kReadAheadBytes = 128U * 1024U;
                        pl_it != meta.piece_layers.end() && local_piece < pl_it->second.size()) {
                 expected_root = pl_it->second[local_piece];
             }
-
             if (expected_root.has_value()) {
-                auto blocks = ComputeBlockHashes(real_span);
-                const bool ok =
-                    ComputePieceRootFromBlocks(blocks, meta.piece_length,
-                                               file.length > meta.piece_length) == *expected_root;
-                if (!ok && out_block_hashes != nullptr) {
-                    *out_block_hashes = std::move(blocks);
-                }
-                return ok;
+                spec.kind = PieceVerifySpec::Kind::V2;
+                spec.pad_to_piece_length = (file.length > meta.piece_length);
+                spec.expected_v2 = *expected_root;
+                return spec;
             }
         }
     }
     if (piece < meta.piece_hashes.size()) {
-        return Sha1Digest(piece_bytes) == meta.piece_hashes[piece];
+        spec.kind = PieceVerifySpec::Kind::V1;
+        spec.expected_v1 = meta.piece_hashes[piece];
+    }
+    return spec;
+}
+
+[[nodiscard]] bool VerifyPieceWithSpec(const PieceVerifySpec& spec,
+                                       std::span<const std::byte> piece_bytes,
+                                       std::vector<Sha256Hash>* out_block_hashes) {
+    if (spec.kind == PieceVerifySpec::Kind::V2) {
+        const auto real_span = piece_bytes.subspan(0, std::min(spec.real_len, piece_bytes.size()));
+        auto blocks = ComputeBlockHashes(real_span);
+        const bool ok =
+            ComputePieceRootFromBlocks(blocks, spec.piece_length, spec.pad_to_piece_length) ==
+            spec.expected_v2;
+        if (!ok && out_block_hashes != nullptr) {
+            *out_block_hashes = std::move(blocks);
+        }
+        return ok;
+    }
+    if (spec.kind == PieceVerifySpec::Kind::V1) {
+        return Sha1Digest(piece_bytes) == spec.expected_v1;
     }
     return false;
 }
 
 } // namespace
 
-DiskManager::DiskManager(std::size_t /*io_threads*/, std::size_t cache_bytes_per_torrent,
+DiskManager::DiskManager(std::size_t io_threads, std::size_t cache_bytes_per_torrent,
                          WakeCallback wake_callback)
     : cache_bytes_per_torrent_(cache_bytes_per_torrent), wake_callback_(std::move(wake_callback)),
-      pool_(1U) {}
+      pool_(1U), hash_pool_(std::clamp<std::size_t>(io_threads, 2U, 8U)) {}
 
-DiskManager::~DiskManager() noexcept { pool_.Shutdown(); }
+DiskManager::~DiskManager() noexcept {
+    pool_.Shutdown();
+    hash_pool_.Shutdown();
+}
 
 Result<void> DiskManager::RegisterTorrent(TorrentId id, TorrentMeta meta,
                                           std::filesystem::path save_path,
@@ -353,18 +385,19 @@ Result<std::vector<std::byte>> DiskManager::AssemblePiece(TorrentStorage& st, st
         std::vector<std::byte> out(p_size);
         std::uint32_t cursor = 0U;
         for (const auto& blk : cached_blocks) {
-            if (blk.offset > cursor || blk.data.empty()) {
+            if (blk.offset > cursor || !blk.data || blk.data->empty()) {
                 break;
             }
-            const std::uint64_t blk_end = static_cast<std::uint64_t>(blk.offset) + blk.data.size();
+            const std::uint64_t blk_end =
+                static_cast<std::uint64_t>(blk.offset) + blk.data->size();
             if (blk_end <= cursor) {
                 continue;
             }
             const std::size_t skip = static_cast<std::size_t>(cursor - blk.offset);
-            const std::size_t avail = blk.data.size() - skip;
+            const std::size_t avail = blk.data->size() - skip;
             const std::size_t copy_len =
                 std::min<std::size_t>(avail, static_cast<std::size_t>(p_size - cursor));
-            std::copy_n(blk.data.begin() + static_cast<std::ptrdiff_t>(skip), copy_len,
+            std::copy_n(blk.data->begin() + static_cast<std::ptrdiff_t>(skip), copy_len,
                         out.begin() + static_cast<std::ptrdiff_t>(cursor));
             cursor += static_cast<std::uint32_t>(copy_len);
             if (cursor == p_size) {
@@ -419,9 +452,9 @@ void DiskManager::AsyncReadBlock(TorrentId id, std::uint32_t piece, std::uint32_
         }
 
         if (auto cached = st->cache.Get(piece, offset);
-            cached.has_value() && cached->size() == length) {
+            cached.has_value() && *cached && (*cached)->size() == length) {
             cache_hits_.fetch_add(1U, std::memory_order_relaxed);
-            PushCompletion(DiskReadResult{id, piece, offset, request_tag, std::move(*cached)});
+            PushCompletion(DiskReadResult{id, piece, offset, request_tag, **cached});
             return;
         }
 
@@ -447,9 +480,10 @@ void DiskManager::AsyncReadBlock(TorrentId id, std::uint32_t piece, std::uint32_
         }
 
         if (res->size() == length) {
-            auto evicted = st->cache.Put(piece, offset, *res, false);
+            auto shared = std::make_shared<const std::vector<std::byte>>(std::move(*res));
+            auto evicted = st->cache.Put(piece, offset, shared, false);
             (void)FlushBlocksCoalesced(*st, std::move(evicted));
-            PushCompletion(DiskReadResult{id, piece, offset, request_tag, std::move(*res)});
+            PushCompletion(DiskReadResult{id, piece, offset, request_tag, *shared});
             return;
         }
 
@@ -501,12 +535,17 @@ void DiskManager::AsyncVerifyPiece(TorrentId id, std::uint32_t piece) {
             PushCompletion(DiskVerifyResult{id, piece, false, piece_bytes.error(), {}});
             return;
         }
-        std::vector<Sha256Hash> block_hashes;
-        const bool ok = VerifyPieceBytes(st->mapper.Meta(), piece, *piece_bytes, &block_hashes);
-        if (!ok) {
-            st->cache.ClearPiece(piece);
-        }
-        PushCompletion(DiskVerifyResult{id, piece, ok, std::nullopt, std::move(block_hashes)});
+        const PieceVerifySpec spec =
+            BuildPieceVerifySpec(st->mapper.Meta(), piece, piece_bytes->size());
+        hash_pool_.Enqueue([this, id, piece, st = std::move(st), spec,
+                            bytes = std::move(*piece_bytes)]() mutable {
+            std::vector<Sha256Hash> block_hashes;
+            const bool ok = VerifyPieceWithSpec(spec, bytes, &block_hashes);
+            if (!ok) {
+                pool_.Enqueue([st = std::move(st), piece]() { st->cache.ClearPiece(piece); });
+            }
+            PushCompletion(DiskVerifyResult{id, piece, ok, std::nullopt, std::move(block_hashes)});
+        });
     });
 }
 
@@ -531,18 +570,16 @@ void DiskManager::AsyncComputePieceBlockHashes(TorrentId id, std::uint32_t piece
                 DiskBlockHashesResult{id, piece, request_tag, std::unexpected(bytes.error())});
             return;
         }
-        const auto& meta = st->mapper.Meta();
-        std::size_t real_len = bytes->size();
-        if (const auto fidx = meta.FileIndexForPiece(piece); fidx.has_value()) {
-            const auto& f = meta.files[*fidx];
-            const std::uint32_t local_piece = piece - f.first_piece;
-            const std::uint64_t file_rem =
-                f.length - static_cast<std::uint64_t>(local_piece) * meta.piece_length;
-            real_len = static_cast<std::size_t>(std::min<std::uint64_t>(bytes->size(), file_rem));
-        }
-        PushCompletion(DiskBlockHashesResult{
-            id, piece, request_tag,
-            ComputeBlockHashes(std::span<const std::byte>(bytes->data(), real_len))});
+        const PieceVerifySpec spec =
+            BuildPieceVerifySpec(st->mapper.Meta(), piece, bytes->size());
+        hash_pool_.Enqueue(
+            [this, id, piece, request_tag, real_len = spec.real_len,
+             raw = std::move(*bytes)]() {
+                const std::size_t len = std::min(real_len, raw.size());
+                PushCompletion(DiskBlockHashesResult{
+                    id, piece, request_tag,
+                    ComputeBlockHashes(std::span<const std::byte>(raw.data(), len))});
+            });
     });
 }
 
@@ -562,12 +599,43 @@ void DiskManager::AsyncCheckExistingData(TorrentId id) {
         (void)FlushBlocksCoalesced(*st, st->cache.DrainDirty());
 
         const std::uint32_t count = st->mapper.Meta().PieceCount();
-        std::vector<bool> have(count, false);
+        std::vector<std::uint8_t> passed(count, 0U);
+        constexpr std::size_t kMaxInFlightHashes = 16U;
+        std::mutex check_mu;
+        std::condition_variable check_cv;
+        std::size_t in_flight = 0U;
+
         for (std::uint32_t p = 0; p < count; ++p) {
             auto bytes = AssemblePiece(*st, p, true);
-            if (bytes.has_value() && VerifyPieceBytes(st->mapper.Meta(), p, *bytes, nullptr)) {
-                have[p] = true;
+            if (!bytes.has_value()) {
+                continue;
             }
+            const PieceVerifySpec spec =
+                BuildPieceVerifySpec(st->mapper.Meta(), p, bytes->size());
+            {
+                std::unique_lock lk(check_mu);
+                check_cv.wait(lk, [&]() { return in_flight < kMaxInFlightHashes; });
+                ++in_flight;
+            }
+            hash_pool_.Enqueue([&, p, spec, raw = std::move(*bytes)]() {
+                if (VerifyPieceWithSpec(spec, raw, nullptr)) {
+                    passed[p] = 1U;
+                }
+                {
+                    std::scoped_lock lk(check_mu);
+                    --in_flight;
+                }
+                check_cv.notify_all();
+            });
+        }
+        {
+            std::unique_lock lk(check_mu);
+            check_cv.wait(lk, [&]() { return in_flight == 0U; });
+        }
+
+        std::vector<bool> have(count, false);
+        for (std::uint32_t p = 0; p < count; ++p) {
+            have[p] = (passed[p] != 0U);
         }
         PushCompletion(DiskCheckResult{id, std::move(have)});
     });
@@ -734,10 +802,7 @@ void DiskManager::AsyncFinalizeFile(TorrentId id, std::size_t file_index) {
         if (!st) {
             return;
         }
-        const auto dirty = st->cache.DrainDirty();
-        for (const auto& blk : dirty) {
-            (void)WriteRangeToStorage(*st, blk.piece, blk.offset, blk.data);
-        }
+        (void)FlushBlocksCoalesced(*st, st->cache.DrainDirty());
         auto fin = FinalizeFileLocked(*st, file_index);
         if (!fin) {
             PushCompletion(DiskFinalizeResult{id, fin.error()});
@@ -757,9 +822,9 @@ void DiskManager::AsyncFinalizeTorrent(TorrentId id) {
         if (!st) {
             return;
         }
-        const auto dirty = st->cache.DrainDirty();
-        for (const auto& blk : dirty) {
-            (void)WriteRangeToStorage(*st, blk.piece, blk.offset, blk.data);
+        if (auto wr = FlushBlocksCoalesced(*st, st->cache.DrainDirty()); !wr) {
+            PushCompletion(DiskFinalizeResult{id, wr.error()});
+            return;
         }
         for (std::size_t i = 0; i < st->mapper.Meta().files.size(); ++i) {
             auto fin = FinalizeFileLocked(*st, i);
@@ -793,13 +858,10 @@ void DiskManager::AsyncRenameFile(TorrentId id, std::size_t file_index,
             return;
         }
 
-        const auto dirty = st->cache.DrainDirty();
-        for (const auto& blk : dirty) {
-            if (auto wr = WriteRangeToStorage(*st, blk.piece, blk.offset, blk.data); !wr) {
-                PushCompletion(
-                    DiskRenameFileResult{id, file_index, std::move(dst_rel), wr.error()});
-                return;
-            }
+        if (auto wr = FlushBlocksCoalesced(*st, st->cache.DrainDirty()); !wr) {
+            PushCompletion(
+                DiskRenameFileResult{id, file_index, std::move(dst_rel), wr.error()});
+            return;
         }
 
         if (file_index < st->files.size() && st->files[file_index].has_value()) {

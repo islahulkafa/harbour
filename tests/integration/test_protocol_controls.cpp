@@ -362,3 +362,53 @@ TEST(ProtocolControlsIntegrationTest, EnforcesPerTorrentRateLimitManualPeerAndPe
 
     std::filesystem::remove_all(root);
 }
+
+TEST(ProtocolControlsIntegrationTest, TransfersTorrentUsingBep6FastExtensionOverLoopback) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_bep6_integ";
+    const auto seed_dir = root / "seed";
+    const auto leech_dir = root / "leech";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(seed_dir);
+    std::filesystem::create_directories(leech_dir);
+
+    const auto payload = MakeBytes(16384U * 4U, 91);
+    {
+        std::ofstream out(seed_dir / "fast.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
+    }
+
+    harbour::TorrentCreateOptions copts;
+    copts.source_path = seed_dir / "fast.bin";
+    copts.piece_length = 16384U;
+    auto torrent = harbour::CreateTorrentBytes(copts);
+    ASSERT_TRUE(torrent.has_value());
+
+    harbour::SessionSettings seed_cfg;
+    seed_cfg.download_dir = seed_dir;
+    seed_cfg.listen_port = 0;
+    seed_cfg.enable_dht = false;
+    seed_cfg.enable_lsd = false;
+    seed_cfg.enable_port_mapping = false;
+    seed_cfg.encryption = harbour::EncryptionPolicy::Disable;
+    seed_cfg.transport_mode = harbour::TransportMode::TcpOnly;
+    harbour::Session seeder(seed_cfg);
+    ASSERT_TRUE(seeder.Start().has_value());
+    ASSERT_TRUE(seeder.AddTorrentBytes(*torrent, seed_dir).has_value());
+    ASSERT_TRUE(WaitUntilSeeding(seeder, std::chrono::seconds(10)));
+
+    harbour::SessionSettings leech_cfg = seed_cfg;
+    leech_cfg.download_dir = leech_dir;
+    harbour::Session leecher(leech_cfg);
+    ASSERT_TRUE(leecher.Start().has_value());
+    auto lid = leecher.AddTorrentBytes(*torrent, leech_dir);
+    ASSERT_TRUE(lid.has_value());
+    leecher.AddTorrentPeer(*lid,
+                           harbour::Endpoint{harbour::IpAddress::LoopbackV4(), seeder.ListenPort()});
+
+    EXPECT_TRUE(WaitUntilSeeding(leecher, std::chrono::seconds(10)));
+
+    leecher.Stop();
+    seeder.Stop();
+    std::filesystem::remove_all(root);
+}

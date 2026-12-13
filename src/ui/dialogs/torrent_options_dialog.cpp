@@ -244,6 +244,7 @@ void TorrentOptionsDialog::Draw(SkCanvas* canvas, float win_w, float win_h,
 
     const SkRect inner = SkRect::MakeLTRB(panel_rect.left() + 12.0F, panel_rect.top() + 12.0F,
                                           panel_rect.right() - 12.0F, panel_rect.bottom() - 12.0F);
+    input_font_ = fonts.body;
 
     if (active_tab_ == Tab::Limits) {
         const SkRect bw_box =
@@ -402,6 +403,18 @@ bool TorrentOptionsDialog::OnMouseMove(float x, float y) {
     }
     mouse_x_ = x;
     mouse_y_ = y;
+    for (const auto& [inp, r] : std::array<std::pair<TextInputState*, SkRect>, 7>{
+             {{&dl_input_, dl_rect_},
+              {&ul_input_, ul_rect_},
+              {&ratio_ovr_input_, ratio_ovr_rect_},
+              {&time_ovr_input_, time_ovr_rect_},
+              {&peer_input_, peer_rect_},
+              {&tracker_input_, tracker_rect_},
+              {&webseed_input_, webseed_rect_}}}) {
+        if (inp->mouse_selecting && HandleTextInputMouseMove(*inp, r, input_font_, x)) {
+            return true;
+        }
+    }
     if (list_scroll_.scrollbar_dragging) {
         list_scroll_.UpdateScrollbarDrag(
             ScrollState::ScrollbarTrackRect(UiRect{list_rect_.left(), list_rect_.top(),
@@ -457,30 +470,20 @@ bool TorrentOptionsDialog::OnMouseDown(float x, float y) {
             return true;
         }
     }
-    if (dl_rect_.contains(x, y)) {
-        BlurAll();
-        dl_input_.Focus();
-        return true;
-    }
-    if (ul_rect_.contains(x, y)) {
-        BlurAll();
-        ul_input_.Focus();
-        return true;
-    }
-    if (ratio_ovr_rect_.contains(x, y)) {
-        BlurAll();
-        ratio_ovr_input_.Focus();
-        return true;
-    }
-    if (time_ovr_rect_.contains(x, y)) {
-        BlurAll();
-        time_ovr_input_.Focus();
-        return true;
-    }
-    if (peer_rect_.contains(x, y)) {
-        BlurAll();
-        peer_input_.Focus();
-        return true;
+    for (const auto& [inp, r] : std::array<std::pair<TextInputState*, SkRect>, 5>{
+             {{&dl_input_, dl_rect_},
+              {&ul_input_, ul_rect_},
+              {&ratio_ovr_input_, ratio_ovr_rect_},
+              {&time_ovr_input_, time_ovr_rect_},
+              {&peer_input_, peer_rect_}}}) {
+        if (r.contains(x, y)) {
+            if (!inp->focused) {
+                BlurAll();
+            }
+            if (HandleTextInputMouseDown(*inp, r, input_font_, x, y)) {
+                return true;
+            }
+        }
     }
     if (add_peer_btn_.contains(x, y)) {
         auto ep = ParseEndpointText(peer_input_.text);
@@ -495,8 +498,10 @@ bool TorrentOptionsDialog::OnMouseDown(float x, float y) {
         return true;
     }
     if (tracker_rect_.contains(x, y)) {
-        BlurAll();
-        tracker_input_.Focus();
+        if (!tracker_input_.focused) {
+            BlurAll();
+        }
+        (void)HandleTextInputMouseDown(tracker_input_, tracker_rect_, input_font_, x, y);
         return true;
     }
     if (add_tracker_btn_.contains(x, y) && !tracker_input_.text.empty()) {
@@ -512,8 +517,10 @@ bool TorrentOptionsDialog::OnMouseDown(float x, float y) {
         return true;
     }
     if (webseed_rect_.contains(x, y)) {
-        BlurAll();
-        webseed_input_.Focus();
+        if (!webseed_input_.focused) {
+            BlurAll();
+        }
+        (void)HandleTextInputMouseDown(webseed_input_, webseed_rect_, input_font_, x, y);
         return true;
     }
     if (add_webseed_btn_.contains(x, y) && !webseed_input_.text.empty()) {
@@ -661,23 +668,7 @@ bool TorrentOptionsDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
     if (active == nullptr) {
         return true;
     }
-    if (ctrl && vk == 'V' && get_clipboard) {
-        active->InsertText(get_clipboard());
-    } else if (ctrl && vk == 'A') {
-        active->SelectAll();
-    } else if (vk == VK_BACK) {
-        active->Backspace();
-    } else if (vk == VK_DELETE) {
-        active->DeleteForward();
-    } else if (vk == VK_LEFT) {
-        active->MoveLeft(shift);
-    } else if (vk == VK_RIGHT) {
-        active->MoveRight(shift);
-    } else if (vk == VK_HOME) {
-        active->MoveHome(shift);
-    } else if (vk == VK_END) {
-        active->MoveEnd(shift);
-    }
+    (void)HandleTextInputKey(*active, vk, ctrl, shift, TextInputKeyCallbacks{get_clipboard, {}});
     return true;
 }
 

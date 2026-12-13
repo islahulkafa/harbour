@@ -56,7 +56,11 @@ public:
     bool OnMouseMove(float x, float y);
     bool OnMouseDown(float x, float y,
                      const std::function<std::optional<std::filesystem::path>()>& pick_folder);
-    void OnMouseUp() noexcept { file_scroll_.EndScrollbarDrag(); }
+    void OnMouseUp() noexcept {
+        file_scroll_.EndScrollbarDrag();
+        magnet_input_.mouse_selecting = false;
+        save_dir_input_.mouse_selecting = false;
+    }
     bool OnMouseWheel(float delta_y);
     bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
                    const std::function<std::string()>& get_clipboard);
@@ -83,6 +87,7 @@ private:
     TextInputState save_dir_input_;
     TextInputState magnet_input_;
     ScrollState file_scroll_;
+    SkFont input_font_{};
     std::string error_text_;
     std::optional<AddTorrentSubmission> submission_;
 

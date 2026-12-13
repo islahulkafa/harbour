@@ -84,6 +84,7 @@ void LabelDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogF
         prompt_label = "File path";
     }
 
+    input_font_ = fonts.body;
     DrawGroupBox(canvas, body, group_title, fonts.body, palette);
     const float inner_x = body.left() + DialogMetrics::kGroupPad;
     const float inner_w = std::max(40.0F, body.width() - 2.0F * DialogMetrics::kGroupPad);
@@ -131,6 +132,11 @@ bool LabelDialog::OnMouseMove(float x, float y) {
     }
     mouse_x_ = x;
     mouse_y_ = y;
+    if (name_input_.mouse_selecting) {
+        (void)HandleTextInputMouseMove(name_input_, name_rect_, input_font_, x);
+    } else if (is_category_ && path_input_.mouse_selecting) {
+        (void)HandleTextInputMouseMove(path_input_, path_rect_, input_font_, x);
+    }
     return true;
 }
 
@@ -156,13 +162,11 @@ bool LabelDialog::OnMouseDown(
     mouse_x_ = x;
     mouse_y_ = y;
 
-    if (name_rect_.contains(x, y)) {
-        name_input_.Focus();
+    if (HandleTextInputMouseDown(name_input_, name_rect_, input_font_, x, y)) {
         path_input_.Blur();
         return true;
     }
-    if (is_category_ && path_rect_.contains(x, y)) {
-        path_input_.Focus();
+    if (is_category_ && HandleTextInputMouseDown(path_input_, path_rect_, input_font_, x, y)) {
         name_input_.Blur();
         return true;
     }
@@ -230,23 +234,7 @@ bool LabelDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
     if (active == nullptr) {
         return true;
     }
-    if (ctrl && vk == 'V' && get_clipboard) {
-        active->InsertText(get_clipboard());
-    } else if (ctrl && vk == 'A') {
-        active->SelectAll();
-    } else if (vk == VK_BACK) {
-        active->Backspace();
-    } else if (vk == VK_DELETE) {
-        active->DeleteForward();
-    } else if (vk == VK_LEFT) {
-        active->MoveLeft(shift);
-    } else if (vk == VK_RIGHT) {
-        active->MoveRight(shift);
-    } else if (vk == VK_HOME) {
-        active->MoveHome(shift);
-    } else if (vk == VK_END) {
-        active->MoveEnd(shift);
-    }
+    (void)HandleTextInputKey(*active, vk, ctrl, shift, TextInputKeyCallbacks{get_clipboard, {}});
     return true;
 }
 

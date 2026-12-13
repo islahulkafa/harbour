@@ -21,8 +21,9 @@ namespace harbour {
 
 namespace {
 
-constexpr std::array<std::string_view, 6> kSettingsTabs{"General",    "Connection", "Speed",
-                                                        "Automation", "Queue",      "Privacy"};
+constexpr std::array<std::string_view, 7> kSettingsTabs{"General",    "Connection", "Speed",
+                                                        "Automation", "Queue",      "Privacy",
+                                                        "Remote"};
 
 [[nodiscard]] std::string FormatMinuteHhMm(std::uint16_t min_of_day) {
     const std::uint16_t clamped = std::min<std::uint16_t>(min_of_day, 1439U);
@@ -84,6 +85,13 @@ void SettingsDialog::Open(const SessionSettings& current, bool associations_regi
     seed_ratio_input_.placeholder = "0.00";
     seed_time_input_.SetText(std::to_string(current.seed_time_limit_minutes));
     seed_time_input_.placeholder = "0";
+    web_api_host_input_.SetText(current.web_api.bind_host.empty() ? "127.0.0.1"
+                                                                  : current.web_api.bind_host);
+    web_api_host_input_.placeholder = "127.0.0.1";
+    web_api_port_input_.SetText(std::to_string(current.web_api.port));
+    web_api_port_input_.placeholder = "8080";
+    web_api_token_input_.SetText(current.web_api.api_token);
+    web_api_token_input_.placeholder = "Auto-generated if empty";
     BlurAllInputs();
 
     result_.reset();
@@ -129,6 +137,7 @@ void SettingsDialog::Open(const SessionSettings& current, bool associations_regi
     prevent_sleep_anim_.Snap(draft_.prevent_sleep_while_downloading ? 1.0F : 0.0F);
     sched_enabled_anim_.Snap(draft_.alt_speed.schedule_enabled ? 1.0F : 0.0F);
     run_ext_cmd_anim_.Snap(draft_.completion.run_external_command ? 1.0F : 0.0F);
+    web_api_enabled_anim_.Snap(draft_.web_api.enabled ? 1.0F : 0.0F);
     hovered_tab_.reset();
     for (auto& a : tab_hover_anims_) {
         a.Snap(0.0F);
@@ -160,6 +169,9 @@ void SettingsDialog::BlurAllInputs() noexcept {
     queue_total_input_.Blur();
     seed_ratio_input_.Blur();
     seed_time_input_.Blur();
+    web_api_host_input_.Blur();
+    web_api_port_input_.Blur();
+    web_api_token_input_.Blur();
 }
 
 void SettingsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFonts& fonts,
@@ -169,6 +181,7 @@ void SettingsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Dial
     }
     win_w_ = win_w;
     win_h_ = win_h;
+    input_font_ = fonts.body;
     tooltip_zones_.clear();
 
     canvas->clear(ToSkColor(palette.bg_surface));
@@ -179,12 +192,14 @@ void SettingsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Dial
     rail_bg.setColor(ToSkColor(palette.bg_canvas));
     canvas->drawRect(tab_bar_rect_, rail_bg);
 
-    static constexpr std::array<IconId, 6> kRailIcons{IconId::Settings,    IconId::Globe,
+    static constexpr std::array<IconId, 7> kRailIcons{IconId::Settings,    IconId::Globe,
                                                       IconId::SpeedLimit,  IconId::Folder,
-                                                      IconId::ArrowUpDown, IconId::Shield};
-    const std::array<ColorRgba, 6> kRailColors{palette.icon_blue,   palette.icon_teal,
+                                                      IconId::ArrowUpDown, IconId::Shield,
+                                                      IconId::Activity};
+    const std::array<ColorRgba, 7> kRailColors{palette.icon_blue,   palette.icon_teal,
                                                palette.icon_green,  palette.icon_orange,
-                                               palette.icon_purple, palette.icon_red};
+                                               palette.icon_purple, palette.icon_red,
+                                               palette.icon_blue};
 
     const std::size_t tab_idx = static_cast<std::size_t>(active_tab_);
     for (std::size_t i = 0; i < kSettingsTabs.size(); ++i) {
@@ -198,21 +213,22 @@ void SettingsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Dial
             rbg.setColor(ToSkColor(active ? palette.bg_selected : palette.bg_elevated));
             canvas->drawRect(row, rbg);
         }
-        const SkRect ico = SkRect::MakeXYWH(row.centerX() - 10.0F, row.top() + 11.0F, 20.0F, 20.0F);
+        const SkRect ico = SkRect::MakeXYWH(row.centerX() - 10.0F, row.top() + 8.0F, 20.0F, 20.0F);
         DrawIcon(canvas, kRailIcons[i], ico, active ? palette.text_on_accent : kRailColors[i],
                  1.7F);
         DrawTextBox(
             canvas, kSettingsTabs[i], fonts.small,
             active ? palette.text_on_accent : palette.text_primary,
-            SkRect::MakeXYWH(row.left() + 2.0F, ico.bottom() + 5.0F, row.width() - 4.0F, 16.0F),
+            SkRect::MakeXYWH(row.left() + 2.0F, ico.bottom() + 4.0F, row.width() - 4.0F, 16.0F),
             TextAlign::Center, true);
-        static constexpr std::array<std::string_view, 6> kRailTips{
-            "General â€” Download folders, theme, and tray",
-            "Connection â€” Port, speed limits, transport, and discovery",
-            "Speed â€” Alternative speed limits and schedule",
-            "Automation â€” Watch folders and completion hook",
-            "Queue â€” Active download/seed limits and ratio",
-            "Privacy â€” Encryption, SOCKS5 proxy, and IP blocklist"};
+        static constexpr std::array<std::string_view, 7> kRailTips{
+            "General — Download folders, theme, and tray",
+            "Connection — Port, speed limits, transport, and discovery",
+            "Speed — Alternative speed limits and schedule",
+            "Automation — Watch folders and completion hook",
+            "Queue — Active download/seed limits and ratio",
+            "Privacy — Encryption, SOCKS5 proxy, and IP blocklist",
+            "Remote — Embedded Web UI and HTTP/JSON API"};
         tooltip_zones_.push_back(TooltipZone{
             UiRect{row.left(), row.top(), row.width(), row.height()}, std::string(kRailTips[i])});
     }
@@ -279,6 +295,7 @@ bool SettingsDialog::StepAnimation(float dt_sec, bool animations_enabled) noexce
     active |= prevent_sleep_anim_.Step(dt_sec, animations_enabled);
     active |= sched_enabled_anim_.Step(dt_sec, animations_enabled);
     active |= run_ext_cmd_anim_.Step(dt_sec, animations_enabled);
+    active |= web_api_enabled_anim_.Step(dt_sec, animations_enabled);
     return active;
 }
 
@@ -293,7 +310,7 @@ bool SettingsDialog::IsAnimating() const noexcept {
            use_inc_dir_anim_.IsActive() || append_hb_anim_.IsActive() ||
            notify_complete_anim_.IsActive() || prevent_sleep_anim_.IsActive() ||
            default_auto_tmm_anim_.IsActive() || sched_enabled_anim_.IsActive() ||
-           run_ext_cmd_anim_.IsActive();
+           run_ext_cmd_anim_.IsActive() || web_api_enabled_anim_.IsActive();
 }
 
 } // namespace harbour

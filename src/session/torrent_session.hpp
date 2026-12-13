@@ -92,6 +92,9 @@ public:
         std::function<void(std::uint64_t dl, std::uint64_t ul, std::uint64_t wasted,
                            std::uint64_t hashfail_bytes, std::uint64_t hashfail_count)>;
     void SetTrafficCallback(TrafficCallback cb) noexcept { on_traffic_ = std::move(cb); }
+    using ExternalIpCallback =
+        std::function<void(const IpAddress& reporter_ip, const IpAddress& observed_ip)>;
+    void SetExternalIpCallback(ExternalIpCallback cb) noexcept { on_external_ip_ = std::move(cb); }
     bool RequestHolepunch(const Endpoint& relay_ep, const Endpoint& target_ep);
     void SetTrackers(std::vector<std::vector<std::string>> tiers);
     void SetWebSeeds(std::vector<std::string> urls);
@@ -112,6 +115,7 @@ public:
     void OnDiskCompletion(const DiskCompletion& comp);
     void OnTrackerResult(const TrackerAnnounceResult& res);
     void OnTrackerScrape(const TrackerScrapeResult& res);
+    void OnDhtScrape(std::uint32_t seeders, std::uint32_t leechers) noexcept;
     void OnTick(std::chrono::steady_clock::time_point now, std::uint16_t listen_port,
                 RateLimiter& global_dl_limiter, RateLimiter& global_ul_limiter,
                 std::size_t* global_half_open_budget = nullptr);
@@ -234,6 +238,10 @@ private:
     std::function<void(CompletionNotice)> on_completed_;
     std::function<void(LogLevel, LogCategory, std::string)> on_log_;
     TrafficCallback on_traffic_;
+    ExternalIpCallback on_external_ip_;
+    std::uint32_t dht_seeders_{0};
+    std::uint32_t dht_leechers_{0};
+    bool has_dht_scrape_{false};
 
     std::unordered_map<std::uint64_t, std::unique_ptr<PeerConnection>> peers_;
     std::unordered_map<NativeSocketHandle, std::uint64_t> handle_to_peer_;

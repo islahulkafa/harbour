@@ -421,3 +421,129 @@ TEST(PowerFeaturesIntegrationTest, PollsLocalRssFeedMatchesRuleAndIngestsTorrent
     EXPECT_TRUE(std::filesystem::exists(state_dir / "rss.dat"));
     std::filesystem::remove_all(root);
 }
+
+TEST(PowerFeaturesIntegrationTest, VpnBindKillSwitchEngagesAndRecovers) {
+    std::atomic<int> phase{0};
+
+    harbour::SessionSettings cfg;
+    cfg.listen_port = 0;
+    cfg.enable_dht = false;
+    cfg.enable_lsd = false;
+    cfg.enable_port_mapping = false;
+    cfg.bind_interface = "TestVPN";
+
+    harbour::Session session(cfg);
+    session.SetInterfaceEnumerator([&phase]() -> std::vector<harbour::NetworkInterfaceInfo> {
+        const int p = phase.load(std::memory_order_relaxed);
+        if (p == 0 || p == 2) {
+            return {harbour::NetworkInterfaceInfo{
+                "TestVPN", "Test VPN Adapter", true, false, harbour::IpAddress::LoopbackV4(),
+                std::nullopt}};
+        }
+        if (p == 3) {
+            return {harbour::NetworkInterfaceInfo{
+                "TestVPN", "Test VPN Adapter", true, false, std::nullopt,
+                harbour::IpAddress::LoopbackV6()}};
+        }
+        return {};
+    });
+
+    ASSERT_TRUE(session.Start().has_value());
+    EXPECT_NE(session.ListenPort(), 0U);
+    {
+        const auto snap = session.GetSnapshot();
+        EXPECT_FALSE(snap->kill_switch_active);
+        EXPECT_EQ(snap->bound_interface, "TestVPN");
+    }
+
+    // Drop interface -> kill-switch engages within ~2s reactor poll
+    phase.store(1, std::memory_order_relaxed);
+    bool kill_engaged = false;
+    for (int i = 0; i < 40; ++i) {
+        const auto snap = session.GetSnapshot();
+        if (snap->kill_switch_active && snap->listen_port == 0U) {
+            kill_engaged = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    EXPECT_TRUE(kill_engaged);
+    EXPECT_EQ(session.ListenPort(), 0U);
+
+    // Recover interface -> kill-switch disengages and listener rebinds
+    phase.store(2, std::memory_order_relaxed);
+    bool recovered = false;
+    for (int i = 0; i < 40; ++i) {
+        const auto snap = session.GetSnapshot();
+        if (!snap->kill_switch_active && snap->listen_port != 0U) {
+            recovered = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    EXPECT_TRUE(recovered);
+    EXPECT_NE(session.ListenPort(), 0U);
+
+    // Switch to IPv6-only interface -> kill-switch remains inactive
+    phase.store(3, std::memory_order_relaxed);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2300));
+    EXPECT_FALSE(session.GetSnapshot()->kill_switch_active);
+
+    session.Stop();
+}
+
+TEST(PowerFeaturesIntegrationTest, ResetLifetimeStatsClearsPersistedStats) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_reset_stats_integ";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+
+    {
+        harbour::LifetimeStats seed;
+        seed.all_time_downloaded_bytes = 50000ULL;
+        seed.all_time_uploaded_bytes = 25000ULL;
+        seed.all_time_hashfail_count = 3ULL;
+        seed.session_count = 9ULL;
+        const auto encoded = harbour::EncodeLifetimeStats(seed);
+        std::ofstream out(root / "stats.dat", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(encoded.data()),
+                  static_cast<std::streamsize>(encoded.size()));
+    }
+
+    harbour::SessionSettings cfg;
+    cfg.state_dir = root;
+    cfg.listen_port = 0;
+    cfg.enable_dht = false;
+    cfg.enable_lsd = false;
+    cfg.enable_port_mapping = false;
+
+    {
+        harbour::Session s1(cfg);
+        ASSERT_TRUE(s1.Start().has_value());
+        EXPECT_EQ(s1.GetSnapshot()->global_stats.session_count, 10ULL);
+        EXPECT_EQ(s1.GetSnapshot()->global_stats.all_time_downloaded_bytes, 50000ULL);
+        s1.ResetLifetimeStats();
+        bool reset_seen = false;
+        for (int i = 0; i < 20; ++i) {
+            const auto gs = s1.GetSnapshot()->global_stats;
+            if (gs.session_count == 1ULL && gs.all_time_downloaded_bytes == 0ULL &&
+                gs.all_time_uploaded_bytes == 0ULL && gs.all_time_hashfail_count == 0ULL) {
+                reset_seen = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        EXPECT_TRUE(reset_seen);
+        s1.Stop();
+    }
+
+    {
+        harbour::Session s2(cfg);
+        ASSERT_TRUE(s2.Start().has_value());
+        const auto gs = s2.GetSnapshot()->global_stats;
+        EXPECT_EQ(gs.session_count, 2ULL);
+        EXPECT_EQ(gs.all_time_downloaded_bytes, 0ULL);
+        s2.Stop();
+    }
+
+    std::filesystem::remove_all(root);
+}

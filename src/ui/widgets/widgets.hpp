@@ -75,7 +75,22 @@ void DrawDropdownPopup(SkCanvas* canvas, const DropdownState& state, float mouse
         ComputeSearchClearRect(UiRect{rect.left(), rect.top(), rect.width(), rect.height()}));
 }
 
-void DrawSearchInput(SkCanvas* canvas, SkRect rect, const TextInputState& input, const SkFont& font,
+[[nodiscard]] SkRect TextInputInnerRect(SkRect rect, const TextInputState& input,
+                                        bool leading_search_icon = false,
+                                        bool enabled = true) noexcept;
+
+[[nodiscard]] std::size_t HitTestTextInputByte(std::string_view text, const SkFont& font,
+                                               float local_x) noexcept;
+
+[[nodiscard]] bool HandleTextInputMouseDown(TextInputState& input, SkRect rect, const SkFont& font,
+                                            float x, float y, bool leading_search_icon = false,
+                                            bool enabled = true, bool shift = false) noexcept;
+
+[[nodiscard]] bool HandleTextInputMouseMove(TextInputState& input, SkRect rect, const SkFont& font,
+                                            float x, bool leading_search_icon = false,
+                                            bool enabled = true) noexcept;
+
+void DrawSearchInput(SkCanvas* canvas, SkRect rect, TextInputState& input, const SkFont& font,
                      const ThemePalette& palette, bool show_cursor,
                      bool leading_search_icon = false, bool enabled = true,
                      bool clear_hovered = false);

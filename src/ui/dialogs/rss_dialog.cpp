@@ -31,38 +31,6 @@ constexpr float kRuleRowH = 34.0F;
     return std::string(buf);
 }
 
-bool HandleTextInputKey(TextInputState& input, std::uint32_t vk, bool ctrl, bool shift,
-                        const RssDialog::ClipboardGetter& get_clip) {
-    if (!input.focused) {
-        return false;
-    }
-    if (ctrl && vk == 'V' && get_clip) {
-        input.InsertText(get_clip());
-        return true;
-    }
-    if (ctrl && vk == 'A') {
-        input.SelectAll();
-        return true;
-    }
-    if (vk == VK_BACK) {
-        input.Backspace();
-        return true;
-    }
-    if (vk == VK_DELETE) {
-        input.DeleteForward();
-        return true;
-    }
-    if (vk == VK_LEFT) {
-        input.MoveLeft(shift);
-        return true;
-    }
-    if (vk == VK_RIGHT) {
-        input.MoveRight(shift);
-        return true;
-    }
-    return false;
-}
-
 } // namespace
 
 void RssDialog::Open(const SessionSnapshot* snap) {
@@ -166,6 +134,7 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
     SyncFromSnapshot(snap);
     win_w_ = win_w;
     win_h_ = win_h;
+    input_font_ = fonts.body;
 
     canvas->clear(ToSkColor(palette.bg_surface));
 
@@ -518,6 +487,18 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
 bool RssDialog::OnMouseMove(float x, float y) {
     mouse_x_ = x;
     mouse_y_ = y;
+    for (const auto& [inp, r] : std::array<std::pair<TextInputState*, SkRect>, 7>{
+             {{&feed_url_input_, feed_url_rect_},
+              {&feed_interval_input_, feed_interval_rect_},
+              {&rule_name_input_, rule_name_rect_},
+              {&must_contain_input_, must_contain_rect_},
+              {&must_not_contain_input_, must_not_contain_rect_},
+              {&category_input_, category_rect_},
+              {&save_path_input_, save_path_rect_}}}) {
+        if (inp->mouse_selecting && HandleTextInputMouseMove(*inp, r, input_font_, x)) {
+            return true;
+        }
+    }
     auto to_ui = [](SkRect r) { return UiRect{r.left(), r.top(), r.width(), r.height()}; };
     if (feeds_scroll_.scrollbar_dragging) {
         feeds_scroll_.UpdateScrollbarDrag(ScrollState::ScrollbarTrackRect(to_ui(feeds_list_rect_)),
@@ -548,6 +529,11 @@ void RssDialog::OnMouseUp() noexcept {
     feeds_scroll_.EndScrollbarDrag();
     articles_scroll_.EndScrollbarDrag();
     rules_scroll_.EndScrollbarDrag();
+    for (TextInputState* inp : std::array<TextInputState*, 7>{
+             &feed_url_input_, &feed_interval_input_, &rule_name_input_, &must_contain_input_,
+             &must_not_contain_input_, &category_input_, &save_path_input_}) {
+        inp->mouse_selecting = false;
+    }
 }
 
 bool RssDialog::OnMouseWheel(float delta_y) {
@@ -608,12 +594,10 @@ bool RssDialog::OnMouseDown(float x, float y, const FolderPicker& pick_folder) {
     BlurAllInputs();
 
     if (active_tab_ == 0) {
-        if (feed_url_rect_.contains(x, y)) {
-            feed_url_input_.Focus();
+        if (HandleTextInputMouseDown(feed_url_input_, feed_url_rect_, input_font_, x, y)) {
             return true;
         }
-        if (feed_interval_rect_.contains(x, y)) {
-            feed_interval_input_.Focus();
+        if (HandleTextInputMouseDown(feed_interval_input_, feed_interval_rect_, input_font_, x, y)) {
             return true;
         }
         if (add_feed_btn_.contains(x, y)) {
@@ -722,16 +706,13 @@ bool RssDialog::OnMouseDown(float x, float y, const FolderPicker& pick_folder) {
         }
     }
 
-    if (rule_name_rect_.contains(x, y)) {
-        rule_name_input_.Focus();
-    } else if (must_contain_rect_.contains(x, y)) {
-        must_contain_input_.Focus();
-    } else if (must_not_contain_rect_.contains(x, y)) {
-        must_not_contain_input_.Focus();
-    } else if (category_rect_.contains(x, y)) {
-        category_input_.Focus();
-    } else if (save_path_rect_.contains(x, y)) {
-        save_path_input_.Focus();
+    if (HandleTextInputMouseDown(rule_name_input_, rule_name_rect_, input_font_, x, y)) {
+    } else if (HandleTextInputMouseDown(must_contain_input_, must_contain_rect_, input_font_, x,
+                                        y)) {
+    } else if (HandleTextInputMouseDown(must_not_contain_input_, must_not_contain_rect_,
+                                        input_font_, x, y)) {
+    } else if (HandleTextInputMouseDown(category_input_, category_rect_, input_font_, x, y)) {
+    } else if (HandleTextInputMouseDown(save_path_input_, save_path_rect_, input_font_, x, y)) {
     } else if (rule_enabled_rect_.contains(x, y)) {
         rule_enabled_ = !rule_enabled_;
     } else if (rule_regex_rect_.contains(x, y)) {
@@ -854,14 +835,13 @@ bool RssDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
             return true;
         }
     }
-    if (HandleTextInputKey(feed_url_input_, vk, ctrl, shift, get_clip) ||
-        HandleTextInputKey(feed_interval_input_, vk, ctrl, shift, get_clip) ||
-        HandleTextInputKey(rule_name_input_, vk, ctrl, shift, get_clip) ||
-        HandleTextInputKey(must_contain_input_, vk, ctrl, shift, get_clip) ||
-        HandleTextInputKey(must_not_contain_input_, vk, ctrl, shift, get_clip) ||
-        HandleTextInputKey(category_input_, vk, ctrl, shift, get_clip) ||
-        HandleTextInputKey(save_path_input_, vk, ctrl, shift, get_clip)) {
-        return true;
+    const TextInputKeyCallbacks clip_cb{get_clip, {}};
+    for (TextInputState* inp : std::array<TextInputState*, 7>{
+             &feed_url_input_, &feed_interval_input_, &rule_name_input_, &must_contain_input_,
+             &must_not_contain_input_, &category_input_, &save_path_input_}) {
+        if (inp->focused && HandleTextInputKey(*inp, vk, ctrl, shift, clip_cb)) {
+            return true;
+        }
     }
     return false;
 }

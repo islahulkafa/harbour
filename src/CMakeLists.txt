@@ -21,6 +21,10 @@ target_link_libraries(harbour_platform
 
 add_library(harbour_core STATIC
     core/version.cpp
+    core/inflate.cpp
+    api/json.cpp
+    api/http_server.cpp
+    api/web_api.cpp
     crypto/sha1.cpp
     crypto/sha256.cpp
     crypto/merkle_tree.cpp
@@ -41,6 +45,7 @@ add_library(harbour_core STATIC
     tracker/udp_tracker.cpp
     tracker/tracker_manager.cpp
     dht/routing_table.cpp
+    dht/dht_security.cpp
     dht/krpc_codec.cpp
     dht/dht_node.cpp
     net/ip_filter.cpp
@@ -53,6 +58,7 @@ add_library(harbour_core STATIC
     peer/utp_transport.cpp
     peer/peer_codec.cpp
     peer/peer_connection.cpp
+    peer/peer_priority.cpp
     peer/extension_protocol.cpp
     peer/mse_handshake.cpp
     swarm/piece_picker.cpp

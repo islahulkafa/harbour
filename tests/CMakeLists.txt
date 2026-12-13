@@ -1,6 +1,7 @@
-include(GoogleTest)
+if(BUILD_TESTING)
+    include(GoogleTest)
 
-set(UNIT_TEST_SOURCES
+    set(UNIT_TEST_SOURCES
     unit/test_smoke.cpp
     unit/test_crypto.cpp
     unit/test_bencode.cpp
@@ -22,6 +23,8 @@ set(UNIT_TEST_SOURCES
     unit/test_merkle_v2.cpp
     unit/test_power_features.cpp
     unit/test_ui_layout.cpp
+    unit/test_web_api.cpp
+    unit/test_hardening.cpp
 )
 
 add_executable(unit_tests ${UNIT_TEST_SOURCES})
@@ -55,6 +58,8 @@ set(INTEGRATION_TEST_SOURCES
     integration/test_automation_workflows.cpp
     integration/test_bittorrent_v2.cpp
     integration/test_power_features_integration.cpp
+    integration/test_remote_api.cpp
+    integration/test_hardening_integration.cpp
 )
 
 add_executable(integration_tests ${INTEGRATION_TEST_SOURCES})
@@ -69,8 +74,17 @@ target_link_libraries(integration_tests
 )
 target_include_directories(integration_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
 
-gtest_discover_tests(integration_tests
-    PROPERTIES
-        LABELS "integration"
-        DISCOVERY_TIMEOUT 30
-)
+    gtest_discover_tests(integration_tests
+        PROPERTIES
+            LABELS "integration"
+            DISCOVERY_TIMEOUT 30
+    )
+endif()
+
+if(ENABLE_FUZZERS)
+    add_subdirectory(fuzz)
+endif()
+
+if(ENABLE_BENCHMARKS)
+    add_subdirectory(bench)
+endif()

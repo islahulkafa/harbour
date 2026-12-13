@@ -18,6 +18,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT MSVC)
         add_link_options(-fsanitize=address)
     endif()
 
+    if(ENABLE_FUZZERS)
+        add_compile_options(-fsanitize=fuzzer-no-link)
+        if(ENABLE_ASAN)
+            add_compile_definitions(_DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION)
+        endif()
+    endif()
+
     if(ENABLE_UBSAN)
         target_compile_options(harbour_sanitizers INTERFACE
             -fsanitize=undefined

@@ -43,7 +43,9 @@ void ParseCompactV6List(std::string_view raw, std::vector<Endpoint>& out) {
 
 std::vector<std::byte> EncodeExtendedHandshake(std::uint16_t listen_port,
                                                std::uint32_t metadata_size, bool is_private,
-                                               bool enable_pex, bool enable_holepunch) {
+                                               bool enable_pex, bool enable_holepunch,
+                                               std::optional<IpAddress> your_ip,
+                                               std::uint32_t reqq) {
     BencodeDict m;
     m.emplace("ut_metadata", BencodeValue{static_cast<std::int64_t>(kLocalUtMetadataId)});
     if (!is_private && enable_pex) {
@@ -61,7 +63,21 @@ std::vector<std::byte> EncodeExtendedHandshake(std::uint16_t listen_port,
     if (listen_port > 0U) {
         root.emplace("p", BencodeValue{static_cast<std::int64_t>(listen_port)});
     }
-    root.emplace("v", BencodeValue{std::string("Harbour 0.1")});
+    if (reqq > 0U) {
+        root.emplace("reqq", BencodeValue{static_cast<std::int64_t>(reqq)});
+    }
+    if (your_ip.has_value()) {
+        if (your_ip->IsV4()) {
+            const auto& v4 = your_ip->AsV4();
+            root.emplace("yourip",
+                         BencodeValue{std::string(reinterpret_cast<const char*>(v4.data()), 4U)});
+        } else {
+            const auto& v6 = your_ip->AsV6();
+            root.emplace("yourip",
+                         BencodeValue{std::string(reinterpret_cast<const char*>(v6.data()), 16U)});
+        }
+    }
+    root.emplace("v", BencodeValue{std::string("Harbour 0.0.1")});
     return EncodeBencode(BencodeValue{std::move(root)});
 }
 
@@ -108,6 +124,25 @@ Result<ExtendedHandshake> ParseExtendedHandshake(std::span<const std::byte> payl
     }
     if (const auto it = dict->find("v"); it != dict->end() && it->second.IsBytes()) {
         hs.client_version = *it->second.AsBytes();
+    }
+    if (const auto it = dict->find("reqq"); it != dict->end() && it->second.IsInt()) {
+        const auto rq = *it->second.AsInt();
+        if (rq > 0) {
+            hs.reqq = static_cast<std::uint32_t>(std::clamp<std::int64_t>(rq, 1, 2000));
+        }
+    }
+    if (const auto it = dict->find("yourip"); it != dict->end() && it->second.IsBytes()) {
+        const auto& raw = *it->second.AsBytes();
+        if (raw.size() == 4U) {
+            IpAddress::V4Bytes ip{
+                static_cast<std::uint8_t>(raw[0]), static_cast<std::uint8_t>(raw[1]),
+                static_cast<std::uint8_t>(raw[2]), static_cast<std::uint8_t>(raw[3])};
+            hs.your_ip = IpAddress(ip);
+        } else if (raw.size() == 16U) {
+            IpAddress::V6Bytes ip{};
+            std::memcpy(ip.data(), raw.data(), 16U);
+            hs.your_ip = IpAddress(ip);
+        }
     }
     return hs;
 }

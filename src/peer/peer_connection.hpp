@@ -72,6 +72,8 @@ public:
 
     void InitBitfield(std::uint32_t piece_count);
     void SetBitfield(std::span<const std::byte> bf);
+    void SetPeerHasAll();
+    void SetPeerHasNone();
     void SetPeerHasPiece(std::uint32_t piece_index);
     [[nodiscard]] bool PeerHasPiece(std::uint32_t piece_index) const noexcept;
     [[nodiscard]] const std::vector<bool>& PeerPieces() const noexcept { return peer_pieces_; }
@@ -83,7 +85,11 @@ public:
     bool am_interested{false};
     bool snubbed{false};
     bool peer_supports_v2{false};
+    bool peer_supports_fast{false};
     InfoHash negotiated_info_hash{};
+    std::vector<std::uint32_t> peer_allowed_fast;
+    std::vector<std::uint32_t> local_allowed_fast;
+    std::vector<std::uint32_t> peer_suggested_pieces;
 
     struct OutboundRequest {
         BlockId block;
@@ -96,8 +102,11 @@ public:
     std::optional<std::uint8_t> peer_ut_pex_id;
     std::optional<std::uint8_t> peer_ut_holepunch_id;
     std::uint16_t peer_listen_port{0};
+    std::uint32_t peer_reqq{250U};
     std::optional<std::uint32_t> peer_metadata_size;
     std::optional<std::vector<std::byte>> deferred_bitfield;
+    bool deferred_have_all{false};
+    bool deferred_have_none{false};
     std::vector<std::uint32_t> deferred_haves;
     std::unique_ptr<MseInitiator> mse_initiator;
     std::unique_ptr<MseResponder> mse_responder;

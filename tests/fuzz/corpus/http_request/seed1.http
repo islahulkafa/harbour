@@ -1,0 +1,6 @@
+POST /api/v1/torrents?filter=active HTTP/1.1
+Host: 127.0.0.1:8080
+Authorization: Bearer tok123
+Content-Length: 17
+
+{"paused":false}

@@ -9,6 +9,7 @@
 #include "peer/extension_protocol.hpp"
 #include "peer/peer_codec.hpp"
 #include "peer/peer_connection.hpp"
+#include "peer/peer_priority.hpp"
 #include "peer/tcp_transport.hpp"
 
 TEST(PeerCodecTest, RoundTripsHandshakeAndReservedBits) {
@@ -161,4 +162,57 @@ TEST(PexCodecTest, RoundTripsIpv6Added6AndDropped6) {
     ASSERT_EQ(parsed2->added.size(), 1U);
     EXPECT_TRUE(parsed2->added[0].ip.IsV6());
     EXPECT_EQ(parsed2->dropped.size(), 2U);
+}
+
+TEST(PeerWireTest, RoundTripsBep6FastExtensionMessagesAndAllowedFastSet) {
+    harbour::PeerHandshake hs{};
+    hs.SetSupportsFast(true);
+    EXPECT_TRUE(hs.SupportsFast());
+
+    const std::vector<harbour::WireMessage> msgs{
+        harbour::WireSuggestPiece{12U},
+        harbour::WireHaveAll{},
+        harbour::WireHaveNone{},
+        harbour::WireRejectRequest{3U, 16384U, 16384U},
+        harbour::WireAllowedFast{99U},
+    };
+    for (const auto& m : msgs) {
+        const auto wire = harbour::EncodeWireMessage(m);
+        std::size_t consumed = 0U;
+        const auto decoded = harbour::TryDecodeWireMessage(wire, consumed);
+        ASSERT_TRUE(decoded.has_value()) << decoded.error().message;
+        ASSERT_TRUE(decoded->has_value());
+        EXPECT_EQ(consumed, wire.size());
+        EXPECT_EQ((*decoded)->index(), m.index());
+    }
+
+    // BEP 6 specification test vector: IP 80.4.4.200, info_hash = 0xaa * 20, num_pieces = 1313
+    const auto ip = harbour::IpAddress::Parse("80.4.4.200");
+    ASSERT_TRUE(ip.has_value());
+    harbour::InfoHash ih{};
+    ih.fill(std::byte{0xAA});
+    const auto set = harbour::GenerateAllowedFastSet(*ip, ih, 1313U, 7U);
+    const std::vector<std::uint32_t> expected{1059U, 431U, 808U, 1217U, 287U, 376U, 1188U};
+    EXPECT_EQ(set, expected);
+}
+
+TEST(PeerPriorityTest, ComputesCrc32cAndBep40CanonicalPriority) {
+    const std::string check = "123456789";
+    EXPECT_EQ(harbour::Crc32c(std::as_bytes(std::span(check))), 0xE3069283U);
+
+    const auto a = harbour::Endpoint{harbour::IpAddress::Parse("192.0.2.10").value(), 51413};
+    const auto b = harbour::Endpoint{harbour::IpAddress::Parse("198.51.100.20").value(), 6881};
+    EXPECT_EQ(harbour::ComputePeerPriority(a, b), harbour::ComputePeerPriority(b, a));
+
+    // Same IP falls back to sorted ports
+    const auto same1 = harbour::Endpoint{harbour::IpAddress::Parse("192.0.2.10").value(), 51413};
+    const auto same2 = harbour::Endpoint{harbour::IpAddress::Parse("192.0.2.10").value(), 6881};
+    EXPECT_EQ(harbour::ComputePeerPriority(same1, same2),
+              harbour::ComputePeerPriority(same2, same1));
+    EXPECT_NE(harbour::ComputePeerPriority(same1, same2), 0U);
+
+    // IPv6 symmetry
+    const auto v6_a = harbour::Endpoint{harbour::IpAddress::Parse("2001:db8::1").value(), 51413};
+    const auto v6_b = harbour::Endpoint{harbour::IpAddress::Parse("2001:db8::2").value(), 6881};
+    EXPECT_EQ(harbour::ComputePeerPriority(v6_a, v6_b), harbour::ComputePeerPriority(v6_b, v6_a));
 }

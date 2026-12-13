@@ -11,10 +11,11 @@ Built from scratch without libtorrent, combining BEP 52 BitTorrent v2/hybrid sup
 
 ## Key Capabilities
 
-- **BitTorrent v1, v2 & Hybrid (BEP 3 / BEP 52)**: SHA-1 and SHA-256 Merkle tree piece verification, `btih` + `urn:btmh:1220...` magnet links, virtual pad-file handling, and block-level corruption recovery.
-- **Transport & Privacy**: TCP, uTP (BEP 29) with automatic TCP fallback, MSE/RC4 stream encryption, SOCKS5 proxy with strict leak guard, and `.p2p` / `.dat` / CIDR IP blocklists.
-- **Peer & Tracker Discovery**: HTTP/HTTPS and UDP trackers (BEP 15), Mainline DHT (BEP 5), PEX (BEP 11), Local Service Discovery (BEP 14), UPnP/NAT-PMP, and HTTP WebSeeds (BEP 19).
-- **Desktop Workflow & Automation**: Classic multi-pane desktop UI (Yoga Flexbox + Skia + D3D12) with Light/Dark themes, categories, tags, watch folders, `.!hb` incomplete staging, queueing, Alt-Speed scheduler, and fast-resume persistence.
+- **BitTorrent v1, v2 & Hybrid (BEP 3 / BEP 52)**: SHA-1 and SHA-256 Merkle tree piece verification, `btih` + `urn:btmh:1220...` magnet links, virtual pad-file handling, super-seeding, and block-level corruption recovery.
+- **Transport & Privacy**: TCP, uTP (BEP 29) with automatic TCP fallback, uTP holepunching (BEP 55), MSE/RC4 stream encryption, SOCKS5 proxy with strict leak guard, VPN interface binding with kill switch, and `.p2p` / `.dat` / CIDR IP blocklists.
+- **Peer & Tracker Discovery**: HTTP/HTTPS (with `gzip`/`deflate` support) and UDP trackers (BEP 15) with scrape support, Mainline DHT (BEP 5 / BEP 32 / BEP 33 scrapes / BEP 42 security / BEP 43), PEX (BEP 11), Local Service Discovery (BEP 14), UPnP/NAT-PMP, and HTTP WebSeeds (BEP 19 with backoff).
+- **Desktop Workflow & Automation**: Classic multi-pane desktop UI (Yoga Flexbox + Skia + D3D12) with Light/Dark themes, categories, tags, Auto-TMM relocation, RSS feed/rule downloader, watch folders, `.!hb` incomplete staging, queueing, Alt-Speed scheduler, lifetime statistics, post-download power actions, and fast-resume persistence.
+- **Remote Control, REST API & Web UI**: Headless `harbour_cli daemon`, Bearer-authenticated `/api/v1/*` JSON REST API (`src/api/`), remote CLI commands (`status`, `list`, `add`, `pause`, `resume`, `remove`, `limits`), and an embedded single-file Svelte 5 + Tailwind v4 Web UI (`webui/`).
 
 ---
 
@@ -69,6 +70,7 @@ cmake --build build-release
 ```mermaid
 flowchart LR
     UI["Desktop UI (Win32 + D3D12 + Skia + Yoga)"] --> Session["Session Coordinator"]
+    WebUI["Web UI & REST API (/api/v1/*)"] --> Session
     CLI["harbour_cli"] --> Session
     Session --> Torrent["TorrentSession (V1 / V2 / Hybrid)"]
     Torrent --> Swarm["PiecePicker, Choker & RateLimiter"]
@@ -119,4 +121,4 @@ harbour_cli create <source_path> --out <file.torrent> [--format hybrid|v2|v1] [-
 - [Getting Started](docs/getting-started.md) — Submodules, Skia bootstrap, Debug/Release/Sanitizer builds, and running tests
 - [Architecture](docs/architecture.md) — Module data flow, BEP 52 v1/v2/Hybrid lifecycle, and D3D12 + Skia UI pipeline
 - [Configuration](docs/configuration.md) — State directory, `SessionSettings`, proxy/blocklist, queue, and Alt-Speed defaults
-- [CLI Reference](docs/cli-reference.md) — `harbour_cli download` and `harbour_cli create` flags and examples
+- [CLI Reference](docs/cli-reference.md) — `harbour_cli download`, `create`, `daemon`, and remote control commands

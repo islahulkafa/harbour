@@ -39,6 +39,18 @@ void HarbourApp::OnMouseMove(float phys_x, float phys_y) {
         RebuildLayout();
     }
 
+    if (search_input_.mouse_selecting &&
+        HandleTextInputMouseMove(search_input_, search_rect_, font_small_, mouse_x_, true, true)) {
+        window_.RequestRedraw();
+        return;
+    }
+    if (log_filter_input_.mouse_selecting &&
+        HandleTextInputMouseMove(log_filter_input_, log_filter_rect_, font_small_, mouse_x_, true,
+                                 true)) {
+        window_.RequestRedraw();
+        return;
+    }
+
     auto to_ui = [](SkRect r) { return UiRect{r.left(), r.top(), r.width(), r.height()}; };
     if (table_scroll_.scrollbar_dragging) {
         table_scroll_.UpdateScrollbarDrag(ScrollState::ScrollbarTrackRect(to_ui(table_body_rect_)),
@@ -248,6 +260,10 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
             window_.SetCursorShape(CursorShape::Arrow);
             window_.RequestRedraw();
         }
+        if (search_input_.mouse_selecting || log_filter_input_.mouse_selecting) {
+            search_input_.mouse_selecting = false;
+            log_filter_input_.mouse_selecting = false;
+        }
         if (table_scroll_.scrollbar_dragging || sidebar_scroll_.scrollbar_dragging ||
             inspector_scroll_.scrollbar_dragging) {
             table_scroll_.EndScrollbarDrag();
@@ -368,7 +384,19 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
     }
 
     if (btn == MouseButton::Left) {
-        auto to_ui = [](SkRect r) { return UiRect{r.left(), r.top(), r.width(), r.height()}; };
+        if (search_input_.mouse_selecting &&
+        HandleTextInputMouseMove(search_input_, search_rect_, font_small_, mouse_x_, true, true)) {
+        window_.RequestRedraw();
+        return;
+    }
+    if (log_filter_input_.mouse_selecting &&
+        HandleTextInputMouseMove(log_filter_input_, log_filter_rect_, font_small_, mouse_x_, true,
+                                 true)) {
+        window_.RequestRedraw();
+        return;
+    }
+
+    auto to_ui = [](SkRect r) { return UiRect{r.left(), r.top(), r.width(), r.height()}; };
         if (table_scroll_.BeginScrollbarDrag(
                 ScrollState::ScrollbarTrackRect(to_ui(table_body_rect_)), x, y) ||
             (sidebar_visible_ &&
@@ -385,6 +413,12 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
             if (!search_input_.text.empty() && SearchInputClearRect(search_rect_).contains(x, y)) {
                 search_input_.SetText("");
                 table_scroll_.offset_y = 0.0F;
+                window_.RequestRedraw();
+                return;
+            }
+            if (HandleTextInputMouseDown(search_input_, search_rect_, font_small_, x, y, true, true,
+                                         shift)) {
+                ResetCursorBlink();
                 window_.RequestRedraw();
                 return;
             }
@@ -855,6 +889,12 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
                     window_.RequestRedraw();
                     return;
                 }
+                if (HandleTextInputMouseDown(log_filter_input_, log_filter_rect_, font_small_, x, y,
+                                             true, true, shift)) {
+                    ResetCursorBlink();
+                    window_.RequestRedraw();
+                    return;
+                }
                 log_filter_input_.Focus();
                 ResetCursorBlink();
                 window_.RequestRedraw();
@@ -1025,6 +1065,10 @@ void HarbourApp::OnKey(std::uint32_t vk, bool down, bool ctrl, bool shift, bool)
         return;
     }
     auto get_clip = [this]() { return Win32Window::GetClipboardText(window_.Hwnd()); };
+    auto set_clip = [this](std::string_view s) {
+        Win32Window::SetClipboardText(window_.Hwnd(), s);
+    };
+    const TextInputKeyCallbacks clip_cb{get_clip, set_clip};
 
     if (vk == VK_ESCAPE) {
         context_menu_open_ = false;
@@ -1051,35 +1095,11 @@ void HarbourApp::OnKey(std::uint32_t vk, bool down, bool ctrl, bool shift, bool)
         OpenRssWindow();
     } else if (log_filter_input_.focused) {
         ResetCursorBlink();
-        if (ctrl && vk == 'V') {
-            log_filter_input_.InsertText(get_clip());
-        } else if (ctrl && vk == 'A') {
-            log_filter_input_.SelectAll();
-        } else if (vk == VK_BACK) {
-            log_filter_input_.Backspace();
-        } else if (vk == VK_DELETE) {
-            log_filter_input_.DeleteForward();
-        } else if (vk == VK_LEFT) {
-            log_filter_input_.MoveLeft(shift);
-        } else if (vk == VK_RIGHT) {
-            log_filter_input_.MoveRight(shift);
-        }
+        (void)HandleTextInputKey(log_filter_input_, vk, ctrl, shift, clip_cb);
     } else if (search_input_.focused &&
                !(vk == VK_DELETE && search_input_.text.empty() && !selected_ids_.empty())) {
         ResetCursorBlink();
-        if (ctrl && vk == 'V') {
-            search_input_.InsertText(get_clip());
-        } else if (ctrl && vk == 'A') {
-            search_input_.SelectAll();
-        } else if (vk == VK_BACK) {
-            search_input_.Backspace();
-        } else if (vk == VK_DELETE) {
-            search_input_.DeleteForward();
-        } else if (vk == VK_LEFT) {
-            search_input_.MoveLeft(shift);
-        } else if (vk == VK_RIGHT) {
-            search_input_.MoveRight(shift);
-        }
+        (void)HandleTextInputKey(search_input_, vk, ctrl, shift, clip_cb);
     } else if (vk == VK_F2 && !selected_ids_.empty() && snapshot_) {
         if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
             OpenRenameWindow(sel->id, sel->name);

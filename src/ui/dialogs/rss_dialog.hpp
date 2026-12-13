@@ -78,6 +78,7 @@ private:
     float mouse_y_{-1.0F};
     float win_w_{780.0F};
     float win_h_{500.0F};
+    SkFont input_font_{};
 
     std::vector<RssFeedSnapshot> feeds_;
     std::vector<RssRule> rules_;

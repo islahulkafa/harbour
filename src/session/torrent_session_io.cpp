@@ -155,8 +155,14 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
             return;
         }
         const auto pit = peers_.find(rr->request_tag);
-        if (pit == peers_.end() || pit->second->State() != PeerState::Active ||
-            pit->second->am_choking) {
+        if (pit == peers_.end() || pit->second->State() != PeerState::Active) {
+            return;
+        }
+        const bool allowed_fast =
+            pit->second->peer_supports_fast &&
+            std::ranges::find(pit->second->local_allowed_fast, rr->piece) !=
+                pit->second->local_allowed_fast.end();
+        if (pit->second->am_choking && !allowed_fast) {
             return;
         }
         const std::size_t n = rr->data->size();
@@ -345,6 +351,12 @@ void TorrentSession::OnTrackerScrape(const TrackerScrapeResult& res) {
             break;
         }
     }
+}
+
+void TorrentSession::OnDhtScrape(std::uint32_t seeders, std::uint32_t leechers) noexcept {
+    dht_seeders_ = std::max(dht_seeders_, seeders);
+    dht_leechers_ = std::max(dht_leechers_, leechers);
+    has_dht_scrape_ = true;
 }
 
 void TorrentSession::PumpPerTrackerAnnounces(std::chrono::steady_clock::time_point now,

@@ -25,6 +25,7 @@ struct HttpResponse {
 };
 
 [[nodiscard]] Result<HttpResponse> ParseHttpResponse(std::span<const std::byte> raw_bytes);
+[[nodiscard]] std::optional<std::uint32_t> ParseRetryAfterSeconds(std::string_view value) noexcept;
 
 class HttpClient {
 public:

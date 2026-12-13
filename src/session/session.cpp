@@ -399,10 +399,19 @@ void Session::ApplyNetworkSettings(bool force_rebind_sockets) {
                     ts->AddCandidatePeers(peers);
                 }
             };
+            auto on_dht_scrape = [this](const InfoHash& hash, std::uint32_t seeders,
+                                       std::uint32_t leechers) {
+                if (auto* ts = FindTorrentByHash(hash, true); ts != nullptr && !ts->IsPrivate()) {
+                    ts->OnDhtScrape(seeders, leechers);
+                }
+            };
             if (udp_socket_.has_value()) {
                 dht_ =
                     DhtNode::CreateShared(Endpoint{IpAddress::AnyV4(), bound_listen_port_.load()},
                                           send_udp, on_dht_peers, saved_id);
+                if (dht_) {
+                    dht_->SetScrapeCallback(on_dht_scrape);
+                }
             }
             if (udp_socket_v6_.has_value()) {
                 const std::optional<NodeId> v6_id =
@@ -410,6 +419,9 @@ void Session::ApplyNetworkSettings(bool force_rebind_sockets) {
                 dht_v6_ =
                     DhtNode::CreateShared(Endpoint{IpAddress::AnyV6(), bound_listen_port_.load()},
                                           send_udp, on_dht_peers, v6_id);
+                if (dht_v6_) {
+                    dht_v6_->SetScrapeCallback(on_dht_scrape);
+                }
             }
             if (dht_ && dht_v6_) {
                 dht_->SetSiblingNode(dht_v6_.get());
@@ -485,6 +497,32 @@ void Session::ApplyNetworkSettings(bool force_rebind_sockets) {
         metadata_preview_->SetWebSeedManager(web_seeds_.get());
         metadata_preview_->SetIpFilter(ip_filter_, &ip_filter_blocked_count_);
         metadata_preview_->SetBindConfig(bind_cfg_);
+    }
+
+    WebApiSettings api_cfg;
+    {
+        std::scoped_lock lock(settings_mutex_);
+        if (settings_.web_api.enabled && settings_.web_api.api_token.empty()) {
+            settings_.web_api.api_token = GenerateRandomApiToken();
+        }
+        api_cfg = settings_.web_api;
+    }
+    if (api_cfg.enabled) {
+        if (!web_api_) {
+            web_api_ = std::make_unique<WebApiController>(*this);
+        }
+        if (auto res = web_api_->ApplyConfig(api_cfg); !res) {
+            log_.Append(LogLevel::Error, LogCategory::Network,
+                        std::format("Web API failed to start on {}:{}: {}", api_cfg.bind_host,
+                                    api_cfg.port, res.error().message));
+            web_api_port_.store(0U, std::memory_order_relaxed);
+        } else {
+            web_api_port_.store(web_api_->Port(), std::memory_order_relaxed);
+        }
+    } else if (web_api_) {
+        web_api_->Stop();
+        web_api_.reset();
+        web_api_port_.store(0U, std::memory_order_relaxed);
     }
 }
 
@@ -566,6 +604,11 @@ void Session::Stop() noexcept {
     listener_v6_.reset();
     web_seeds_.reset();
     trackers_.reset();
+    if (web_api_) {
+        web_api_->Stop();
+        web_api_.reset();
+        web_api_port_.store(0U, std::memory_order_relaxed);
+    }
     rss_.reset();
     cmd_runner_.reset();
     disk_.reset();
@@ -825,6 +868,14 @@ void Session::WireTorrentCallbacks(TorrentSession& ts) {
         lifetime_stats_.all_time_wasted_bytes += wasted;
         lifetime_stats_.all_time_hashfail_bytes += hf_bytes;
         lifetime_stats_.all_time_hashfail_count += hf_count;
+    });
+    ts.SetExternalIpCallback([this](const IpAddress& reporter, const IpAddress& observed) {
+        if (dht_) {
+            dht_->ReportExternalIpVote(reporter, observed);
+        }
+        if (dht_v6_) {
+            dht_v6_->ReportExternalIpVote(reporter, observed);
+        }
     });
 }
 

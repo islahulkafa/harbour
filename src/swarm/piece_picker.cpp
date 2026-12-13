@@ -134,70 +134,140 @@ bool PiecePicker::IsEndgame() const noexcept {
 
 std::vector<BlockId> PiecePicker::PickNextBlocks(std::uint64_t peer_id,
                                                  const std::vector<bool>& peer_pieces,
-                                                 std::size_t max_blocks) {
+                                                 std::size_t max_blocks,
+                                                 std::span<const std::uint32_t> allowed_pieces,
+                                                 std::span<const std::uint32_t> suggested_pieces) {
     std::vector<BlockId> picked;
     if (max_blocks == 0U || IsComplete()) {
         return picked;
     }
 
-    std::vector<std::uint32_t> candidates;
-    candidates.reserve(pieces_.size());
-    for (std::uint32_t p = 0; p < pieces_.size(); ++p) {
-        if (!pieces_[p].wanted || have_[p] || pieces_[p].verifying) {
-            continue;
+    struct Candidate {
+        std::uint8_t tier{2};
+        std::uint32_t avail{0};
+        std::uint32_t tie{0};
+        std::uint32_t piece{0};
+    };
+
+    static thread_local std::uint64_t rng_state = []() {
+        std::random_device rd;
+        return (static_cast<std::uint64_t>(rd()) << 32U) | rd() | 1ULL;
+    }();
+    auto next_rand = []() noexcept -> std::uint32_t {
+        std::uint64_t x = rng_state;
+        x ^= x >> 12U;
+        x ^= x << 25U;
+        x ^= x >> 27U;
+        rng_state = x;
+        return static_cast<std::uint32_t>((x * 0x2545F4914F6CDD1DULL) >> 32U);
+    };
+
+    std::vector<Candidate> candidates;
+    const std::size_t n_pieces = std::min(pieces_.size(), peer_pieces.size());
+    candidates.reserve(
+        allowed_pieces.empty() ? std::min<std::size_t>(n_pieces, 1024U) : allowed_pieces.size());
+
+    auto eval_piece = [&](std::uint32_t p) {
+        if (p >= n_pieces) {
+            return;
         }
-        if (p >= peer_pieces.size() || !peer_pieces[p]) {
-            continue;
+        const auto& st = pieces_[p];
+        if (!st.wanted || have_[p] || st.verifying || !peer_pieces[p]) {
+            return;
         }
-        candidates.push_back(p);
-    }
-
-    if (candidates.empty()) {
-        return picked;
-    }
-
-    if (!sequential_) {
-        static thread_local std::mt19937 rng{std::random_device{}()};
-        std::ranges::shuffle(candidates, rng);
-        std::ranges::stable_sort(candidates, [&](std::uint32_t a, std::uint32_t b) {
-            const bool a_started = pieces_[a].received_count > 0 ||
-                                   std::ranges::any_of(pieces_[a].blocks, [](const BlockSlot& s) {
-                                       return s.state != BlockState::Free;
-                                   });
-            const bool b_started = pieces_[b].received_count > 0 ||
-                                   std::ranges::any_of(pieces_[b].blocks, [](const BlockSlot& s) {
-                                       return s.state != BlockState::Free;
-                                   });
-            if (a_started != b_started) {
-                return a_started;
-            }
-            if (pieces_[a].edge_priority != pieces_[b].edge_priority) {
-                return pieces_[a].edge_priority;
-            }
-            return availability_[a] < availability_[b];
-        });
-    } else if (first_last_piece_priority_) {
-        std::ranges::stable_sort(candidates, [&](std::uint32_t a, std::uint32_t b) {
-            return pieces_[a].edge_priority && !pieces_[b].edge_priority;
-        });
-    }
-
-    for (std::uint32_t p : candidates) {
-        for (auto& slot : pieces_[p].blocks) {
-            if (picked.size() >= max_blocks) {
-                return picked;
-            }
+        bool has_free = false;
+        bool has_non_free = st.received_count > 0;
+        for (const auto& slot : st.blocks) {
             if (slot.state == BlockState::Free) {
-                slot.state = BlockState::Requested;
-                slot.requested_by.push_back(peer_id);
-                picked.push_back(slot.id);
+                has_free = true;
+                if (has_non_free) {
+                    break;
+                }
+            } else {
+                has_non_free = true;
+                if (has_free) {
+                    break;
+                }
+            }
+        }
+        if (!has_free) {
+            return;
+        }
+        const bool is_suggested =
+            !suggested_pieces.empty() &&
+            std::find(suggested_pieces.begin(), suggested_pieces.end(), p) !=
+                suggested_pieces.end();
+        std::uint8_t tier = 3;
+        if (!sequential_) {
+            if (has_non_free) {
+                tier = 0;
+            } else if (st.edge_priority) {
+                tier = 1;
+            } else if (is_suggested) {
+                tier = 2;
+            } else {
+                tier = 3;
+            }
+        } else if (first_last_piece_priority_) {
+            tier = st.edge_priority ? 1 : 3;
+        }
+        candidates.push_back(Candidate{
+            .tier = tier,
+            .avail = availability_[p],
+            .tie = sequential_ ? p : next_rand(),
+            .piece = p,
+        });
+    };
+
+    if (allowed_pieces.empty()) {
+        for (std::uint32_t p = 0; p < n_pieces; ++p) {
+            eval_piece(p);
+        }
+    } else {
+        for (std::uint32_t p : allowed_pieces) {
+            eval_piece(p);
+        }
+    }
+
+    if (!candidates.empty()) {
+        auto cmp = [](const Candidate& a, const Candidate& b) noexcept {
+            if (a.tier != b.tier) {
+                return a.tier < b.tier;
+            }
+            if (a.avail != b.avail) {
+                return a.avail < b.avail;
+            }
+            return a.tie < b.tie;
+        };
+        const std::size_t k = std::min(max_blocks, candidates.size());
+        if (k < candidates.size()) {
+            std::ranges::nth_element(
+                candidates, candidates.begin() + static_cast<std::ptrdiff_t>(k), cmp);
+            candidates.resize(k);
+        }
+        std::ranges::sort(candidates, cmp);
+
+        for (const auto& c : candidates) {
+            for (auto& slot : pieces_[c.piece].blocks) {
+                if (picked.size() >= max_blocks) {
+                    return picked;
+                }
+                if (slot.state == BlockState::Free) {
+                    slot.state = BlockState::Requested;
+                    slot.requested_by.push_back(peer_id);
+                    picked.push_back(slot.id);
+                }
             }
         }
     }
 
     if (picked.size() < max_blocks && IsEndgame()) {
-        for (std::uint32_t p : candidates) {
-            for (auto& slot : pieces_[p].blocks) {
+        for (std::uint32_t p = 0; p < n_pieces; ++p) {
+            auto& st = pieces_[p];
+            if (!st.wanted || have_[p] || st.verifying || !peer_pieces[p]) {
+                continue;
+            }
+            for (auto& slot : st.blocks) {
                 if (picked.size() >= max_blocks) {
                     return picked;
                 }

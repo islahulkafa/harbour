@@ -118,6 +118,7 @@ void CreateTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const
     }
     win_w_ = win_w;
     win_h_ = win_h;
+    input_font_ = fonts.body;
 
     canvas->clear(ToSkColor(palette.bg_surface));
     const SkRect body = ToSkRect(ComputeDialogBodyRect(win_w, win_h));
@@ -270,6 +271,16 @@ bool CreateTorrentDialog::OnMouseMove(float x, float y) {
     }
     mouse_x_ = x;
     mouse_y_ = y;
+    for (TextInputState* inp : std::array<TextInputState*, 4>{
+             &source_input_, &trackers_input_, &webseeds_input_, &comment_input_}) {
+        const SkRect r = (inp == &source_input_)     ? source_rect_
+                         : (inp == &trackers_input_) ? trackers_rect_
+                         : (inp == &webseeds_input_) ? webseeds_rect_
+                                                     : comment_rect_;
+        if (inp->mouse_selecting && HandleTextInputMouseMove(*inp, r, input_font_, x)) {
+            break;
+        }
+    }
     return true;
 }
 
@@ -319,25 +330,20 @@ bool CreateTorrentDialog::OnMouseDown(
         }
     }
 
-    if (source_rect_.contains(x, y)) {
-        BlurAll();
-        source_input_.Focus();
-        return true;
-    }
-    if (trackers_rect_.contains(x, y)) {
-        BlurAll();
-        trackers_input_.Focus();
-        return true;
-    }
-    if (webseeds_rect_.contains(x, y)) {
-        BlurAll();
-        webseeds_input_.Focus();
-        return true;
-    }
-    if (comment_rect_.contains(x, y)) {
-        BlurAll();
-        comment_input_.Focus();
-        return true;
+    for (const auto& [inp, r] : std::array<std::pair<TextInputState*, SkRect>, 4>{
+             {{&source_input_, source_rect_},
+              {&trackers_input_, trackers_rect_},
+              {&webseeds_input_, webseeds_rect_},
+              {&comment_input_, comment_rect_}}}) {
+        if (r.contains(x, y)) {
+            const bool keep_focus = inp->focused;
+            if (!keep_focus) {
+                BlurAll();
+            }
+            if (HandleTextInputMouseDown(*inp, r, input_font_, x, y)) {
+                return true;
+            }
+        }
     }
     if (file_btn_.contains(x, y) && pick_file) {
         if (auto f = pick_file()) {
@@ -533,23 +539,7 @@ bool CreateTorrentDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
     if (active == nullptr) {
         return true;
     }
-    if (ctrl && vk == 'V' && get_clipboard) {
-        active->InsertText(get_clipboard());
-    } else if (ctrl && vk == 'A') {
-        active->SelectAll();
-    } else if (vk == VK_BACK) {
-        active->Backspace();
-    } else if (vk == VK_DELETE) {
-        active->DeleteForward();
-    } else if (vk == VK_LEFT) {
-        active->MoveLeft(shift);
-    } else if (vk == VK_RIGHT) {
-        active->MoveRight(shift);
-    } else if (vk == VK_HOME) {
-        active->MoveHome(shift);
-    } else if (vk == VK_END) {
-        active->MoveEnd(shift);
-    }
+    (void)HandleTextInputKey(*active, vk, ctrl, shift, TextInputKeyCallbacks{get_clipboard, {}});
     return true;
 }
 

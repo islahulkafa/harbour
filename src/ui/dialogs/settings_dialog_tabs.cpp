@@ -133,6 +133,11 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
     watch_list_rect_ = SkRect::MakeEmpty();
     run_ext_cmd_box_ = SkRect::MakeEmpty();
     ext_cmd_rect_ = SkRect::MakeEmpty();
+    web_api_enabled_box_ = SkRect::MakeEmpty();
+    web_api_host_rect_ = SkRect::MakeEmpty();
+    web_api_port_rect_ = SkRect::MakeEmpty();
+    web_api_token_rect_ = SkRect::MakeEmpty();
+    web_api_regen_btn_ = SkRect::MakeEmpty();
 
     float y = content.top();
     const float half_w = content.width() * 0.5F - 8.0F;
@@ -467,7 +472,7 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
                         cursor_visible);
         DrawSearchInput(canvas, seed_time_rect_, seed_time_input_, fonts.body, palette,
                         cursor_visible);
-    } else {
+    } else if (active_tab_ == Tab::Privacy) {
         const float sec2_y =
             draw_split_sections("Encryption & SOCKS5 Proxy", 206.0F, "IP Filtering");
         DrawTextBox(canvas, "Encryption", fonts.body, palette.text_secondary,
@@ -551,6 +556,61 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
                           clear_banned_btn_.contains(mouse_x_, mouse_y_) &&
                               !draft_.banned_ips.empty(),
                           false, !draft_.banned_ips.empty());
+    } else {
+        const float sec2_y =
+            draw_split_sections("Web UI & REST API", 184.0F, "CLI & Security");
+        web_api_enabled_box_ = SkRect::MakeXYWH(content.left(), y, content.width(), 22.0F);
+        web_api_enabled_anim_.SetTarget(draft_.web_api.enabled ? 1.0F : 0.0F);
+        DrawCheckbox(canvas, web_api_enabled_box_, draft_.web_api.enabled,
+                     "Enable remote Web UI and REST API server", fonts.body, palette,
+                     web_api_enabled_anim_.current);
+        y += 30.0F;
+
+        const bool api_on = draft_.web_api.enabled;
+        const float host_w = content.width() - 120.0F;
+        DrawTextBox(canvas, "Bind host", fonts.small, palette.text_muted,
+                    SkRect::MakeXYWH(content.left(), y, host_w, 16.0F));
+        DrawTextBox(canvas, "Port", fonts.small, palette.text_muted,
+                    SkRect::MakeXYWH(content.left() + host_w + 10.0F, y, 110.0F, 16.0F));
+        y += 18.0F;
+        web_api_host_rect_ = SkRect::MakeXYWH(content.left(), y, host_w, 26.0F);
+        web_api_port_rect_ = SkRect::MakeXYWH(content.left() + host_w + 10.0F, y, 110.0F, 26.0F);
+        DrawSearchInput(canvas, web_api_host_rect_, web_api_host_input_, fonts.body, palette,
+                        cursor_visible, false, api_on);
+        DrawSearchInput(canvas, web_api_port_rect_, web_api_port_input_, fonts.body, palette,
+                        cursor_visible, false, api_on);
+        y += 34.0F;
+
+        DrawTextBox(canvas, "Bearer / X-API-Key token (empty auto-generates on save)",
+                    fonts.small, palette.text_muted,
+                    SkRect::MakeXYWH(content.left(), y, content.width(), 16.0F));
+        y += 18.0F;
+        web_api_token_rect_ =
+            SkRect::MakeXYWH(content.left(), y, content.width() - 106.0F, 26.0F);
+        web_api_regen_btn_ =
+            SkRect::MakeXYWH(web_api_token_rect_.right() + 8.0F, y, 98.0F, 26.0F);
+        DrawSearchInput(canvas, web_api_token_rect_, web_api_token_input_, fonts.body, palette,
+                        cursor_visible, false, api_on);
+        DrawToolbarButton(canvas, web_api_regen_btn_, "Regenerate", fonts.body, palette,
+                          api_on && web_api_regen_btn_.contains(mouse_x_, mouse_y_), false,
+                          api_on);
+
+        const std::string host_display =
+            draft_.web_api.bind_host.empty() ? "127.0.0.1" : draft_.web_api.bind_host;
+        const std::string port_display =
+            web_api_port_input_.text.empty() ? "8080" : web_api_port_input_.text;
+        const std::string endpoint_line =
+            std::format("Web UI URL: http://{}:{}/", host_display, port_display);
+        DrawTextBox(canvas, endpoint_line, fonts.body, palette.text_primary,
+                    SkRect::MakeXYWH(content.left(), sec2_y, content.width(), 20.0F));
+        DrawTextBox(canvas,
+                    "All /api/v1/* endpoints (except /api/v1/health) require Authorization: Bearer <token>.",
+                    fonts.small, palette.text_muted,
+                    SkRect::MakeXYWH(content.left(), sec2_y + 24.0F, content.width(), 20.0F));
+        DrawTextBox(canvas,
+                    "Use `harbour_cli daemon` for headless mode or `harbour_cli status --api-token <token>`.",
+                    fonts.small, palette.text_muted,
+                    SkRect::MakeXYWH(content.left(), sec2_y + 44.0F, content.width(), 20.0F));
     }
 }
 

@@ -90,6 +90,15 @@ struct CompletionHookSettings {
     [[nodiscard]] bool operator==(const CompletionHookSettings&) const = default;
 };
 
+struct WebApiSettings {
+    bool enabled{false};
+    std::string bind_host{"127.0.0.1"};
+    std::uint16_t port{8080};
+    std::string api_token;
+
+    [[nodiscard]] bool operator==(const WebApiSettings&) const = default;
+};
+
 struct SessionSettings {
     std::filesystem::path download_dir{"downloads"};
     std::filesystem::path state_dir{};
@@ -123,6 +132,7 @@ struct SessionSettings {
     bool prevent_sleep_while_downloading{true};
     bool default_auto_tmm{true};
     std::string bind_interface;
+    WebApiSettings web_api{};
 };
 
 [[nodiscard]] std::vector<std::byte> EncodeSettings(const SessionSettings& settings);

@@ -124,7 +124,27 @@ void WebSeedManager::RequestPiece(TorrentId torrent_id, std::string base_url, To
         const IpFilter* filter_ptr = ip_filter ? ip_filter.get() : nullptr;
         const BindConfig* bind_ptr = bind_cfg.restricted ? &bind_cfg : nullptr;
 
+        {
+            std::scoped_lock hlock(health_mutex_);
+            if (const auto hit = url_health_.find(base_url);
+                hit != url_health_.end() &&
+                std::chrono::steady_clock::now() < hit->second.cooldown_until) {
+                std::scoped_lock lock(results_mutex_);
+                results_.push_back(WebSeedPieceResult{
+                    .torrent_id = torrent_id,
+                    .url = std::move(base_url),
+                    .piece = piece,
+                    .data = MakeError(ErrorCode::Timeout, "WebSeed URL cooling down")});
+                if (wake_callback_) {
+                    wake_callback_();
+                }
+                return;
+            }
+        }
+
         Result<std::vector<std::byte>> final_res = std::vector<std::byte>{};
+        std::optional<std::uint32_t> retry_after_hint;
+        int last_status = 0;
         for (const auto& slice : slices) {
             if (slice.length == 0U) {
                 continue;
@@ -139,6 +159,7 @@ void WebSeedManager::RequestPiece(TorrentId torrent_id, std::string base_url, To
                 final_res = std::unexpected(resp.error());
                 break;
             }
+            last_status = resp->status_code;
             if (resp->status_code == 206) {
                 if (resp->body.size() < slice.length) {
                     final_res =
@@ -158,6 +179,12 @@ void WebSeedManager::RequestPiece(TorrentId torrent_id, std::string base_url, To
                 piece_bytes.insert(piece_bytes.end(), start_it,
                                    start_it + static_cast<std::ptrdiff_t>(slice.length));
             } else {
+                if (resp->status_code == 429 || resp->status_code == 503) {
+                    if (const auto ra = resp->headers.find("retry-after");
+                        ra != resp->headers.end()) {
+                        retry_after_hint = ParseRetryAfterSeconds(ra->second);
+                    }
+                }
                 final_res = MakeError(ErrorCode::NetworkError,
                                       std::format("WebSeed returned HTTP {}", resp->status_code));
                 break;
@@ -169,6 +196,31 @@ void WebSeedManager::RequestPiece(TorrentId torrent_id, std::string base_url, To
                 final_res = MakeError(ErrorCode::NetworkError, "WebSeed piece size mismatch");
             } else {
                 final_res = std::move(piece_bytes);
+            }
+        }
+
+        {
+            std::scoped_lock hlock(health_mutex_);
+            auto& health = url_health_[base_url];
+            if (final_res.has_value()) {
+                health.consecutive_failures = 0U;
+                health.cooldown_until = {};
+            } else {
+                ++health.consecutive_failures;
+                std::uint32_t delay_sec = 0U;
+                if (retry_after_hint.has_value()) {
+                    delay_sec = std::clamp<std::uint32_t>(*retry_after_hint, 1U, 600U);
+                } else if (last_status == 429 || last_status == 503) {
+                    const std::uint32_t shift =
+                        std::min<std::uint32_t>(health.consecutive_failures - 1U, 6U);
+                    delay_sec = std::min<std::uint32_t>(5U << shift, 300U);
+                } else {
+                    const std::uint32_t shift =
+                        std::min<std::uint32_t>(health.consecutive_failures - 1U, 6U);
+                    delay_sec = std::min<std::uint32_t>(2U << shift, 120U);
+                }
+                health.cooldown_until =
+                    std::chrono::steady_clock::now() + std::chrono::seconds(delay_sec);
             }
         }
 
@@ -190,6 +242,15 @@ std::vector<WebSeedPieceResult> WebSeedManager::PopResults() {
     std::vector<WebSeedPieceResult> out;
     out.swap(results_);
     return out;
+}
+
+bool WebSeedManager::IsUrlCoolingDown(std::string_view base_url) const {
+    std::scoped_lock hlock(health_mutex_);
+    const auto it = url_health_.find(std::string(base_url));
+    if (it == url_health_.end()) {
+        return false;
+    }
+    return std::chrono::steady_clock::now() < it->second.cooldown_until;
 }
 
 } // namespace harbour

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "crypto/error.hpp"
+#include "dht/dht_security.hpp"
 #include "dht/krpc_codec.hpp"
 #include "dht/routing_table.hpp"
 #include "platform/endpoint.hpp"
@@ -30,6 +31,8 @@ struct DhtPersistedState {
 class DhtNode {
 public:
     using PeerCallback = std::function<void(const InfoHash&, std::span<const Endpoint>)>;
+    using ScrapeCallback =
+        std::function<void(const InfoHash&, std::uint32_t seeders, std::uint32_t leechers)>;
     using SendCallback = std::function<bool(std::span<const std::byte>, const Endpoint&)>;
 
     [[nodiscard]] static Result<std::unique_ptr<DhtNode>>
@@ -62,7 +65,10 @@ public:
     void BootstrapFrom(std::span<const Endpoint> seeds);
     void Ping(const Endpoint& ep);
     void StartGetPeersLookup(const InfoHash& info_hash, std::uint16_t announce_port = 0,
-                             bool announce_when_found = false, PeerCallback override_cb = {});
+                             bool announce_when_found = false, PeerCallback override_cb = {},
+                             bool is_seed = false);
+    void SetScrapeCallback(ScrapeCallback cb) { on_scrape_ = std::move(cb); }
+    void ReportExternalIpVote(const IpAddress& reporter_ip, const IpAddress& observed_ip);
 
     void OnReadable();
     void HandleDatagram(std::span<const std::byte> data, const Endpoint& from);
@@ -84,8 +90,12 @@ private:
         std::uint16_t announce_port{0};
         bool announce{false};
         bool is_bootstrap{false};
+        bool is_seed{false};
+        bool has_scrape{false};
         std::size_t in_flight{0};
         PeerCallback callback;
+        DhtBloomFilter bf_seeders;
+        DhtBloomFilter bf_peers;
         std::set<Endpoint> queried_eps;
         std::vector<DhtNodeInfo> candidates;
         std::chrono::steady_clock::time_point started_at;
@@ -109,7 +119,9 @@ private:
     bool is_ipv6_{false};
     const DhtNode* sibling_{nullptr};
     RoutingTable table_;
+    ExternalIpVoter ip_voter_{3U};
     PeerCallback on_peers_;
+    ScrapeCallback on_scrape_;
     SendCallback send_fn_;
 
     std::uint32_t tx_seq_{1};
@@ -122,6 +134,7 @@ private:
     std::unordered_map<std::string, PendingQuery> pending_queries_;
     std::unordered_map<std::uint64_t, LookupState> active_lookups_;
     std::map<InfoHash, std::vector<Endpoint>> peer_store_;
+    std::map<InfoHash, std::vector<Endpoint>> seeder_store_;
 };
 
 } // namespace harbour

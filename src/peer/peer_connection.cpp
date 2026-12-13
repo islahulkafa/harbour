@@ -94,7 +94,10 @@ void PeerConnection::ConsumeRx(std::size_t count) {
     rx_buf_.erase(rx_buf_.begin(), rx_buf_.begin() + static_cast<std::ptrdiff_t>(n));
 }
 
-void PeerConnection::SetPeerHandshake(const PeerHandshake& hs) { remote_hs_ = hs; }
+void PeerConnection::SetPeerHandshake(const PeerHandshake& hs) {
+    remote_hs_ = hs;
+    peer_supports_fast = hs.SupportsFast();
+}
 
 std::string PeerConnection::ClientName() const {
     const auto& pid = remote_hs_.peer_id;
@@ -124,6 +127,16 @@ void PeerConnection::SetBitfield(std::span<const std::byte> bf) {
             ++peer_have_count_;
         }
     }
+}
+
+void PeerConnection::SetPeerHasAll() {
+    std::fill(peer_pieces_.begin(), peer_pieces_.end(), true);
+    peer_have_count_ = peer_pieces_.size();
+}
+
+void PeerConnection::SetPeerHasNone() {
+    std::fill(peer_pieces_.begin(), peer_pieces_.end(), false);
+    peer_have_count_ = 0U;
 }
 
 void PeerConnection::SetPeerHasPiece(std::uint32_t piece_index) {

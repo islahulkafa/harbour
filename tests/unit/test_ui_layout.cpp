@@ -731,3 +731,96 @@ TEST(UiLayoutTest, ScrollStateTrackDragInsetAndBounds) {
     EXPECT_LT(s.offset_y, s.MaxScroll());
     s.EndScrollbarDrag();
 }
+
+TEST(UiTextInputTest, WordNavigationDeletionAndSelectWordAt) {
+    harbour::TextInputState inp;
+    inp.SetText("alpha beta_2 gamma");
+    EXPECT_EQ(inp.cursor, 18U);
+
+    inp.MoveWordLeft(false);
+    EXPECT_EQ(inp.cursor, 13U);
+    inp.MoveWordLeft(true);
+    EXPECT_EQ(inp.cursor, 6U);
+    EXPECT_EQ(inp.SelectedText(), "beta_2 ");
+
+    inp.MoveWordRight(false);
+    EXPECT_EQ(inp.cursor, 13U);
+    inp.DeleteWordBackward();
+    EXPECT_EQ(inp.text, "alpha gamma");
+
+    inp.MoveHome(false);
+    inp.DeleteWordForward();
+    EXPECT_EQ(inp.text, "gamma");
+
+    inp.SetText("one two_three four");
+    inp.SelectWordAt(6U);
+    EXPECT_EQ(inp.SelectedText(), "two_three");
+}
+
+TEST(UiTextInputTest, CoalescedUndoAndRedoHistory) {
+    harbour::TextInputState inp;
+    inp.Focus();
+    for (char ch : std::string_view("hello")) {
+        inp.InsertChar(static_cast<std::uint32_t>(ch));
+    }
+    inp.InsertChar(' ');
+    for (char ch : std::string_view("world")) {
+        inp.InsertChar(static_cast<std::uint32_t>(ch));
+    }
+    EXPECT_EQ(inp.text, "hello world");
+    EXPECT_TRUE(inp.CanUndo());
+
+    EXPECT_TRUE(inp.Undo());
+    EXPECT_EQ(inp.text, "hello ");
+    EXPECT_TRUE(inp.Undo());
+    EXPECT_EQ(inp.text, "");
+    EXPECT_FALSE(inp.Undo());
+
+    EXPECT_TRUE(inp.Redo());
+    EXPECT_EQ(inp.text, "hello ");
+    EXPECT_TRUE(inp.Redo());
+    EXPECT_EQ(inp.text, "hello world");
+    EXPECT_FALSE(inp.Redo());
+}
+
+TEST(UiTextInputTest, HandleTextInputKeyClipboardAndStickyScroll) {
+    harbour::TextInputState inp;
+    inp.SetText("harbour client");
+    std::string clip = "seed";
+    const harbour::TextInputKeyCallbacks cb{
+        [&]() { return clip; },
+        [&](std::string_view s) { clip.assign(s); },
+    };
+
+    bool modified = false;
+    EXPECT_TRUE(harbour::HandleTextInputKey(inp, 'A', true, false, cb, &modified));
+    EXPECT_FALSE(modified);
+    EXPECT_TRUE(harbour::HandleTextInputKey(inp, 'C', true, false, cb, &modified));
+    EXPECT_EQ(clip, "harbour client");
+
+    EXPECT_TRUE(harbour::HandleTextInputKey(inp, 0x27U /*VK_RIGHT*/, false, false, cb, &modified));
+    EXPECT_TRUE(harbour::HandleTextInputKey(inp, 0x25U /*VK_LEFT*/, true, false, cb, &modified));
+    EXPECT_TRUE(harbour::HandleTextInputKey(inp, 0x08U /*VK_BACK*/, true, false, cb, &modified));
+    EXPECT_TRUE(modified);
+    EXPECT_EQ(inp.text, "client");
+
+    EXPECT_TRUE(harbour::HandleTextInputKey(inp, 'Z', true, false, cb, &modified));
+    EXPECT_TRUE(modified);
+    EXPECT_EQ(inp.text, "harbour client");
+
+    EXPECT_TRUE(harbour::HandleTextInputKey(inp, 'Z', true, true, cb, &modified));
+    EXPECT_TRUE(modified);
+    EXPECT_EQ(inp.text, "client");
+
+    inp.EnsureCursorVisible(220.0F, 100.0F, 6.0F);
+    EXPECT_FLOAT_EQ(inp.scroll_x, 126.0F);
+    inp.EnsureCursorVisible(150.0F, 100.0F, 6.0F);
+    EXPECT_FLOAT_EQ(inp.scroll_x, 126.0F);
+    inp.EnsureCursorVisible(10.0F, 100.0F, 6.0F);
+    EXPECT_FLOAT_EQ(inp.scroll_x, 4.0F);
+
+    EXPECT_EQ(inp.RegisterClick(10.0F, 10.0F), 1U);
+    EXPECT_EQ(inp.RegisterClick(11.0F, 10.0F), 2U);
+    EXPECT_EQ(inp.RegisterClick(11.0F, 10.0F), 3U);
+    EXPECT_EQ(inp.RegisterClick(11.0F, 10.0F), 1U);
+}

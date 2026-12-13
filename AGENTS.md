@@ -13,9 +13,9 @@
 | `src/bencode/`, `src/crypto/` | Canonical bencode parser, SHA-1/SHA-256, BEP 52 Merkle trees, RC4/MSE, `Result<T>` |
 | `src/torrent/`, `src/storage/` | Metadata/magnet/resume codecs, piece mapping, pad skipping, `DiskManager` |
 | `src/net/`, `src/peer/`, `src/dht/`, `src/tracker/` | Sockets, uTP/TCP, peer wire codec, DHT, HTTP/UDP trackers |
-| `src/swarm/`, `src/session/` | Piece picker, choker, rate limiter, `Session`, `TorrentSession`, `SessionSettings` |
-| `src/ui/` (`layout/`, `platform/`, `widgets/`, `dialogs/`), `src/cli/` | Win32 + D3D12 + Skia + Yoga desktop UI (`harbour`), CLI (`harbour_cli`) |
-| `tests/unit/`, `tests/integration/` | Unit tests (`101`) and loopback swarm integration tests (`22`) |
+| `src/swarm/`, `src/session/`, `src/api/` | Piece picker, choker, rate limiter, `Session`, `SessionSettings`, HTTP/1.1 + JSON REST API & Web UI |
+| `src/ui/` (`layout/`, `platform/`, `widgets/`, `dialogs/`), `src/cli/`, `webui/` | Win32 + D3D12 + Skia + Yoga desktop UI (`harbour`), CLI/daemon (`harbour_cli`), Svelte 5 + Tailwind v4 Web UI |
+| `tests/unit/`, `tests/integration/` | Unit tests (`157`) and loopback swarm integration tests (`36`) |
 
 ## Key Commands
 - Bootstrap Skia (one-time): `./scripts/bootstrap-skia.ps1`

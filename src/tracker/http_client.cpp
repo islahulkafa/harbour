@@ -8,6 +8,8 @@
 #include <format>
 #include <variant>
 
+#include "core/inflate.hpp"
+#include "core/version.hpp"
 #include "net/socks5.hpp"
 #include "platform/endpoint.hpp"
 #include "platform/poller.hpp"
@@ -171,7 +173,45 @@ Result<HttpResponse> ParseHttpResponse(std::span<const std::byte> raw_bytes) {
         resp.body.assign(p, p + raw_body.size());
     }
 
+    if (const auto ce_it = resp.headers.find("content-encoding"); ce_it != resp.headers.end()) {
+        const std::string enc = LowerTrim(ce_it->second);
+        if (enc == "gzip" || enc == "x-gzip") {
+            auto unzipped = InflateGzip(resp.body);
+            if (!unzipped) {
+                return std::unexpected(unzipped.error());
+            }
+            resp.body = std::move(*unzipped);
+        } else if (enc == "deflate") {
+            auto inflated = InflateZlib(resp.body);
+            if (!inflated) {
+                inflated = InflateRaw(resp.body);
+            }
+            if (!inflated) {
+                return std::unexpected(inflated.error());
+            }
+            resp.body = std::move(*inflated);
+        }
+    }
+
     return resp;
+}
+
+std::optional<std::uint32_t> ParseRetryAfterSeconds(std::string_view value) noexcept {
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
+        value.remove_prefix(1);
+    }
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) {
+        value.remove_suffix(1);
+    }
+    if (value.empty()) {
+        return std::nullopt;
+    }
+    std::uint32_t secs = 0U;
+    const auto [ptr, ec] = std::from_chars(value.data(), value.data() + value.size(), secs);
+    if (ec == std::errc{} && ptr == value.data() + value.size()) {
+        return secs;
+    }
+    return std::nullopt;
 }
 
 Result<HttpResponse> HttpClient::Get(std::string_view url, std::chrono::milliseconds timeout,
@@ -335,16 +375,30 @@ HttpClient::Request(std::string_view method, std::string_view url,
             }
         }
 
-        const std::string host_header = parsed->host.find(':') != std::string::npos
-                                            ? std::format("[{}]", parsed->host)
-                                            : parsed->host;
+        const std::string host_base = parsed->host.find(':') != std::string::npos
+                                          ? std::format("[{}]", parsed->host)
+                                          : parsed->host;
+        const bool is_default_port =
+            (use_tls && parsed->port == 443U) || (!use_tls && parsed->port == 80U);
+        const std::string host_header =
+            is_default_port ? host_base : std::format("{}:{}", host_base, parsed->port);
+        bool has_accept_encoding = false;
+        for (const auto& [k, _] : extra_headers) {
+            if (LowerTrim(k) == "accept-encoding") {
+                has_accept_encoding = true;
+                break;
+            }
+        }
         std::string req_str =
             std::format("{} {} HTTP/1.1\r\n"
-                        "Host: {}:{}\r\n"
-                        "User-Agent: Harbour/0.1\r\n"
-                        "Accept: */*\r\n"
-                        "Connection: close\r\n",
-                        method, parsed->path_and_query, host_header, parsed->port);
+                        "Host: {}\r\n"
+                        "User-Agent: Harbour/{}\r\n"
+                        "Accept: */*\r\n",
+                        method, parsed->path_and_query, host_header, CoreVersion());
+        if (!has_accept_encoding) {
+            req_str += "Accept-Encoding: gzip, deflate\r\n";
+        }
+        req_str += "Connection: close\r\n";
         for (const auto& [k, v] : extra_headers) {
             req_str += std::format("{}: {}\r\n", k, v);
         }

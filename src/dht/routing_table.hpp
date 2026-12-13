@@ -18,6 +18,7 @@ struct DhtContact {
     Endpoint ep;
     std::chrono::steady_clock::time_point last_seen{std::chrono::steady_clock::now()};
     std::uint32_t fail_count{0};
+    bool bep42_valid{true};
 
     [[nodiscard]] bool IsGood(std::chrono::steady_clock::time_point now) const noexcept {
         return fail_count == 0U && (now - last_seen) < std::chrono::minutes(15);
@@ -51,6 +52,7 @@ public:
     [[nodiscard]] NodeId RandomIdInBucket(std::size_t bucket_index) const noexcept;
     [[nodiscard]] std::size_t Size() const noexcept;
     [[nodiscard]] const NodeId& SelfId() const noexcept { return self_id_; }
+    void ResetSelfId(NodeId new_self_id);
 
 private:
     static constexpr std::size_t kBucketSize = 8U;

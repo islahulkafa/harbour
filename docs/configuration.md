@@ -11,6 +11,8 @@ By default on Windows, the desktop client stores runtime state under `%LOCALAPPD
 | Session settings | Download path, port, limits, proxy, categories, tags, watch folders | `src/session/settings.hpp` |
 | Fast-resume data | Verified piece bitfields, file priorities, v2 piece layers, stats | `src/torrent/resume_data.hpp` |
 | DHT routing cache | Persisted DHT node ID and IPv4/IPv6 contacts (`dht_state.bencode`) | `src/dht/dht_node.hpp` |
+| Lifetime stats | All-time download, upload, waste, hashfail, and session count (`stats.dat`) | `src/session/session_stats.hpp` |
+| RSS feeds & rules | Subscribed RSS/Atom feeds, seen GUIDs, and auto-download rules (`rss.dat`) | `src/session/rss_engine.hpp` |
 | UI layout state | Window coordinates, maximized flag, split height, sidebar/inspector state, columns | `src/ui/layout/ui_state.hpp` |
 
 ## Session settings reference
@@ -37,6 +39,9 @@ By default on Windows, the desktop client stores runtime state under `%LOCALAPPD
 | `seed_time_limit_minutes` | `0` | Auto-pause seed duration in minutes (`0` = unlimited) |
 | `theme_mode` | `System` | UI theme (`System`, `Dark`, `Light`) |
 | `close_to_tray` | `false` | Minimize to system tray instead of exiting on close |
+| `prevent_sleep_while_downloading` | `true` | Prevent Windows system sleep while torrents are actively downloading |
+| `default_auto_tmm` | `true` | Enable Automatic Torrent Management for newly added torrents |
+| `bind_interface` | `""` | Bind all sockets to a specific network interface name (empty = any; engages kill switch if unavailable) |
 
 </details>
 
@@ -65,5 +70,9 @@ By default on Windows, the desktop client stores runtime state under `%LOCALAPPD
 | `storage_staging` | `append_incomplete_ext` | `false` | Append `.!hb` suffix to incomplete files |
 | `completion` | `notify_on_complete` | `true` | Show Windows tray balloon on download completion |
 | `completion` | `run_external_command` | `false` | Execute `command_template` on completion |
+| `web_api` | `enabled` | `false` | Enable embedded HTTP/1.1 REST API and Web UI server |
+| `web_api` | `bind_host` | `"127.0.0.1"` | Bind host for the Web API server |
+| `web_api` | `port` | `8080` | Listening port for the Web API server (`0` for ephemeral) |
+| `web_api` | `api_token` | `""` | Bearer / `X-API-Key` token (auto-generated 32-hex on enable if empty) |
 
 </details>

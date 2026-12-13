@@ -597,7 +597,7 @@ Result<std::vector<std::byte>> ExportTorrentBytes(const TorrentMeta& meta) {
     if (!announce_list.empty()) {
         append_key_val("announce-list", BencodeValue{std::move(announce_list)});
     }
-    append_key_val("created by", BencodeValue{std::string("Harbour/0.1.0")});
+    append_key_val("created by", BencodeValue{std::string("Harbour/0.0.1")});
 
     {
         const auto info_k = EncodeBencode(BencodeValue{std::string("info")});

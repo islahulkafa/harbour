@@ -4,9 +4,181 @@
 #include <bit>
 #include <cstring>
 
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
+#define HARBOUR_HAS_X86_SHANI 1
+#include <immintrin.h>
+#ifdef _WIN32
+#include <intrin.h>
+#else
+#include <cpuid.h>
+#endif
+#endif
+
 namespace harbour {
 
 namespace {
+
+#ifdef HARBOUR_HAS_X86_SHANI
+[[nodiscard]] bool HasShaNi() noexcept {
+    static const bool supported = []() noexcept {
+        int info[4]{};
+#ifdef _WIN32
+        __cpuid(info, 0);
+        const int max_leaf = info[0];
+        if (max_leaf < 7) {
+            return false;
+        }
+        __cpuid(info, 1);
+        const bool sse41 = (info[2] & (1 << 19)) != 0;
+        const bool ssse3 = (info[2] & (1 << 9)) != 0;
+        if (!sse41 || !ssse3) {
+            return false;
+        }
+        __cpuidex(info, 7, 0);
+        return (info[1] & (1 << 29)) != 0;
+#else
+        unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+        if (__get_cpuid_max(0, nullptr) < 7) {
+            return false;
+        }
+        __cpuid(1, eax, ebx, ecx, edx);
+        if ((ecx & (1U << 19U)) == 0U || (ecx & (1U << 9U)) == 0U) {
+            return false;
+        }
+        __cpuid_count(7, 0, eax, ebx, ecx, edx);
+        return (ebx & (1U << 29U)) != 0U;
+#endif
+    }();
+    return supported;
+}
+
+__attribute__((target("sha,sse4.1"))) void
+TransformBlockShaNi(std::array<std::uint32_t, 5>& state, const std::byte* block) noexcept {
+    const __m128i shuf_mask = _mm_set_epi64x(0x0001020304050607ULL, 0x08090a0b0c0d0e0fULL);
+    __m128i abcd = _mm_set_epi32(static_cast<int>(state[0]), static_cast<int>(state[1]),
+                                 static_cast<int>(state[2]), static_cast<int>(state[3]));
+    __m128i e0 = _mm_set_epi32(static_cast<int>(state[4]), 0, 0, 0);
+    const __m128i abcd_save = abcd;
+    const __m128i e0_save = e0;
+
+    __m128i msg0 = _mm_shuffle_epi8(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(block)), shuf_mask);
+    __m128i msg1 = _mm_shuffle_epi8(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(block + 16)), shuf_mask);
+    __m128i msg2 = _mm_shuffle_epi8(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(block + 32)), shuf_mask);
+    __m128i msg3 = _mm_shuffle_epi8(
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(block + 48)), shuf_mask);
+
+    __m128i e1 = _mm_add_epi32(e0, msg0);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 0);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg1);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 0);
+    msg0 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg0, msg1), msg2), msg3);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg2);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 0);
+    msg1 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg1, msg2), msg3), msg0);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg3);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 0);
+    msg2 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg2, msg3), msg0), msg1);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg0);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 0);
+    msg3 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg3, msg0), msg1), msg2);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg1);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+    msg0 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg0, msg1), msg2), msg3);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg2);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+    msg1 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg1, msg2), msg3), msg0);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg3);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+    msg2 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg2, msg3), msg0), msg1);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg0);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+    msg3 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg3, msg0), msg1), msg2);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg1);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+    msg0 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg0, msg1), msg2), msg3);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg2);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 2);
+    msg1 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg1, msg2), msg3), msg0);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg3);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 2);
+    msg2 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg2, msg3), msg0), msg1);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg0);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 2);
+    msg3 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg3, msg0), msg1), msg2);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg1);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 2);
+    msg0 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg0, msg1), msg2), msg3);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg2);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 2);
+    msg1 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg1, msg2), msg3), msg0);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg3);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+    msg2 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg2, msg3), msg0), msg1);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg0);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+    msg3 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(msg3, msg0), msg1), msg2);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg1);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg2);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+
+    e1 = _mm_sha1nexte_epu32(e0, msg3);
+    e0 = abcd;
+    abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+
+    e0 = _mm_sha1nexte_epu32(e0, _mm_setzero_si128());
+    abcd = _mm_add_epi32(abcd, abcd_save);
+    e0 = _mm_add_epi32(e0, e0_save);
+
+    alignas(16) std::uint32_t out_abcd[4]{};
+    _mm_store_si128(reinterpret_cast<__m128i*>(out_abcd), abcd);
+    state[0] = out_abcd[3];
+    state[1] = out_abcd[2];
+    state[2] = out_abcd[1];
+    state[3] = out_abcd[0];
+    state[4] = static_cast<std::uint32_t>(_mm_extract_epi32(e0, 3));
+}
+#endif
 
 [[nodiscard]] constexpr std::uint32_t ReadBe32(const std::byte* p) noexcept {
     return (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[0])) << 24U) |
@@ -88,6 +260,12 @@ Sha1Hash Sha1::Finalize() noexcept {
 }
 
 void Sha1::TransformBlock(const std::byte* block) noexcept {
+#ifdef HARBOUR_HAS_X86_SHANI
+    if (HasShaNi()) {
+        TransformBlockShaNi(state_, block);
+        return;
+    }
+#endif
     std::array<std::uint32_t, 80> w{};
     for (std::size_t i = 0; i < 16U; ++i) {
         w[i] = ReadBe32(block + i * 4U);

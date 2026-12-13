@@ -1,6 +1,9 @@
 #include "peer/peer_codec.hpp"
 
+#include <algorithm>
 #include <cstring>
+
+#include "crypto/sha1.hpp"
 #include <string_view>
 
 namespace harbour {
@@ -84,6 +87,34 @@ std::vector<std::byte> EncodeWireMessage(const WireMessage& msg) {
         return MakeSimpleMsg(2U);
     if (std::holds_alternative<WireNotInterested>(msg))
         return MakeSimpleMsg(3U);
+    if (std::holds_alternative<WireHaveAll>(msg))
+        return MakeSimpleMsg(14U);
+    if (std::holds_alternative<WireHaveNone>(msg))
+        return MakeSimpleMsg(15U);
+
+    if (const auto* m = std::get_if<WireSuggestPiece>(&msg)) {
+        std::vector<std::byte> out(9);
+        WriteBe32(out.data(), 5U);
+        out[4] = std::byte{13};
+        WriteBe32(out.data() + 5, m->piece_index);
+        return out;
+    }
+    if (const auto* m = std::get_if<WireRejectRequest>(&msg)) {
+        std::vector<std::byte> out(17);
+        WriteBe32(out.data(), 13U);
+        out[4] = std::byte{16};
+        WriteBe32(out.data() + 5, m->index);
+        WriteBe32(out.data() + 9, m->begin);
+        WriteBe32(out.data() + 13, m->length);
+        return out;
+    }
+    if (const auto* m = std::get_if<WireAllowedFast>(&msg)) {
+        std::vector<std::byte> out(9);
+        WriteBe32(out.data(), 5U);
+        out[4] = std::byte{17};
+        WriteBe32(out.data() + 5, m->piece_index);
+        return out;
+    }
 
     if (const auto* m = std::get_if<WireHave>(&msg)) {
         std::vector<std::byte> out(9);
@@ -252,6 +283,27 @@ Result<std::optional<WireMessage>> TryDecodeWireMessage(std::span<const std::byt
         if (payload.size() != 2U)
             return MakeError(ErrorCode::ProtocolError, "Invalid Port length");
         return std::optional<WireMessage>{WirePort{ReadBe16(payload.data())}};
+    case 13:
+        if (payload.size() != 4U)
+            return MakeError(ErrorCode::ProtocolError, "Invalid SuggestPiece length");
+        return std::optional<WireMessage>{WireSuggestPiece{ReadBe32(payload.data())}};
+    case 14:
+        if (!payload.empty())
+            return MakeError(ErrorCode::ProtocolError, "Invalid HaveAll length");
+        return std::optional<WireMessage>{WireHaveAll{}};
+    case 15:
+        if (!payload.empty())
+            return MakeError(ErrorCode::ProtocolError, "Invalid HaveNone length");
+        return std::optional<WireMessage>{WireHaveNone{}};
+    case 16:
+        if (payload.size() != 12U)
+            return MakeError(ErrorCode::ProtocolError, "Invalid RejectRequest length");
+        return std::optional<WireMessage>{WireRejectRequest{
+            ReadBe32(payload.data()), ReadBe32(payload.data() + 4), ReadBe32(payload.data() + 8)}};
+    case 17:
+        if (payload.size() != 4U)
+            return MakeError(ErrorCode::ProtocolError, "Invalid AllowedFast length");
+        return std::optional<WireMessage>{WireAllowedFast{ReadBe32(payload.data())}};
     case 20:
         if (payload.empty())
             return MakeError(ErrorCode::ProtocolError, "Invalid Extended length");
@@ -326,6 +378,50 @@ bool ValidateBitfield(std::span<const std::byte> bitfield, std::uint32_t piece_c
         }
     }
     return true;
+}
+
+std::vector<std::uint32_t> GenerateAllowedFastSet(const IpAddress& peer_ip,
+                                                  const InfoHash& info_hash,
+                                                  std::uint32_t piece_count,
+                                                  std::uint32_t max_count) {
+    std::vector<std::uint32_t> out;
+    if (piece_count == 0U || max_count == 0U) {
+        return out;
+    }
+    const std::uint32_t target = std::min(piece_count, max_count);
+    out.reserve(target);
+
+    std::vector<std::byte> x;
+    if (peer_ip.IsV4()) {
+        const auto& v4 = peer_ip.AsV4();
+        x.reserve(4U + info_hash.size());
+        x.push_back(static_cast<std::byte>(v4[0]));
+        x.push_back(static_cast<std::byte>(v4[1]));
+        x.push_back(static_cast<std::byte>(v4[2]));
+        x.push_back(std::byte{0});
+    } else {
+        const auto& v6 = peer_ip.AsV6();
+        x.reserve(8U + info_hash.size());
+        for (std::size_t i = 0U; i < 8U; ++i) {
+            x.push_back(static_cast<std::byte>(v6[i]));
+        }
+    }
+    x.insert(x.end(), info_hash.begin(), info_hash.end());
+
+    std::array<std::byte, 20> hash = Sha1Digest(x);
+    for (std::uint32_t iter = 0U; iter < 1000U && out.size() < target; ++iter) {
+        for (std::size_t i = 0U; i < 5U && out.size() < target; ++i) {
+            const std::uint32_t val = ReadBe32(hash.data() + i * 4U);
+            const std::uint32_t idx = val % piece_count;
+            if (std::find(out.begin(), out.end(), idx) == out.end()) {
+                out.push_back(idx);
+            }
+        }
+        if (out.size() < target) {
+            hash = Sha1Digest(hash);
+        }
+    }
+    return out;
 }
 
 } // namespace harbour

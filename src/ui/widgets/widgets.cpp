@@ -407,7 +407,104 @@ void DrawDropdownPopup(SkCanvas* canvas, const DropdownState& state, float mouse
     canvas->drawRRect(SkRRect::MakeRectXY(br, 2.0F, 2.0F), border);
 }
 
-void DrawSearchInput(SkCanvas* canvas, SkRect rect, const TextInputState& input, const SkFont& font,
+SkRect TextInputInnerRect(SkRect rect, const TextInputState& input, bool leading_search_icon,
+                          bool enabled) noexcept {
+    SkRect inner = rect;
+    inner.inset(8.0F, 2.0F);
+    if (leading_search_icon) {
+        inner = SkRect::MakeLTRB(inner.left() + 20.0F, inner.top(), inner.right(), inner.bottom());
+    }
+    if (leading_search_icon && enabled && !input.text.empty()) {
+        inner = SkRect::MakeLTRB(inner.left(), inner.top(),
+                                 std::max(inner.left(), inner.right() - 20.0F), inner.bottom());
+    }
+    return inner;
+}
+
+std::size_t HitTestTextInputByte(std::string_view text, const SkFont& font,
+                                 float local_x) noexcept {
+    if (text.empty() || local_x <= 0.0F) {
+        return 0U;
+    }
+    std::vector<std::size_t> stops;
+    stops.reserve(text.size() + 1U);
+    stops.push_back(0U);
+    for (std::size_t i = 0U; i < text.size(); ++i) {
+        const auto b = static_cast<unsigned char>(text[i]);
+        if (i > 0U && (b & 0xC0U) != 0x80U) {
+            stops.push_back(i);
+        }
+    }
+    stops.push_back(text.size());
+
+    std::size_t lo = 0U;
+    std::size_t hi = stops.size() - 1U;
+    while (lo + 1U < hi) {
+        const std::size_t mid = lo + (hi - lo) / 2U;
+        const float w = font.measureText(text.data(), stops[mid], SkTextEncoding::kUTF8);
+        if (w <= local_x) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    const float w_lo = font.measureText(text.data(), stops[lo], SkTextEncoding::kUTF8);
+    const float w_hi = font.measureText(text.data(), stops[hi], SkTextEncoding::kUTF8);
+    return (local_x - w_lo <= w_hi - local_x) ? stops[lo] : stops[hi];
+}
+
+bool HandleTextInputMouseDown(TextInputState& input, SkRect rect, const SkFont& font, float x,
+                              float y, bool leading_search_icon, bool enabled, bool shift) noexcept {
+    if (!enabled || !rect.contains(x, y)) {
+        return false;
+    }
+    const SkRect inner = TextInputInnerRect(rect, input, leading_search_icon, enabled);
+    const std::uint8_t streak = input.RegisterClick(x, y);
+    const float local_x = std::max(0.0F, x - inner.left() + input.scroll_x);
+    const std::size_t byte_pos = HitTestTextInputByte(input.text, font, local_x);
+
+    if (streak >= 3U) {
+        input.Focus(true);
+    } else if (streak == 2U) {
+        input.Focus(false);
+        input.SelectWordAt(byte_pos);
+    } else if (shift && input.focused) {
+        input.cursor = byte_pos;
+    } else {
+        input.Focus(false);
+        input.cursor = byte_pos;
+        input.anchor = byte_pos;
+    }
+    input.mouse_selecting = true;
+    const float cur_w = font.measureText(
+        input.text.data(), std::min(input.cursor, input.text.size()), SkTextEncoding::kUTF8);
+    input.EnsureCursorVisible(cur_w, inner.width(), 6.0F);
+    return true;
+}
+
+bool HandleTextInputMouseMove(TextInputState& input, SkRect rect, const SkFont& font, float x,
+                              bool leading_search_icon, bool enabled) noexcept {
+    if (!enabled || !input.mouse_selecting) {
+        return false;
+    }
+    const SkRect inner = TextInputInnerRect(rect, input, leading_search_icon, enabled);
+    if (x < inner.left()) {
+        input.scroll_x = std::max(0.0F, input.scroll_x - std::min(24.0F, inner.left() - x));
+    } else if (x > inner.right()) {
+        const float full_w =
+            font.measureText(input.text.data(), input.text.size(), SkTextEncoding::kUTF8);
+        const float max_scroll = std::max(0.0F, full_w - inner.width() + 6.0F);
+        input.scroll_x = std::min(max_scroll, input.scroll_x + std::min(24.0F, x - inner.right()));
+    }
+    const float local_x = std::max(0.0F, x - inner.left() + input.scroll_x);
+    input.cursor = HitTestTextInputByte(input.text, font, local_x);
+    const float cur_w = font.measureText(
+        input.text.data(), std::min(input.cursor, input.text.size()), SkTextEncoding::kUTF8);
+    input.EnsureCursorVisible(cur_w, inner.width(), 6.0F);
+    return true;
+}
+
+void DrawSearchInput(SkCanvas* canvas, SkRect rect, TextInputState& input, const SkFont& font,
                      const ThemePalette& palette, bool show_cursor, bool leading_search_icon,
                      bool enabled, bool clear_hovered) {
     if (canvas == nullptr) {
@@ -439,21 +536,14 @@ void DrawSearchInput(SkCanvas* canvas, SkRect rect, const TextInputState& input,
                  input.focused ? palette.text_secondary : palette.text_muted, 1.5F);
     }
 
-    SkRect inner = rect;
-    inner.inset(8.0F, 2.0F);
-    if (leading_search_icon) {
-        inner = SkRect::MakeLTRB(inner.left() + 20.0F, inner.top(), inner.right(), inner.bottom());
-    }
+    const SkRect inner = TextInputInnerRect(rect, input, leading_search_icon, enabled);
     const bool show_clear = leading_search_icon && enabled && !input.text.empty();
-    if (show_clear) {
-        inner = SkRect::MakeLTRB(inner.left(), inner.top(),
-                                 std::max(inner.left(), inner.right() - 20.0F), inner.bottom());
-    }
     canvas->save();
     canvas->clipRect(inner);
 
     const float base_y = BaselineY(font, inner);
     if (input.text.empty()) {
+        input.scroll_x = 0.0F;
         DrawTextBox(canvas, input.placeholder, font, palette.text_muted, inner, TextAlign::Left,
                     true);
     } else {
@@ -462,8 +552,8 @@ void DrawSearchInput(SkCanvas* canvas, SkRect rect, const TextInputState& input,
         const float sel_end_w = font.measureText(input.text.data(), sel_hi, SkTextEncoding::kUTF8);
         const float cursor_w = font.measureText(
             input.text.data(), std::min(input.cursor, input.text.size()), SkTextEncoding::kUTF8);
-        const float scroll_x = std::max(0.0F, cursor_w - inner.width() + 6.0F);
-        const float draw_x = inner.x() - scroll_x;
+        input.EnsureCursorVisible(cursor_w, inner.width(), 6.0F);
+        const float draw_x = inner.x() - input.scroll_x;
 
         if (sel_lo != sel_hi && input.focused && enabled) {
             SkPaint sel_paint;
@@ -483,8 +573,7 @@ void DrawSearchInput(SkCanvas* canvas, SkRect rect, const TextInputState& input,
     if (enabled && input.focused && show_cursor) {
         const std::size_t safe_cur = std::min(input.cursor, input.text.size());
         const float cursor_w = font.measureText(input.text.data(), safe_cur, SkTextEncoding::kUTF8);
-        const float scroll_x = std::max(0.0F, cursor_w - inner.width() + 6.0F);
-        const float cx = inner.x() + cursor_w - scroll_x;
+        const float cx = inner.x() + cursor_w - input.scroll_x;
         SkPaint cur_paint;
         cur_paint.setColor(ToSkColor(palette.accent_primary));
         cur_paint.setStrokeWidth(1.5F);

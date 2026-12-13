@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <ranges>
 
+#include "peer/peer_priority.hpp"
 #include "peer/socks5_transport.hpp"
 #include "peer/tcp_transport.hpp"
 #include "peer/utp_transport.hpp"
@@ -42,6 +43,7 @@ void TorrentSession::MaybeOfferSuperSeedPiece(PeerConnection& peer) {
 
 void TorrentSession::AddCandidatePeers(std::span<const Endpoint> peers) {
     const auto now = std::chrono::steady_clock::now();
+    bool added_any = false;
     for (const auto& ep : peers) {
         if (ep.port == 0U) {
             continue;
@@ -58,6 +60,21 @@ void TorrentSession::AddCandidatePeers(std::span<const Endpoint> peers) {
         }
         candidate_cooldowns_.insert_or_assign(ep, now + kCandidateCooldown);
         candidate_peers_.push_back(ep);
+        added_any = true;
+    }
+    if (added_any && candidate_peers_.size() > 1U) {
+        const Endpoint local_v4{bind_cfg_.ipv4.value_or(IpAddress::AnyV4()), 0U};
+        const Endpoint local_v6{bind_cfg_.ipv6.value_or(IpAddress::AnyV6()), 0U};
+        std::sort(candidate_peers_.begin(), candidate_peers_.end(),
+                  [&](const Endpoint& lhs, const Endpoint& rhs) {
+                      const Endpoint& ref_l = lhs.ip.IsV6() ? local_v6 : local_v4;
+                      const Endpoint& ref_r = rhs.ip.IsV6() ? local_v6 : local_v4;
+                      return ComputePeerPriority(ref_l, lhs) < ComputePeerPriority(ref_r, rhs);
+                  });
+        constexpr std::size_t kMaxCandidateQueue = 2048U;
+        if (candidate_peers_.size() > kMaxCandidateQueue) {
+            candidate_peers_.resize(kMaxCandidateQueue);
+        }
     }
 }
 
@@ -307,6 +324,7 @@ void TorrentSession::SendHandshake(PeerConnection& peer, std::uint16_t /*listen_
     hs.SetSupportsExtensions(true);
     hs.SetSupportsDht(!IsPrivate() && settings_->enable_dht);
     hs.SetSupportsV2(HasV2());
+    hs.SetSupportsFast(true);
     hs.info_hash = info_hash_;
     hs.peer_id = local_peer_id_;
     const auto raw = EncodeHandshake(hs);
@@ -318,7 +336,8 @@ void TorrentSession::SendExtendedHandshake(PeerConnection& peer, std::uint16_t l
     const std::uint32_t meta_size =
         meta_.has_value() ? static_cast<std::uint32_t>(meta_->raw_info_bytes.size()) : 0U;
     auto payload = EncodeExtendedHandshake(listen_port, meta_size, IsPrivate(),
-                                           settings_->enable_pex, CanUseHolepunch());
+                                           settings_->enable_pex, CanUseHolepunch(),
+                                           peer.RemoteEndpoint().ip);
     peer.QueueMessage(WireExtended{0U, std::move(payload)});
 }
 
@@ -395,17 +414,33 @@ void TorrentSession::SendBitfield(PeerConnection& peer) {
         return;
     }
     const auto& have = picker_->HavePieces();
-    if (std::ranges::none_of(have, [](bool b) { return b; })) {
-        return;
+    const bool have_none = std::ranges::none_of(have, [](bool b) { return b; });
+    const bool have_all = !have.empty() && std::ranges::all_of(have, [](bool b) { return b; });
+    if (peer.peer_supports_fast && meta_.has_value()) {
+        peer.local_allowed_fast = GenerateAllowedFastSet(
+            peer.RemoteEndpoint().ip, info_hash_, meta_->PieceCount());
     }
-    const std::size_t byte_len = (have.size() + 7U) / 8U;
-    std::vector<std::byte> bf(byte_len, std::byte{0});
-    for (std::size_t i = 0; i < have.size(); ++i) {
-        if (have[i]) {
-            bf[i / 8U] |= static_cast<std::byte>(1U << (7U - (i % 8U)));
+    if (peer.peer_supports_fast && have_all) {
+        peer.QueueMessage(WireHaveAll{});
+    } else if (peer.peer_supports_fast && have_none) {
+        peer.QueueMessage(WireHaveNone{});
+    } else if (!have_none) {
+        const std::size_t byte_len = (have.size() + 7U) / 8U;
+        std::vector<std::byte> bf(byte_len, std::byte{0});
+        for (std::size_t i = 0; i < have.size(); ++i) {
+            if (have[i]) {
+                bf[i / 8U] |= static_cast<std::byte>(1U << (7U - (i % 8U)));
+            }
+        }
+        peer.QueueMessage(WireBitfield{std::move(bf)});
+    }
+    if (peer.peer_supports_fast && !peer.local_allowed_fast.empty()) {
+        for (std::uint32_t p : peer.local_allowed_fast) {
+            if (p < have.size() && have[p]) {
+                peer.QueueMessage(WireAllowedFast{p});
+            }
         }
     }
-    peer.QueueMessage(WireBitfield{std::move(bf)});
 }
 
 void TorrentSession::UpdateInterest(PeerConnection& peer) {
@@ -429,16 +464,25 @@ void TorrentSession::UpdateInterest(PeerConnection& peer) {
 }
 
 void TorrentSession::FillPipeline(PeerConnection& peer) {
-    if (!picker_ || state_ != TorrentState::Downloading || peer.peer_choking ||
-        !peer.am_interested) {
+    if (!picker_ || state_ != TorrentState::Downloading || !peer.am_interested) {
         return;
     }
-    const std::size_t target_depth = peer.DesiredPipelineDepth();
+    const bool choked_fast = peer.peer_choking && peer.peer_supports_fast &&
+                             !peer.peer_allowed_fast.empty();
+    if (peer.peer_choking && !choked_fast) {
+        return;
+    }
+    const std::size_t target_depth =
+        std::min<std::size_t>(peer.DesiredPipelineDepth(), peer.peer_reqq);
     if (peer.outbound_requests.size() >= target_depth) {
         return;
     }
     const std::size_t slots = target_depth - peer.outbound_requests.size();
-    const auto blocks = picker_->PickNextBlocks(peer.Id(), peer.PeerPieces(), slots);
+    const std::span<const std::uint32_t> allowed =
+        choked_fast ? std::span<const std::uint32_t>(peer.peer_allowed_fast)
+                    : std::span<const std::uint32_t>{};
+    const auto blocks = picker_->PickNextBlocks(peer.Id(), peer.PeerPieces(), slots, allowed,
+                                                peer.peer_suggested_pieces);
     const auto now = std::chrono::steady_clock::now();
     for (const auto& blk : blocks) {
         peer.outbound_requests.push_back(PeerConnection::OutboundRequest{blk, now});

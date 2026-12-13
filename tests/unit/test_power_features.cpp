@@ -12,6 +12,7 @@
 
 #include "bencode/bencode.hpp"
 #include "session/rss_engine.hpp"
+#include "session/session.hpp"
 #include "session/session_log.hpp"
 #include "session/session_stats.hpp"
 #include "session/settings.hpp"
@@ -455,4 +456,107 @@ TEST(RssEngineTest, RoundTripsRssStatePersistence) {
     EXPECT_EQ(decoded->rules[0].category, "Linux");
     EXPECT_EQ(decoded->rules[0].save_path, "D:/ISO");
     EXPECT_EQ(decoded->rules[0].downloaded_episodes, rule.downloaded_episodes);
+}
+
+TEST(PowerStatsTest, DecodeHandlesCorruptNonDictAndNegativeValues) {
+    EXPECT_FALSE(harbour::DecodeLifetimeStats({}).has_value());
+    const std::string bad_bencode = "not-bencode";
+    EXPECT_FALSE(harbour::DecodeLifetimeStats(std::as_bytes(std::span(bad_bencode))).has_value());
+
+    const std::string non_dict = "i42e";
+    EXPECT_FALSE(harbour::DecodeLifetimeStats(std::as_bytes(std::span(non_dict))).has_value());
+
+    const std::string neg_and_partial = "d11:all_time_dli-50e13:session_counti3ee";
+    const auto decoded =
+        harbour::DecodeLifetimeStats(std::as_bytes(std::span(neg_and_partial)));
+    ASSERT_TRUE(decoded.has_value()) << decoded.error().message;
+    EXPECT_EQ(decoded->all_time_downloaded_bytes, 0ULL);
+    EXPECT_EQ(decoded->all_time_uploaded_bytes, 0ULL);
+    EXPECT_EQ(decoded->session_count, 3ULL);
+}
+
+TEST(RssEngineTest, RejectsMalformedXmlAndHandlesEmptyFeed) {
+    EXPECT_FALSE(harbour::ParseRssFeedXml("").has_value());
+    EXPECT_FALSE(harbour::ParseRssFeedXml("<html><body>not rss</body></html>").has_value());
+
+    const std::string partial_rss = R"(<?xml version="1.0"?>
+<rss version="2.0">
+  <channel>
+    <title>Test &quot;Feed&quot; &apos;A&apos; &#38; B</title>
+    <item>
+      <guid>empty-item</guid>
+    </item>
+    <item>
+      <title>No URL Item</title>
+      <guid>no-url</guid>
+    </item>
+    <item>
+      <title>Valid Item</title>
+      <link>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567</link>
+    </item>
+  </channel>
+</rss>)";
+    const auto parsed = harbour::ParseRssFeedXml(partial_rss);
+    ASSERT_TRUE(parsed.has_value()) << parsed.error().message;
+    EXPECT_EQ(parsed->title, "Test \"Feed\" 'A' & B");
+    ASSERT_EQ(parsed->articles.size(), 2U);
+    EXPECT_EQ(parsed->articles[0].title, "No URL Item");
+    EXPECT_TRUE(parsed->articles[0].torrent_url.empty());
+    EXPECT_EQ(parsed->articles[1].title, "Valid Item");
+}
+
+TEST(RssEngineTest, RuleMatchingEdgeCasesAndInvalidRegex) {
+    harbour::RssArticle art;
+    art.guid = "g1";
+    art.title = "Fedora Workstation 41";
+    art.torrent_url = "https://example.com/fedora.torrent";
+
+    harbour::RssRule disabled_rule;
+    disabled_rule.enabled = false;
+    disabled_rule.must_contain = "Fedora";
+    EXPECT_FALSE(
+        harbour::MatchesRssRule(disabled_rule, "https://any.example.com/rss", art));
+
+    harbour::RssRule any_feed_substr;
+    any_feed_substr.enabled = true;
+    any_feed_substr.feed_url = "";
+    any_feed_substr.must_contain = "workstation";
+    any_feed_substr.must_not_contain = "server";
+    any_feed_substr.use_regex = false;
+    EXPECT_TRUE(
+        harbour::MatchesRssRule(any_feed_substr, "https://any.example.com/rss", art));
+
+    any_feed_substr.must_not_contain = "FEDORA";
+    EXPECT_FALSE(
+        harbour::MatchesRssRule(any_feed_substr, "https://any.example.com/rss", art));
+
+    harbour::RssRule bad_regex;
+    bad_regex.enabled = true;
+    bad_regex.use_regex = true;
+    bad_regex.must_contain = "[unclosed";
+    EXPECT_FALSE(harbour::MatchesRssRule(bad_regex, "https://any.example.com/rss", art));
+
+    bad_regex.must_contain = "Fedora";
+    bad_regex.must_not_contain = "[unclosed";
+    EXPECT_FALSE(harbour::MatchesRssRule(bad_regex, "https://any.example.com/rss", art));
+
+    const std::string non_dict = "li1ee";
+    EXPECT_FALSE(harbour::DecodeRssState(std::as_bytes(std::span(non_dict))).has_value());
+}
+
+TEST(AutoTmmTest, ResolveAutoTmmPathEdgeCases) {
+    const std::filesystem::path default_dir = "D:/Downloads";
+    const std::vector<harbour::CategoryConfig> cats{
+        {"Linux", "D:/ISO/Linux"},
+        {"Nested", "D:/Media/TV/Shows"},
+        {"NoPath", ""},
+    };
+
+    EXPECT_EQ(harbour::Session::ResolveAutoTmmPath("", cats, default_dir), default_dir);
+    EXPECT_EQ(harbour::Session::ResolveAutoTmmPath("Unknown", cats, default_dir), default_dir);
+    EXPECT_EQ(harbour::Session::ResolveAutoTmmPath("NoPath", cats, default_dir), default_dir);
+    EXPECT_EQ(harbour::Session::ResolveAutoTmmPath("Linux", cats, default_dir),
+              std::filesystem::path("D:/ISO/Linux"));
+    EXPECT_EQ(harbour::Session::ResolveAutoTmmPath("Nested", cats, default_dir),
+              std::filesystem::path("D:/Media/TV/Shows"));
 }

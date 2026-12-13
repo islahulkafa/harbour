@@ -31,9 +31,10 @@ public:
         return first_last_piece_priority_;
     }
 
-    [[nodiscard]] std::vector<BlockId> PickNextBlocks(std::uint64_t peer_id,
-                                                      const std::vector<bool>& peer_pieces,
-                                                      std::size_t max_blocks);
+    [[nodiscard]] std::vector<BlockId>
+    PickNextBlocks(std::uint64_t peer_id, const std::vector<bool>& peer_pieces,
+                   std::size_t max_blocks, std::span<const std::uint32_t> allowed_pieces = {},
+                   std::span<const std::uint32_t> suggested_pieces = {});
     [[nodiscard]] std::optional<std::uint32_t>
     PickWholePieceForWebSeed(std::uint64_t webseed_peer_id);
 

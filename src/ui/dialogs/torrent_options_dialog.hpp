@@ -51,7 +51,14 @@ public:
 
     bool OnMouseMove(float x, float y);
     bool OnMouseDown(float x, float y);
-    void OnMouseUp() noexcept { list_scroll_.EndScrollbarDrag(); }
+    void OnMouseUp() noexcept {
+        list_scroll_.EndScrollbarDrag();
+        for (TextInputState* inp : std::array<TextInputState*, 7>{
+                 &dl_input_, &ul_input_, &ratio_ovr_input_, &time_ovr_input_, &peer_input_,
+                 &tracker_input_, &webseed_input_}) {
+            inp->mouse_selecting = false;
+        }
+    }
     bool OnMouseWheel(float delta_y);
     bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
                    const std::function<std::string()>& get_clipboard);
@@ -82,6 +89,7 @@ private:
     TextInputState peer_input_;
     TextInputState tracker_input_;
     TextInputState webseed_input_;
+    SkFont input_font_{};
 
     std::vector<std::string> trackers_;
     std::vector<std::string> web_seeds_;

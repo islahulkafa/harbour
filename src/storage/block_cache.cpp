@@ -16,77 +16,125 @@ std::vector<CoalescedWriteSpan> CoalesceBlockRuns(std::vector<CachedBlock> block
         return a.offset < b.offset;
     });
 
-    for (auto& blk : blocks) {
-        if (blk.data.empty()) {
+    std::size_t i = 0U;
+    while (i < blocks.size()) {
+        if (!blocks[i].data || blocks[i].data->empty()) {
+            ++i;
             continue;
         }
-        if (!spans.empty() && spans.back().piece == blk.piece) {
-            auto& back = spans.back();
-            const std::uint64_t back_end =
-                static_cast<std::uint64_t>(back.offset) + back.data.size();
-            if (static_cast<std::uint64_t>(blk.offset) == back_end) {
-                back.data.insert(back.data.end(), blk.data.begin(), blk.data.end());
-                ++back.block_count;
+        const std::uint32_t piece = blocks[i].piece;
+        const std::uint32_t start_offset = blocks[i].offset;
+        std::uint64_t run_end =
+            static_cast<std::uint64_t>(start_offset) + blocks[i].data->size();
+        std::size_t j = i + 1U;
+        while (j < blocks.size() && blocks[j].piece == piece) {
+            if (!blocks[j].data || blocks[j].data->empty()) {
+                ++j;
                 continue;
             }
-            if (static_cast<std::uint64_t>(blk.offset) < back_end) {
-                const std::size_t rel = static_cast<std::size_t>(blk.offset - back.offset);
-                const std::size_t needed = rel + blk.data.size();
-                if (needed > back.data.size()) {
-                    back.data.resize(needed);
-                }
-                std::copy(blk.data.begin(), blk.data.end(),
-                          back.data.begin() + static_cast<std::ptrdiff_t>(rel));
-                ++back.block_count;
-                continue;
+            const std::uint64_t blk_start = blocks[j].offset;
+            if (blk_start > run_end) {
+                break;
             }
+            const std::uint64_t blk_end = blk_start + blocks[j].data->size();
+            if (blk_end > run_end) {
+                run_end = blk_end;
+            }
+            ++j;
         }
+
+        const std::size_t total_len = static_cast<std::size_t>(run_end - start_offset);
+        std::vector<std::byte> merged;
+        merged.resize(total_len);
+        std::size_t count = 0U;
+        for (std::size_t k = i; k < j; ++k) {
+            if (!blocks[k].data || blocks[k].data->empty()) {
+                continue;
+            }
+            const std::size_t rel = static_cast<std::size_t>(blocks[k].offset - start_offset);
+            std::copy(blocks[k].data->begin(), blocks[k].data->end(),
+                      merged.begin() + static_cast<std::ptrdiff_t>(rel));
+            ++count;
+        }
+
         spans.push_back(CoalescedWriteSpan{
-            .piece = blk.piece,
-            .offset = blk.offset,
-            .data = std::move(blk.data),
-            .block_count = 1U,
+            .piece = piece,
+            .offset = start_offset,
+            .data = std::move(merged),
+            .block_count = count,
         });
+        i = j;
     }
     return spans;
 }
 
 BlockCache::BlockCache(std::size_t max_bytes) : max_bytes_(max_bytes) {}
 
+void BlockCache::RemoveFromPieceIndex(std::uint32_t piece, Key key) {
+    auto pit = piece_index_.find(piece);
+    if (pit == piece_index_.end()) {
+        return;
+    }
+    auto& vec = pit->second;
+    for (std::size_t i = 0U; i < vec.size(); ++i) {
+        if (MakeKey(vec[i]->piece, vec[i]->offset) == key) {
+            vec[i] = vec.back();
+            vec.pop_back();
+            break;
+        }
+    }
+    if (vec.empty()) {
+        piece_index_.erase(pit);
+    }
+}
+
 std::vector<CachedBlock> BlockCache::Put(std::uint32_t piece, std::uint32_t offset,
                                          std::vector<std::byte> data, bool dirty) {
+    return Put(piece, offset, std::make_shared<const std::vector<std::byte>>(std::move(data)),
+               dirty);
+}
+
+std::vector<CachedBlock> BlockCache::Put(std::uint32_t piece, std::uint32_t offset,
+                                         BlockBuffer data, bool dirty) {
     std::vector<CachedBlock> evicted;
+    if (!data) {
+        data = std::make_shared<const std::vector<std::byte>>();
+    }
     const Key key = MakeKey(piece, offset);
+    const std::size_t new_size = data->size();
 
     if (auto it = index_.find(key); it != index_.end()) {
         std::size_t cur = current_bytes_.load(std::memory_order_relaxed);
-        cur -= it->second->data.size();
+        cur -= it->second->data ? it->second->data->size() : 0U;
         it->second->data = std::move(data);
         it->second->dirty = it->second->dirty || dirty;
-        cur += it->second->data.size();
+        cur += new_size;
         current_bytes_.store(cur, std::memory_order_relaxed);
         lru_.splice(lru_.begin(), lru_, it->second);
     } else {
-        current_bytes_.fetch_add(data.size(), std::memory_order_relaxed);
+        current_bytes_.fetch_add(new_size, std::memory_order_relaxed);
         lru_.push_front(
             CachedBlock{.piece = piece, .offset = offset, .data = std::move(data), .dirty = dirty});
         index_.emplace(key, lru_.begin());
+        piece_index_[piece].push_back(lru_.begin());
     }
 
     while (current_bytes_.load(std::memory_order_relaxed) > max_bytes_ && lru_.size() > 1U) {
         auto tail = std::prev(lru_.end());
         const Key tail_key = MakeKey(tail->piece, tail->offset);
-        current_bytes_.fetch_sub(tail->data.size(), std::memory_order_relaxed);
+        const std::size_t tail_size = tail->data ? tail->data->size() : 0U;
+        current_bytes_.fetch_sub(tail_size, std::memory_order_relaxed);
         if (tail->dirty) {
             evicted.push_back(std::move(*tail));
         }
+        RemoveFromPieceIndex(tail->piece, tail_key);
         index_.erase(tail_key);
         lru_.pop_back();
     }
     return evicted;
 }
 
-std::optional<std::vector<std::byte>> BlockCache::Get(std::uint32_t piece, std::uint32_t offset) {
+std::optional<BlockBuffer> BlockCache::Get(std::uint32_t piece, std::uint32_t offset) {
     const Key key = MakeKey(piece, offset);
     auto it = index_.find(key);
     if (it == index_.end()) {
@@ -98,10 +146,13 @@ std::optional<std::vector<std::byte>> BlockCache::Get(std::uint32_t piece, std::
 
 std::vector<CachedBlock> BlockCache::CollectPieceBlocks(std::uint32_t piece) const {
     std::vector<CachedBlock> blocks;
-    for (const auto& blk : lru_) {
-        if (blk.piece == piece) {
-            blocks.push_back(blk);
-        }
+    const auto pit = piece_index_.find(piece);
+    if (pit == piece_index_.end()) {
+        return blocks;
+    }
+    blocks.reserve(pit->second.size());
+    for (const auto& it : pit->second) {
+        blocks.push_back(*it);
     }
     std::sort(blocks.begin(), blocks.end(),
               [](const CachedBlock& a, const CachedBlock& b) { return a.offset < b.offset; });
@@ -110,8 +161,12 @@ std::vector<CachedBlock> BlockCache::CollectPieceBlocks(std::uint32_t piece) con
 
 std::vector<CachedBlock> BlockCache::TakePieceDirty(std::uint32_t piece) {
     std::vector<CachedBlock> dirty_blocks;
-    for (auto it = lru_.begin(); it != lru_.end(); ++it) {
-        if (it->piece == piece && it->dirty) {
+    const auto pit = piece_index_.find(piece);
+    if (pit == piece_index_.end()) {
+        return dirty_blocks;
+    }
+    for (const auto& it : pit->second) {
+        if (it->dirty) {
             it->dirty = false;
             dirty_blocks.push_back(*it);
         }
@@ -131,20 +186,23 @@ std::vector<CachedBlock> BlockCache::DrainDirty() {
 }
 
 void BlockCache::ClearPiece(std::uint32_t piece) {
-    for (auto it = lru_.begin(); it != lru_.end();) {
-        if (it->piece == piece) {
-            current_bytes_.fetch_sub(it->data.size(), std::memory_order_relaxed);
-            index_.erase(MakeKey(it->piece, it->offset));
-            it = lru_.erase(it);
-        } else {
-            ++it;
-        }
+    const auto pit = piece_index_.find(piece);
+    if (pit == piece_index_.end()) {
+        return;
     }
+    for (const auto& it : pit->second) {
+        const std::size_t sz = it->data ? it->data->size() : 0U;
+        current_bytes_.fetch_sub(sz, std::memory_order_relaxed);
+        index_.erase(MakeKey(it->piece, it->offset));
+        lru_.erase(it);
+    }
+    piece_index_.erase(pit);
 }
 
 void BlockCache::ClearAll() noexcept {
     lru_.clear();
     index_.clear();
+    piece_index_.clear();
     current_bytes_.store(0U, std::memory_order_relaxed);
 }
 

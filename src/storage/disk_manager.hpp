@@ -193,8 +193,9 @@ private:
     std::atomic<std::uint64_t> disk_readback_verifies_{0};
     std::atomic<std::uint64_t> read_syscalls_{0};
     // Single serialized I/O thread guarantees write->verify->flush ordering while staying off
-    // reactor
+    // reactor; hash_pool_ parallelizes CPU-bound SHA-1 / BEP 52 Merkle verification.
     ThreadPool pool_;
+    ThreadPool hash_pool_;
 };
 
 } // namespace harbour

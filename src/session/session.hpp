@@ -18,6 +18,7 @@
 #include <variant>
 #include <vector>
 
+#include "api/web_api.hpp"
 #include "crypto/error.hpp"
 #include "dht/dht_node.hpp"
 #include "net/ip_filter.hpp"
@@ -60,6 +61,9 @@ public:
     void Stop() noexcept;
 
     [[nodiscard]] std::uint16_t ListenPort() const noexcept { return bound_listen_port_.load(); }
+    [[nodiscard]] std::uint16_t WebApiPort() const noexcept {
+        return web_api_port_.load(std::memory_order_relaxed);
+    }
     void SetSnapshotCallback(std::function<void()> callback);
 
     [[nodiscard]] Result<TorrentId>
@@ -134,6 +138,9 @@ public:
 
     [[nodiscard]] std::shared_ptr<const SessionSnapshot> GetSnapshot() const;
     [[nodiscard]] SessionSettings CurrentSettings() const;
+    [[nodiscard]] static std::filesystem::path
+    ResolveAutoTmmPath(std::string_view category, std::span<const CategoryConfig> categories,
+                       const std::filesystem::path& default_download_dir);
 
 private:
     struct CmdAddTorrent {
@@ -359,9 +366,6 @@ private:
     void DrainDhtBootstrapSeeds();
     void SaveTorrentFiles(const TorrentSession& ts);
     void RelocateAutoTmmTorrent(TorrentSession& ts);
-    [[nodiscard]] static std::filesystem::path
-    ResolveAutoTmmPath(std::string_view category, std::span<const CategoryConfig> categories,
-                       const std::filesystem::path& default_download_dir);
     void DeleteTorrentStateFiles(const InfoHash& hash);
     [[nodiscard]] TorrentSession* FindTorrentByHash(const InfoHash& hash,
                                                     bool include_preview = false);
@@ -375,6 +379,7 @@ private:
 
     std::atomic<bool> started_{false};
     std::atomic<std::uint16_t> bound_listen_port_{0};
+    std::atomic<std::uint16_t> web_api_port_{0};
     std::atomic<TorrentId> next_torrent_id_{1};
 
     std::optional<Poller> poller_;
@@ -395,6 +400,7 @@ private:
     std::vector<RssRule> rss_rules_;
     BandwidthScheduler scheduler_;
     std::unique_ptr<CompletionCommandRunner> cmd_runner_;
+    std::unique_ptr<WebApiController> web_api_;
 
     std::shared_ptr<const IpFilter> ip_filter_;
     std::atomic<std::uint64_t> ip_filter_blocked_count_{0};

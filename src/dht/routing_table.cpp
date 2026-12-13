@@ -4,6 +4,7 @@
 #include <bit>
 
 #include "crypto/random.hpp"
+#include "dht/dht_security.hpp"
 
 namespace harbour {
 
@@ -48,6 +49,8 @@ RoutingTable::InsertResult RoutingTable::InsertOrUpdate(const NodeId& id, const 
     }
     const std::size_t bidx = BucketIndex(id);
     auto& bucket = buckets_[bidx];
+    const bool valid_bep42 = VerifyBep42NodeId(id, ep.ip);
+    const bool is_public = !IsLocalOrPrivateIp(ep.ip);
 
     for (auto it = bucket.begin(); it != bucket.end(); ++it) {
         if (it->id == id) {
@@ -55,6 +58,7 @@ RoutingTable::InsertResult RoutingTable::InsertOrUpdate(const NodeId& id, const 
             updated.ep = ep;
             updated.last_seen = now;
             updated.fail_count = 0;
+            updated.bep42_valid = valid_bep42;
             bucket.erase(it);
             bucket.push_back(updated);
             bucket_last_changed_[bidx] = now;
@@ -62,8 +66,24 @@ RoutingTable::InsertResult RoutingTable::InsertOrUpdate(const NodeId& id, const 
         }
     }
 
+    if (is_public) {
+        const std::uint64_t subnet = SubnetKey(ep.ip);
+        for (const auto& b : buckets_) {
+            for (const auto& existing : b) {
+                if (existing.ep.ip == ep.ip && existing.id != id) {
+                    return {InsertOutcome::Ignored, std::nullopt};
+                }
+            }
+        }
+        for (const auto& existing : bucket) {
+            if (!IsLocalOrPrivateIp(existing.ep.ip) && SubnetKey(existing.ep.ip) == subnet) {
+                return {InsertOutcome::Ignored, std::nullopt};
+            }
+        }
+    }
+
     if (bucket.size() < kBucketSize) {
-        bucket.push_back(DhtContact{id, ep, now, 0U});
+        bucket.push_back(DhtContact{id, ep, now, 0U, valid_bep42});
         bucket_last_changed_[bidx] = now;
         return {InsertOutcome::Inserted, std::nullopt};
     }
@@ -72,9 +92,21 @@ RoutingTable::InsertResult RoutingTable::InsertOrUpdate(const NodeId& id, const 
         if (c.fail_count >= 2U) {
             const NodeId bad_id = c.id;
             std::erase_if(bucket, [&](const DhtContact& x) { return x.id == bad_id; });
-            bucket.push_back(DhtContact{id, ep, now, 0U});
+            bucket.push_back(DhtContact{id, ep, now, 0U, valid_bep42});
             bucket_last_changed_[bidx] = now;
             return {InsertOutcome::Inserted, std::nullopt};
+        }
+    }
+
+    if (valid_bep42) {
+        for (const auto& c : bucket) {
+            if (!c.bep42_valid) {
+                const NodeId weak_id = c.id;
+                std::erase_if(bucket, [&](const DhtContact& x) { return x.id == weak_id; });
+                bucket.push_back(DhtContact{id, ep, now, 0U, valid_bep42});
+                bucket_last_changed_[bidx] = now;
+                return {InsertOutcome::Inserted, std::nullopt};
+            }
         }
     }
 
@@ -175,6 +207,27 @@ std::size_t RoutingTable::Size() const noexcept {
         total += b.size();
     }
     return total;
+}
+
+void RoutingTable::ResetSelfId(NodeId new_self_id) {
+    if (new_self_id == self_id_) {
+        return;
+    }
+    std::vector<DhtContact> existing;
+    for (auto& b : buckets_) {
+        for (auto& c : b) {
+            if (c.fail_count < 2U) {
+                existing.push_back(c);
+            }
+        }
+        b.clear();
+    }
+    self_id_ = new_self_id;
+    const auto now = std::chrono::steady_clock::now();
+    bucket_last_changed_.fill(now);
+    for (const auto& c : existing) {
+        (void)InsertOrUpdate(c.id, c.ep, c.last_seen);
+    }
 }
 
 } // namespace harbour

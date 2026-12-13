@@ -279,14 +279,27 @@ void DhtNode::Ping(const Endpoint& ep) {
     }
 }
 
+void DhtNode::ReportExternalIpVote(const IpAddress& reporter_ip, const IpAddress& observed_ip) {
+    if (observed_ip.IsV6() != is_ipv6_) {
+        return;
+    }
+    if (const auto consensus = ip_voter_.RecordVote(reporter_ip, observed_ip)) {
+        if (!VerifyBep42NodeId(table_.SelfId(), *consensus)) {
+            table_.ResetSelfId(GenerateBep42NodeId(*consensus));
+        }
+    }
+}
+
 void DhtNode::StartGetPeersLookup(const InfoHash& info_hash, std::uint16_t announce_port,
-                                  bool announce_when_found, PeerCallback override_cb) {
+                                  bool announce_when_found, PeerCallback override_cb,
+                                  bool is_seed) {
     const std::uint64_t lid = next_lookup_id_++;
     LookupState state;
     state.id = lid;
     state.info_hash = info_hash;
     state.announce_port = announce_port;
     state.announce = announce_when_found;
+    state.is_seed = is_seed;
     state.callback = override_cb ? std::move(override_cb) : on_peers_;
     state.started_at = std::chrono::steady_clock::now();
 
@@ -321,7 +334,7 @@ void DhtNode::AdvanceLookup(LookupState& lookup) {
                              ? KrpcCodec::BuildFindNodeQuery(tx, table_.SelfId(), lookup.info_hash,
                                                              !is_ipv6_, is_ipv6_)
                              : KrpcCodec::BuildGetPeersQuery(tx, table_.SelfId(), lookup.info_hash,
-                                                             !is_ipv6_, is_ipv6_);
+                                                             !is_ipv6_, is_ipv6_, true);
         if (SendPacket(pkt, cand.ep)) {
             pending_queries_.insert_or_assign(
                 tx, PendingQuery{lookup.is_bootstrap ? "find_node" : "get_peers", lookup.info_hash,
@@ -356,7 +369,7 @@ void DhtNode::HandleDatagram(std::span<const std::byte> data, const Endpoint& fr
 }
 
 void DhtNode::HandleQuery(const KrpcMessage& msg, const Endpoint& from) {
-    if (from.ip.IsV6() == is_ipv6_) {
+    if (!msg.read_only && from.ip.IsV6() == is_ipv6_) {
         (void)table_.InsertOrUpdate(msg.sender_id, from, std::chrono::steady_clock::now());
     }
 
@@ -381,13 +394,14 @@ void DhtNode::HandleQuery(const KrpcMessage& msg, const Endpoint& from) {
     };
 
     if (msg.method == "ping") {
-        (void)SendPacket(KrpcCodec::BuildPingResponse(msg.transaction_id, table_.SelfId()), from);
+        (void)SendPacket(KrpcCodec::BuildPingResponse(msg.transaction_id, table_.SelfId(), from),
+                         from);
         return;
     }
     if (msg.method == "find_node") {
         const auto nodes = collect_nodes(msg.target_or_info_hash);
         (void)SendPacket(KrpcCodec::BuildFindNodeResponse(msg.transaction_id, table_.SelfId(),
-                                                          nodes, req_v4, req_v6),
+                                                          nodes, req_v4, req_v6, from),
                          from);
         return;
     }
@@ -403,9 +417,27 @@ void DhtNode::HandleQuery(const KrpcMessage& msg, const Endpoint& from) {
             auto sib_peers = sibling_->FindStoredPeers(msg.target_or_info_hash);
             peers.insert(peers.end(), sib_peers.begin(), sib_peers.end());
         }
+        std::optional<std::array<std::byte, 256>> bf_sd;
+        std::optional<std::array<std::byte, 256>> bf_pe;
+        if (msg.scrape) {
+            DhtBloomFilter sd_filter;
+            DhtBloomFilter pe_filter;
+            if (const auto sit = seeder_store_.find(msg.target_or_info_hash);
+                sit != seeder_store_.end()) {
+                for (const auto& ep : sit->second) {
+                    sd_filter.Insert(ep.ip);
+                }
+            }
+            for (const auto& ep : peers) {
+                pe_filter.Insert(ep.ip);
+            }
+            bf_sd = sd_filter.Bytes();
+            bf_pe = pe_filter.Bytes();
+        }
         const auto nodes = collect_nodes(msg.target_or_info_hash);
         (void)SendPacket(KrpcCodec::BuildGetPeersResponse(msg.transaction_id, table_.SelfId(), tok,
-                                                          peers, nodes, req_v4, req_v6),
+                                                          peers, nodes, req_v4, req_v6, from, bf_sd,
+                                                          bf_pe),
                          from);
         return;
     }
@@ -418,16 +450,24 @@ void DhtNode::HandleQuery(const KrpcMessage& msg, const Endpoint& from) {
         }
         const std::uint16_t port = msg.implied_port ? from.port : msg.announce_port;
         if (port != 0U) {
-            auto& list = peer_store_[msg.target_or_info_hash];
             const Endpoint ep{from.ip, port};
-            if (std::ranges::find(list, ep) == list.end()) {
-                if (list.size() >= 100U) {
-                    list.erase(list.begin());
+            auto& target_store =
+                msg.seed ? seeder_store_[msg.target_or_info_hash] : peer_store_[msg.target_or_info_hash];
+            if (std::ranges::find(target_store, ep) == target_store.end()) {
+                if (target_store.size() >= 100U) {
+                    target_store.erase(target_store.begin());
                 }
-                list.push_back(ep);
+                target_store.push_back(ep);
+            }
+            if (!msg.seed) {
+                if (auto sit = seeder_store_.find(msg.target_or_info_hash);
+                    sit != seeder_store_.end()) {
+                    std::erase(sit->second, ep);
+                }
             }
         }
-        (void)SendPacket(KrpcCodec::BuildPingResponse(msg.transaction_id, table_.SelfId()), from);
+        (void)SendPacket(KrpcCodec::BuildPingResponse(msg.transaction_id, table_.SelfId(), from),
+                         from);
     }
 }
 
@@ -440,8 +480,12 @@ void DhtNode::HandleResponse(const KrpcMessage& msg, const Endpoint& from) {
     const PendingQuery pq = std::move(qit->second);
     pending_queries_.erase(qit);
 
-    const auto ins = (from.ip.IsV6() == is_ipv6_) ? table_.InsertOrUpdate(msg.sender_id, from, now)
-                                                  : RoutingTable::InsertResult{};
+    if (msg.external_ip.has_value()) {
+        ReportExternalIpVote(from.ip, *msg.external_ip);
+    }
+    const auto ins = (!msg.read_only && from.ip.IsV6() == is_ipv6_)
+                         ? table_.InsertOrUpdate(msg.sender_id, from, now)
+                         : RoutingTable::InsertResult{};
     if (ins.outcome == RoutingTable::InsertOutcome::NeedPingEvict &&
         ins.evict_candidate.has_value()) {
         Ping(ins.evict_candidate->ep);
@@ -462,12 +506,25 @@ void DhtNode::HandleResponse(const KrpcMessage& msg, const Endpoint& from) {
             if (!msg.peers.empty() && lookup.callback) {
                 lookup.callback(lookup.info_hash, msg.peers);
             }
+            if (msg.bf_seeders.has_value() || msg.bf_peers.has_value()) {
+                if (msg.bf_seeders.has_value()) {
+                    lookup.bf_seeders.Merge(DhtBloomFilter(*msg.bf_seeders));
+                }
+                if (msg.bf_peers.has_value()) {
+                    lookup.bf_peers.Merge(DhtBloomFilter(*msg.bf_peers));
+                }
+                lookup.has_scrape = true;
+                if (on_scrape_) {
+                    on_scrape_(lookup.info_hash, lookup.bf_seeders.EstimateCount(),
+                               lookup.bf_peers.EstimateCount());
+                }
+            }
             if (!lookup.is_bootstrap && lookup.announce && lookup.announce_port > 0U &&
                 !msg.token.empty()) {
                 const std::string tx = NextTxId();
                 const auto apkt = KrpcCodec::BuildAnnouncePeerQuery(
                     tx, table_.SelfId(), lookup.info_hash, lookup.announce_port, msg.token, false,
-                    !is_ipv6_, is_ipv6_);
+                    !is_ipv6_, is_ipv6_, lookup.is_seed);
                 (void)SendPacket(apkt, from);
             }
             for (const auto& n : msg.nodes) {

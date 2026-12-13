@@ -163,6 +163,7 @@ void AddTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
         }
     }
 
+    input_font_ = fonts.body;
     if (mode_ == Mode::MagnetUri) {
         DrawGroupBox(canvas, info_box, "Magnet Link", fonts.body, palette);
         float ly = info_box.top() + DialogMetrics::kGroupTopOffset;
@@ -302,7 +303,8 @@ void AddTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
     canvas->clipRect(file_list_rect_);
     if (tree_rows.empty()) {
         std::string_view empty_msg;
-        if (mode_ == Mode::MagnetUri) {
+        input_font_ = fonts.body;
+    if (mode_ == Mode::MagnetUri) {
             empty_msg =
                 ParseMagnetUri(magnet_input_.text).has_value() ? "Fetching metadata..." : "";
         } else {
@@ -348,7 +350,8 @@ void AddTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
                  row.is_folder ? palette.icon_orange : palette.text_secondary, 1.5F);
         text_x += 18.0F;
 
-        const float name_right = file_list_rect_.right() - 82.0F;
+        const float sb_inset = file_scroll_.ScrollbarInset(12.0F);
+        const float name_right = file_list_rect_.right() - 82.0F - sb_inset;
         if (name_right > text_x) {
             DrawTextBox(canvas, row.name, fonts.small,
                         row.is_folder ? palette.text_primary : palette.text_secondary,
@@ -356,10 +359,12 @@ void AddTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
                         true);
         }
         DrawTextBox(canvas, FormatBytes(row.total_bytes), fonts.small, palette.text_secondary,
-                    SkRect::MakeXYWH(file_list_rect_.right() - 78.0F, row_y, 70.0F, kRowH),
+                    SkRect::MakeXYWH(file_list_rect_.right() - 78.0F - sb_inset, row_y, 70.0F,
+                                     kRowH),
                     TextAlign::Right, true);
     }
     canvas->restore();
+    DrawScrollbar(canvas, file_list_rect_, file_scroll_, mouse_x_, mouse_y_, palette);
 
     DrawClassicDialogFooter(canvas, win_w, win_h, palette, error_text_, &fonts.small,
                             cancel_btn_.left() - 8.0F);
@@ -401,6 +406,18 @@ bool AddTorrentDialog::OnMouseMove(float x, float y) {
     }
     mouse_x_ = x;
     mouse_y_ = y;
+    if (magnet_input_.mouse_selecting) {
+        (void)HandleTextInputMouseMove(magnet_input_, magnet_rect_, input_font_, x);
+    } else if (save_dir_input_.mouse_selecting) {
+        (void)HandleTextInputMouseMove(save_dir_input_, save_rect_, input_font_, x);
+    }
+    if (file_scroll_.scrollbar_dragging) {
+        file_scroll_.UpdateScrollbarDrag(
+            ScrollState::ScrollbarTrackRect(UiRect{file_list_rect_.left(), file_list_rect_.top(),
+                                                   file_list_rect_.width(),
+                                                   file_list_rect_.height()}),
+            y);
+    }
     return true;
 }
 
@@ -452,13 +469,12 @@ bool AddTorrentDialog::OnMouseDown(
         return true;
     }
 
-    if (mode_ == Mode::MagnetUri && magnet_rect_.contains(x, y)) {
-        magnet_input_.Focus();
+    if (mode_ == Mode::MagnetUri &&
+        HandleTextInputMouseDown(magnet_input_, magnet_rect_, input_font_, x, y)) {
         save_dir_input_.Blur();
         return true;
     }
-    if (save_rect_.contains(x, y)) {
-        save_dir_input_.Focus();
+    if (HandleTextInputMouseDown(save_dir_input_, save_rect_, input_font_, x, y)) {
         magnet_input_.Blur();
         return true;
     }
@@ -638,23 +654,7 @@ bool AddTorrentDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
     if (active == nullptr) {
         return true;
     }
-    if (ctrl && vk == 'V' && get_clipboard) {
-        active->InsertText(get_clipboard());
-    } else if (ctrl && vk == 'A') {
-        active->SelectAll();
-    } else if (vk == VK_BACK) {
-        active->Backspace();
-    } else if (vk == VK_DELETE) {
-        active->DeleteForward();
-    } else if (vk == VK_LEFT) {
-        active->MoveLeft(shift);
-    } else if (vk == VK_RIGHT) {
-        active->MoveRight(shift);
-    } else if (vk == VK_HOME) {
-        active->MoveHome(shift);
-    } else if (vk == VK_END) {
-        active->MoveEnd(shift);
-    }
+    (void)HandleTextInputKey(*active, vk, ctrl, shift, TextInputKeyCallbacks{get_clipboard, {}});
     return true;
 }
 

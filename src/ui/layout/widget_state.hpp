@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -15,11 +16,35 @@
 namespace harbour {
 
 struct TextInputState {
+    struct UndoSnapshot {
+        std::string text;
+        std::size_t cursor{0};
+        std::size_t anchor{0};
+    };
+
+    enum class EditGroup : std::uint8_t { None, Insert, Delete, Replace };
+
+    TextInputState() = default;
+    TextInputState(std::string initial_text, std::string initial_placeholder)
+        : text(std::move(initial_text)), placeholder(std::move(initial_placeholder)) {
+        cursor = text.size();
+        anchor = cursor;
+    }
+
     std::string text;
     std::string placeholder;
     std::size_t cursor{0};
     std::size_t anchor{0};
     bool focused{false};
+    float scroll_x{0.0F};
+    bool mouse_selecting{false};
+    std::chrono::steady_clock::time_point last_click_at{};
+    float last_click_x{0.0F};
+    float last_click_y{0.0F};
+    std::uint8_t click_streak{0};
+    std::vector<UndoSnapshot> undo_stack;
+    std::vector<UndoSnapshot> redo_stack;
+    EditGroup last_edit_group{EditGroup::None};
 
     void SetText(std::string value);
     void Focus(bool select_all = false) noexcept;
@@ -30,16 +55,41 @@ struct TextInputState {
     [[nodiscard]] std::string_view SelectedText() const noexcept;
 
     void SelectAll() noexcept;
+    void SelectWordAt(std::size_t byte_pos) noexcept;
     void DeleteSelection();
     void InsertText(std::string_view utf8);
     void InsertChar(std::uint32_t codepoint);
     void Backspace();
     void DeleteForward();
+    void DeleteWordBackward();
+    void DeleteWordForward();
     void MoveLeft(bool extend_selection) noexcept;
     void MoveRight(bool extend_selection) noexcept;
+    void MoveWordLeft(bool extend_selection) noexcept;
+    void MoveWordRight(bool extend_selection) noexcept;
     void MoveHome(bool extend_selection) noexcept;
     void MoveEnd(bool extend_selection) noexcept;
+
+    bool Undo();
+    bool Redo();
+    [[nodiscard]] bool CanUndo() const noexcept { return !undo_stack.empty(); }
+    [[nodiscard]] bool CanRedo() const noexcept { return !redo_stack.empty(); }
+    void ClearHistory() noexcept;
+    void EnsureCursorVisible(float cursor_px, float viewport_w, float margin = 6.0F) noexcept;
+    std::uint8_t RegisterClick(float x, float y) noexcept;
+
+private:
+    void RecordUndo(EditGroup group);
 };
+
+struct TextInputKeyCallbacks {
+    std::function<std::string()> get_clipboard;
+    std::function<void(std::string_view)> set_clipboard;
+};
+
+[[nodiscard]] bool HandleTextInputKey(TextInputState& input, std::uint32_t vk, bool ctrl,
+                                      bool shift, const TextInputKeyCallbacks& cb = {},
+                                      bool* out_modified = nullptr);
 
 struct ScrollState {
     float offset_y{0.0F};

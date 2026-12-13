@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "crypto/error.hpp"
@@ -50,13 +51,21 @@ public:
                       std::chrono::milliseconds timeout = std::chrono::milliseconds(10000));
 
     [[nodiscard]] std::vector<WebSeedPieceResult> PopResults();
+    [[nodiscard]] bool IsUrlCoolingDown(std::string_view base_url) const;
 
 private:
+    struct UrlHealth {
+        std::uint32_t consecutive_failures{0};
+        std::chrono::steady_clock::time_point cooldown_until{};
+    };
+
     WakeCallback wake_callback_;
     std::mutex config_mutex_;
     ProxySettings proxy_{};
     std::shared_ptr<const IpFilter> ip_filter_;
     BindConfig bind_cfg_{};
+    mutable std::mutex health_mutex_;
+    std::unordered_map<std::string, UrlHealth> url_health_;
     std::mutex results_mutex_;
     std::vector<WebSeedPieceResult> results_;
     ThreadPool pool_;

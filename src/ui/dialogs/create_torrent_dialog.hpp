@@ -48,6 +48,12 @@ public:
                      const std::function<std::optional<std::filesystem::path>()>& pick_folder,
                      const std::function<std::optional<std::filesystem::path>(const std::wstring&)>&
                          pick_save_torrent);
+    void OnMouseUp() noexcept {
+        source_input_.mouse_selecting = false;
+        trackers_input_.mouse_selecting = false;
+        webseeds_input_.mouse_selecting = false;
+        comment_input_.mouse_selecting = false;
+    }
     bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
                    const std::function<std::string()>& get_clipboard);
     bool OnChar(std::uint32_t codepoint);
@@ -83,6 +89,7 @@ private:
     std::optional<CreateTorrentSubmission> submission_;
     std::function<void()> wake_cb_;
     std::jthread worker_;
+    SkFont input_font_{};
 
     SkRect source_rect_{};
     SkRect file_btn_{};

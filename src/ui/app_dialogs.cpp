@@ -141,6 +141,11 @@ void HarbourApp::OpenMagnetWindow(std::string initial_text) {
             add_host_.window.RequestRedraw();
         }
     };
+    cb.on_mouse_wheel = [this](float delta_y, float, float, bool) {
+        if (add_dialog_.OnMouseWheel(delta_y)) {
+            add_host_.window.RequestRedraw();
+        }
+    };
     cb.on_key = [this, sync_preview](std::uint32_t vk, bool down, bool ctrl, bool shift, bool) {
         if (!down) {
             return;
@@ -327,7 +332,12 @@ void HarbourApp::OpenCreateTorrentWindow() {
         }
     };
     cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
-        if (!down || btn != MouseButton::Left) {
+        if (btn != MouseButton::Left) {
+            return;
+        }
+        if (!down) {
+            create_dialog_.OnMouseUp();
+            create_host_.window.RequestRedraw();
             return;
         }
         const float dpi = std::max(1.0F, create_host_.window.DpiScale());
@@ -389,7 +399,12 @@ void HarbourApp::OpenLabelWindow(bool is_category) {
 
     Win32Callbacks cb = MakeBaseDialogCallbacks(label_host_, label_dialog_);
     cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
-        if (!down || btn != MouseButton::Left) {
+        if (btn != MouseButton::Left) {
+            return;
+        }
+        if (!down) {
+            label_dialog_.OnMouseUp();
+            label_host_.window.RequestRedraw();
             return;
         }
         const float dpi = std::max(1.0F, label_host_.window.DpiScale());
@@ -443,7 +458,12 @@ void HarbourApp::OpenRenameWindow(TorrentId torrent_id, std::string current_name
 
     Win32Callbacks cb = MakeBaseDialogCallbacks(label_host_, label_dialog_);
     cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
-        if (!down || btn != MouseButton::Left) {
+        if (btn != MouseButton::Left) {
+            return;
+        }
+        if (!down) {
+            label_dialog_.OnMouseUp();
+            label_host_.window.RequestRedraw();
             return;
         }
         const float dpi = std::max(1.0F, label_host_.window.DpiScale());

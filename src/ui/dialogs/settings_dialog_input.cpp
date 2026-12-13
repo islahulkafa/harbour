@@ -1,4 +1,6 @@
 ﻿#include "ui/dialogs/settings_dialog.hpp"
+#include "api/web_api.hpp"
+#include "ui/widgets/widgets.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,8 +19,9 @@ namespace harbour {
 
 namespace {
 
-constexpr std::array<std::string_view, 6> kSettingsTabs{"General",    "Connection", "Speed",
-                                                        "Automation", "Queue",      "Privacy"};
+constexpr std::array<std::string_view, 7> kSettingsTabs{"General",    "Connection", "Speed",
+                                                        "Automation", "Queue",      "Privacy",
+                                                        "Remote"};
 constexpr float kRailPadTop = 0.0F;
 
 [[nodiscard]] std::optional<std::size_t> HitTestSettingsRail(SkRect rail, float x,
@@ -70,6 +73,35 @@ bool SettingsDialog::OnMouseMove(float x, float y) {
     }
     mouse_x_ = x;
     mouse_y_ = y;
+    for (const auto& [inp, r] : std::array<std::pair<TextInputState*, SkRect>, 24>{
+             {{&save_dir_input_, save_rect_},
+              {&inc_dir_input_, inc_dir_rect_},
+              {&port_input_, port_rect_},
+              {&dl_limit_input_, dl_rect_},
+              {&ul_limit_input_, ul_rect_},
+              {&alt_dl_input_, alt_dl_rect_},
+              {&alt_ul_input_, alt_ul_rect_},
+              {&sched_start_input_, sched_start_rect_},
+              {&sched_end_input_, sched_end_rect_},
+              {&watch_dir_input_, watch_dir_rect_},
+              {&watch_cat_input_, watch_cat_rect_},
+              {&ext_cmd_input_, ext_cmd_rect_},
+              {&proxy_host_input_, proxy_host_rect_},
+              {&proxy_port_input_, proxy_port_rect_},
+              {&proxy_user_input_, proxy_user_rect_},
+              {&ip_filter_path_input_, ip_filter_path_rect_},
+              {&queue_dl_input_, queue_dl_rect_},
+              {&queue_ul_input_, queue_ul_rect_},
+              {&queue_total_input_, queue_total_rect_},
+              {&seed_ratio_input_, seed_ratio_rect_},
+              {&seed_time_input_, seed_time_rect_},
+              {&web_api_host_input_, web_api_host_rect_},
+              {&web_api_port_input_, web_api_port_rect_},
+              {&web_api_token_input_, web_api_token_rect_}}}) {
+        if (inp->mouse_selecting && HandleTextInputMouseMove(*inp, r, input_font_, x)) {
+            return true;
+        }
+    }
     if (watch_scroll_.scrollbar_dragging) {
         watch_scroll_.UpdateScrollbarDrag(ScrollState::ScrollbarTrackRect(UiRect{
                                               watch_list_rect_.left(), watch_list_rect_.top(),
@@ -212,114 +244,40 @@ bool SettingsDialog::OnMouseDown(
         return true;
     }
 
-    if (save_rect_.contains(x, y)) {
-        BlurAllInputs();
-        save_dir_input_.Focus();
-        return true;
-    }
-    if (inc_dir_rect_.contains(x, y)) {
-        BlurAllInputs();
-        inc_dir_input_.Focus();
-        return true;
-    }
-    if (alt_dl_rect_.contains(x, y)) {
-        BlurAllInputs();
-        alt_dl_input_.Focus();
-        return true;
-    }
-    if (alt_ul_rect_.contains(x, y)) {
-        BlurAllInputs();
-        alt_ul_input_.Focus();
-        return true;
-    }
-    if (sched_start_rect_.contains(x, y)) {
-        BlurAllInputs();
-        sched_start_input_.Focus();
-        return true;
-    }
-    if (sched_end_rect_.contains(x, y)) {
-        BlurAllInputs();
-        sched_end_input_.Focus();
-        return true;
-    }
-    if (watch_dir_rect_.contains(x, y)) {
-        BlurAllInputs();
-        watch_dir_input_.Focus();
-        return true;
-    }
-    if (watch_cat_rect_.contains(x, y)) {
-        BlurAllInputs();
-        watch_cat_input_.Focus();
-        return true;
-    }
-    if (ext_cmd_rect_.contains(x, y)) {
-        BlurAllInputs();
-        ext_cmd_input_.Focus();
-        return true;
-    }
-    if (port_rect_.contains(x, y)) {
-        BlurAllInputs();
-        port_input_.Focus();
-        return true;
-    }
-    if (dl_rect_.contains(x, y)) {
-        BlurAllInputs();
-        dl_limit_input_.Focus();
-        return true;
-    }
-    if (ul_rect_.contains(x, y)) {
-        BlurAllInputs();
-        ul_limit_input_.Focus();
-        return true;
-    }
-    if (proxy_host_rect_.contains(x, y)) {
-        BlurAllInputs();
-        proxy_host_input_.Focus();
-        return true;
-    }
-    if (proxy_port_rect_.contains(x, y)) {
-        BlurAllInputs();
-        proxy_port_input_.Focus();
-        return true;
-    }
-    if (proxy_user_rect_.contains(x, y)) {
-        BlurAllInputs();
-        proxy_user_input_.Focus();
-        return true;
+    for (const auto& [inp, r] : std::array<std::pair<TextInputState*, SkRect>, 21>{
+             {{&save_dir_input_, save_rect_},
+              {&inc_dir_input_, inc_dir_rect_},
+              {&alt_dl_input_, alt_dl_rect_},
+              {&alt_ul_input_, alt_ul_rect_},
+              {&sched_start_input_, sched_start_rect_},
+              {&sched_end_input_, sched_end_rect_},
+              {&watch_dir_input_, watch_dir_rect_},
+              {&watch_cat_input_, watch_cat_rect_},
+              {&ext_cmd_input_, ext_cmd_rect_},
+              {&port_input_, port_rect_},
+              {&dl_limit_input_, dl_rect_},
+              {&ul_limit_input_, ul_rect_},
+              {&proxy_host_input_, proxy_host_rect_},
+              {&proxy_port_input_, proxy_port_rect_},
+              {&proxy_user_input_, proxy_user_rect_},
+              {&ip_filter_path_input_, ip_filter_path_rect_},
+              {&queue_dl_input_, queue_dl_rect_},
+              {&queue_ul_input_, queue_ul_rect_},
+              {&queue_total_input_, queue_total_rect_},
+              {&seed_ratio_input_, seed_ratio_rect_},
+              {&seed_time_input_, seed_time_rect_}}}) {
+        if (r.contains(x, y)) {
+            if (!inp->focused) {
+                BlurAllInputs();
+            }
+            if (HandleTextInputMouseDown(*inp, r, input_font_, x, y)) {
+                return true;
+            }
+        }
     }
     if (proxy_pass_rect_.contains(x, y)) {
         BlurAllInputs();
         proxy_pass_input_.Focus();
-        return true;
-    }
-    if (ip_filter_path_rect_.contains(x, y)) {
-        BlurAllInputs();
-        ip_filter_path_input_.Focus();
-        return true;
-    }
-    if (queue_dl_rect_.contains(x, y)) {
-        BlurAllInputs();
-        queue_dl_input_.Focus();
-        return true;
-    }
-    if (queue_ul_rect_.contains(x, y)) {
-        BlurAllInputs();
-        queue_ul_input_.Focus();
-        return true;
-    }
-    if (queue_total_rect_.contains(x, y)) {
-        BlurAllInputs();
-        queue_total_input_.Focus();
-        return true;
-    }
-    if (seed_ratio_rect_.contains(x, y)) {
-        BlurAllInputs();
-        seed_ratio_input_.Focus();
-        return true;
-    }
-    if (seed_time_rect_.contains(x, y)) {
-        BlurAllInputs();
-        seed_time_input_.Focus();
         return true;
     }
     if (queue_enabled_box_.contains(x, y)) {
@@ -517,6 +475,30 @@ bool SettingsDialog::OnMouseDown(
         }
         return true;
     }
+    for (const auto& [inp, r] : std::array<std::pair<TextInputState*, SkRect>, 3>{
+             {{&web_api_host_input_, web_api_host_rect_},
+              {&web_api_port_input_, web_api_port_rect_},
+              {&web_api_token_input_, web_api_token_rect_}}}) {
+        if (r.contains(x, y) && draft_.web_api.enabled) {
+            if (!inp->focused) {
+                BlurAllInputs();
+            }
+            if (HandleTextInputMouseDown(*inp, r, input_font_, x, y)) {
+                return true;
+            }
+        }
+    }
+    if (web_api_enabled_box_.contains(x, y)) {
+        draft_.web_api.enabled = !draft_.web_api.enabled;
+        if (draft_.web_api.enabled && web_api_token_input_.text.empty()) {
+            web_api_token_input_.SetText(GenerateRandomApiToken());
+        }
+        return true;
+    }
+    if (web_api_regen_btn_.contains(x, y) && draft_.web_api.enabled) {
+        web_api_token_input_.SetText(GenerateRandomApiToken());
+        return true;
+    }
     if (cancel_btn_.contains(x, y)) {
         Close();
         return true;
@@ -572,6 +554,12 @@ void SettingsDialog::TrySave() {
     draft_.seed_time_limit_minutes = static_cast<std::uint32_t>(
         std::min<std::uint64_t>(ParseUintOr(seed_time_input_.text, 0), 525600U));
 
+    draft_.web_api.bind_host =
+        web_api_host_input_.text.empty() ? "127.0.0.1" : web_api_host_input_.text;
+    const std::uint64_t wp = ParseUintOr(web_api_port_input_.text, draft_.web_api.port);
+    draft_.web_api.port = static_cast<std::uint16_t>(std::clamp<std::uint64_t>(wp, 1, 65535));
+    draft_.web_api.api_token = web_api_token_input_.text;
+
     result_ = draft_;
     Close();
 }
@@ -621,7 +609,7 @@ bool SettingsDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
             }
             fields.push_back(&seed_ratio_input_);
             fields.push_back(&seed_time_input_);
-        } else {
+        } else if (active_tab_ == Tab::Privacy) {
             if (draft_.proxy.enabled) {
                 fields.push_back(&proxy_host_input_);
                 fields.push_back(&proxy_port_input_);
@@ -631,6 +619,10 @@ bool SettingsDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
             if (draft_.ip_filter.enabled) {
                 fields.push_back(&ip_filter_path_input_);
             }
+        } else {
+            if (draft_.web_api.enabled) {
+                fields = {&web_api_host_input_, &web_api_port_input_, &web_api_token_input_};
+            }
         }
         CycleTextInputFocus(fields, !shift);
         return true;
@@ -639,23 +631,7 @@ bool SettingsDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
     if (active == nullptr) {
         return true;
     }
-    if (ctrl && vk == 'V' && get_clipboard) {
-        active->InsertText(get_clipboard());
-    } else if (ctrl && vk == 'A') {
-        active->SelectAll();
-    } else if (vk == VK_BACK) {
-        active->Backspace();
-    } else if (vk == VK_DELETE) {
-        active->DeleteForward();
-    } else if (vk == VK_LEFT) {
-        active->MoveLeft(shift);
-    } else if (vk == VK_RIGHT) {
-        active->MoveRight(shift);
-    } else if (vk == VK_HOME) {
-        active->MoveHome(shift);
-    } else if (vk == VK_END) {
-        active->MoveEnd(shift);
-    }
+    (void)HandleTextInputKey(*active, vk, ctrl, shift, TextInputKeyCallbacks{get_clipboard, {}});
     return true;
 }
 
@@ -681,13 +657,16 @@ bool SettingsDialog::OnChar(std::uint32_t codepoint) {
 }
 
 TextInputState* SettingsDialog::FocusedInput() noexcept {
-    const std::array<TextInputState*, 22> all{
-        &save_dir_input_,       &inc_dir_input_,    &port_input_,       &dl_limit_input_,
-        &ul_limit_input_,       &alt_dl_input_,     &alt_ul_input_,     &sched_start_input_,
-        &sched_end_input_,      &watch_dir_input_,  &watch_cat_input_,  &ext_cmd_input_,
-        &proxy_host_input_,     &proxy_port_input_, &proxy_user_input_, &proxy_pass_input_,
-        &ip_filter_path_input_, &queue_dl_input_,   &queue_ul_input_,   &queue_total_input_,
-        &seed_ratio_input_,     &seed_time_input_};
+    const std::array<TextInputState*, 25> all{
+        &save_dir_input_,       &inc_dir_input_,       &port_input_,
+        &dl_limit_input_,       &ul_limit_input_,      &alt_dl_input_,
+        &alt_ul_input_,         &sched_start_input_,   &sched_end_input_,
+        &watch_dir_input_,      &watch_cat_input_,     &ext_cmd_input_,
+        &proxy_host_input_,     &proxy_port_input_,    &proxy_user_input_,
+        &proxy_pass_input_,     &ip_filter_path_input_, &queue_dl_input_,
+        &queue_ul_input_,       &queue_total_input_,   &seed_ratio_input_,
+        &seed_time_input_,      &web_api_host_input_,  &web_api_port_input_,
+        &web_api_token_input_};
     for (TextInputState* input : all) {
         if (input->focused) {
             return input;
