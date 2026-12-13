@@ -22,9 +22,7 @@ target_link_libraries(harbour_platform
 add_library(harbour_core STATIC
     core/version.cpp
     core/inflate.cpp
-    api/json.cpp
-    api/http_server.cpp
-    api/web_api.cpp
+    session/search_engine.cpp
     crypto/sha1.cpp
     crypto/sha256.cpp
     crypto/merkle_tree.cpp
@@ -136,6 +134,7 @@ if(WIN32 AND HARBOUR_HAS_SKIA)
         ui/dialogs/label_dialog.cpp
         ui/dialogs/remove_torrent_dialog.cpp
         ui/dialogs/rss_dialog.cpp
+        ui/dialogs/search_dialog.cpp
         ui/dialogs/settings_dialog.cpp
         ui/dialogs/settings_dialog_input.cpp
         ui/dialogs/settings_dialog_tabs.cpp

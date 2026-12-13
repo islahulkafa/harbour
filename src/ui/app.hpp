@@ -8,6 +8,7 @@
 #include "ui/dialogs/label_dialog.hpp"
 #include "ui/dialogs/remove_torrent_dialog.hpp"
 #include "ui/dialogs/rss_dialog.hpp"
+#include "ui/dialogs/search_dialog.hpp"
 #include "ui/dialogs/settings_dialog.hpp"
 #include "ui/dialogs/statistics_dialog.hpp"
 #include "ui/dialogs/torrent_options_dialog.hpp"
@@ -142,6 +143,7 @@ private:
     void OpenAboutWindow();
     void OpenStatisticsWindow();
     void OpenRssWindow();
+    void OpenSearchWindow();
     void OpenHeaderColumnMenu(float x, float y);
     void OpenRowContextMenu(float x, float y);
     void OpenSpeedLimitMenu(float x, float y, bool upload_focus);
@@ -334,6 +336,7 @@ private:
     AboutDialog about_dialog_;
     StatisticsDialog stats_dialog_;
     RssDialog rss_dialog_;
+    SearchDialog search_dialog_;
     SecondaryHost add_host_;
     SecondaryHost create_host_;
     SecondaryHost label_host_;
@@ -343,6 +346,7 @@ private:
     SecondaryHost about_host_;
     SecondaryHost stats_host_;
     SecondaryHost rss_host_;
+    SecondaryHost search_host_;
     std::filesystem::path ui_state_path_;
 
     float mouse_x_{-1.0F};

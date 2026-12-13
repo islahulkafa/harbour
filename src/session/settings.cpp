@@ -119,15 +119,6 @@ std::vector<std::byte> EncodeSettings(const SessionSettings& settings) {
     if (!settings.bind_interface.empty()) {
         dict.emplace("bind_interface", BencodeValue{settings.bind_interface});
     }
-    dict.emplace("web_api_enabled",
-                 BencodeValue{std::int64_t{settings.web_api.enabled ? 1 : 0}});
-    if (!settings.web_api.bind_host.empty()) {
-        dict.emplace("web_api_host", BencodeValue{settings.web_api.bind_host});
-    }
-    dict.emplace("web_api_port", BencodeValue{static_cast<std::int64_t>(settings.web_api.port)});
-    if (!settings.web_api.api_token.empty()) {
-        dict.emplace("web_api_token", BencodeValue{settings.web_api.api_token});
-    }
     return EncodeBencode(BencodeValue{std::move(dict)});
 }
 
@@ -367,19 +358,6 @@ Result<SessionSettings> DecodeSettings(std::span<const std::byte> data) {
     }
     if (const auto it = dict->find("bind_interface"); it != dict->end() && it->second.IsBytes()) {
         s.bind_interface = *it->second.AsBytes();
-    }
-    if (const auto it = dict->find("web_api_enabled"); it != dict->end() && it->second.IsInt()) {
-        s.web_api.enabled = (*it->second.AsInt() != 0);
-    }
-    if (const auto it = dict->find("web_api_host"); it != dict->end() && it->second.IsBytes()) {
-        s.web_api.bind_host = *it->second.AsBytes();
-    }
-    if (const auto it = dict->find("web_api_port"); it != dict->end() && it->second.IsInt()) {
-        s.web_api.port = static_cast<std::uint16_t>(
-            std::clamp<std::int64_t>(*it->second.AsInt(), 0, 65535));
-    }
-    if (const auto it = dict->find("web_api_token"); it != dict->end() && it->second.IsBytes()) {
-        s.web_api.api_token = *it->second.AsBytes();
     }
     return s;
 }

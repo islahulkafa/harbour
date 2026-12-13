@@ -6,7 +6,9 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -37,7 +39,210 @@ bool WaitUntilSeeding(harbour::Session& session, std::chrono::seconds timeout) {
     return false;
 }
 
+std::string TorznabFixtureBody(std::string_view request) {
+    if (request.starts_with("GET /feed "))
+        return R"(<rss><channel><title>Local feed</title><item><title>RSS sample</title>)"
+               R"(<guid>rss-sample</guid><enclosure url="/downloads/rss" type="application/x-bittorrent"/>)"
+               R"(</item></channel></rss>)";
+    if (!request.contains("&apikey=fixture-key"))
+        return {};
+    if (request.contains("?t=caps"))
+        return R"(<caps><categories><category id="8000" name="Other"/></categories></caps>)";
+    if (request.contains("?t=search") && request.contains("&q=denied"))
+        return R"(<rss><channel><item><title>Restricted sample</title>)"
+               R"(<enclosure url="/downloads/denied?apikey=fixture-secret"/>)"
+               R"(</item></channel></rss>)";
+    if (!request.contains("?t=search") || !request.contains("&q=public%20domain") ||
+        !request.contains("&cat=8000"))
+        return {};
+    const int seeders = request.starts_with("GET /first?") ? 3 : 9;
+    return std::format(
+        R"(<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><item>)"
+        R"(<title>Sample</title><guid>sample</guid>)"
+        R"(<enclosure url="/downloads/entry" type="application/x-bittorrent"/>)"
+        R"(<torznab:attr name="infohash" value="123456789abcdef0123456789abcdef012345678"/>)"
+        R"(<torznab:attr name="seeders" value="{}"/></item></channel></rss>)",
+        seeders);
+}
+
+void ServeTorznabClient(harbour::NativeSocket client, std::stop_token stop) {
+    using namespace std::chrono_literals;
+    if (!client.SetNonBlocking(true))
+        return;
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    std::string request;
+    std::byte buffer[2048];
+    while (!stop.stop_requested() && std::chrono::steady_clock::now() < deadline &&
+           request.size() < 8192 && !request.contains("\r\n\r\n")) {
+        const auto read = client.Recv(buffer);
+        if (!read || read->closed)
+            return;
+        if (read->would_block)
+            std::this_thread::sleep_for(2ms);
+        else
+            request.append(reinterpret_cast<const char*>(buffer), read->bytes);
+    }
+    if (!request.contains("\r\n\r\n"))
+        return;
+    const auto line = std::string_view(request).substr(0, request.find("\r\n"));
+    const auto body = TorznabFixtureBody(line);
+    std::string response;
+    if (line.starts_with("GET /downloads/denied?")) {
+        response = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+    } else if (line.starts_with("GET /downloads/entry ")) {
+        response = "HTTP/1.1 302 Found\r\nLocation: final\r\nContent-Length: 0\r\n\r\n";
+    } else if (line.starts_with("GET /downloads/final ")) {
+        response = "HTTP/1.1 302 Found\r\n"
+                   "Location: magnet:?xt=urn:btih:123456789abcdef0123456789abcdef012345678\r\n"
+                   "Content-Length: 0\r\n\r\n";
+    } else if (line.starts_with("GET /downloads/rss ")) {
+        response = "HTTP/1.1 302 Found\r\n"
+                   "Location: magnet:?xt=urn:btih:223456789abcdef0123456789abcdef012345678"
+                   "&dn=RSS%20magnet\r\n"
+                   "Content-Length: 0\r\n\r\n";
+    } else {
+        response = std::format("HTTP/1.1 {}\r\nContent-Type: application/xml\r\n"
+                               "Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                               body.empty() ? "400 Bad Request" : "200 OK", body.size(), body);
+    }
+    auto remaining = std::as_bytes(std::span(response));
+    while (!remaining.empty() && !stop.stop_requested() &&
+           std::chrono::steady_clock::now() < deadline) {
+        const auto sent = client.Send(remaining);
+        if (!sent || sent->closed)
+            return;
+        if (sent->would_block)
+            std::this_thread::sleep_for(2ms);
+        else
+            remaining = remaining.subspan(sent->bytes);
+    }
+}
+
 } // namespace
+
+TEST(PowerFeaturesIntegrationTest, DownloadsTorznabAndRssResultsThroughMagnetRedirects) {
+    using namespace std::chrono_literals;
+    auto listener = harbour::NativeSocket::CreateTcp(false);
+    ASSERT_TRUE(listener);
+    ASSERT_TRUE(listener->Bind({harbour::IpAddress::LoopbackV4(), 0}));
+    ASSERT_TRUE(listener->Listen(4));
+    ASSERT_TRUE(listener->SetNonBlocking(true));
+    const auto endpoint = listener->LocalEndpoint();
+    ASSERT_TRUE(endpoint);
+    std::jthread server([&](std::stop_token stop) {
+        while (!stop.stop_requested()) {
+            auto accepted = listener->Accept();
+            if (!accepted)
+                return;
+            if (*accepted)
+                ServeTorznabClient(std::move((*accepted)->first), stop);
+            else
+                std::this_thread::sleep_for(2ms);
+        }
+    });
+
+    const auto root = std::filesystem::temp_directory_path() /
+                      std::format("harbour-native-torznab-{}", endpoint->port);
+    ASSERT_TRUE(std::filesystem::create_directory(root));
+    struct TempDirectory {
+        const std::filesystem::path& path;
+        ~TempDirectory() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{root};
+    harbour::SessionSettings config;
+    config.state_dir = root;
+    config.download_dir = root;
+    config.listen_port = 0;
+    config.enable_dht = config.enable_lsd = config.enable_port_mapping = false;
+    harbour::Session session(config);
+    ASSERT_TRUE(session.Start());
+
+    const auto wait_for = [&](auto predicate) -> std::shared_ptr<const harbour::SessionSnapshot> {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            auto snapshot = session.GetSnapshot();
+            if (predicate(*snapshot))
+                return snapshot;
+            std::this_thread::sleep_for(20ms);
+        }
+        return {};
+    };
+    for (const std::string_view name : {"first", "second"}) {
+        harbour::TorznabIndexerConfig indexer;
+        indexer.name = name;
+        indexer.url = std::format("http://127.0.0.1:{}/{}", endpoint->port, name);
+        indexer.api_key = "fixture-key";
+        session.UpsertSearchIndexer(std::move(indexer));
+    }
+    const auto configured = wait_for([](const auto& snap) { return snap.search.indexers.size() == 2; });
+    ASSERT_TRUE(configured);
+    const auto& indexers = configured->search.indexers;
+    EXPECT_NE(indexers[0].id, indexers[1].id);
+    for (const auto& indexer : indexers) {
+        EXPECT_EQ(indexer.id.size(), 32U);
+        EXPECT_EQ(indexer.id.find_first_not_of("0123456789abcdef"), std::string::npos);
+        session.TestSearchIndexer(indexer.id);
+    }
+    const auto tested = wait_for([](const auto& snap) {
+        return !snap.search.indexers[0].last_status.empty() &&
+               !snap.search.indexers[1].last_status.empty();
+    });
+    ASSERT_TRUE(tested);
+    for (const auto& indexer : tested->search.indexers) {
+        EXPECT_EQ(indexer.last_status, "OK");
+        ASSERT_EQ(indexer.categories.size(), 1U);
+        EXPECT_EQ(indexer.categories.front().id, 8000U);
+    }
+
+    session.StartTorznabSearch("public domain", "8000");
+    const auto searched = wait_for([](const auto& snap) {
+        return snap.search.active_query == "public domain" && !snap.search.searching;
+    });
+    ASSERT_TRUE(searched);
+    EXPECT_EQ(searched->search.status, "Search complete");
+    ASSERT_EQ(searched->search.results.size(), 1U);
+    const auto& result = searched->search.results.front();
+    EXPECT_EQ(result.title, "Sample");
+    EXPECT_EQ(result.seeders, 9U);
+    session.DownloadSearchResult(result.id, {}, true);
+    const auto added = wait_for([](const auto& snap) { return !snap.torrents.empty(); });
+    EXPECT_TRUE(added);
+    if (added) {
+        ASSERT_EQ(added->torrents.size(), 1U);
+        EXPECT_EQ(added->torrents.front().state, harbour::TorrentState::Paused);
+    }
+
+    const auto feed_url = std::format("http://127.0.0.1:{}/feed", endpoint->port);
+    session.AddRssFeed(feed_url, 60);
+    ASSERT_TRUE(wait_for([](const auto& snap) {
+        return !snap.rss.feeds.empty() && !snap.rss.feeds.front().articles.empty();
+    }));
+    session.DownloadRssArticle(feed_url, "rss-sample");
+    const auto rss_added = wait_for([](const auto& snap) {
+        for (const auto& torrent : snap.torrents) {
+            if (torrent.name == "RSS magnet")
+                return true;
+        }
+        return false;
+    });
+    EXPECT_TRUE(rss_added);
+
+    session.StartTorznabSearch("denied", {}, {indexers[0].id});
+    const auto denied = wait_for([](const auto& snap) {
+        return snap.search.active_query == "denied" && !snap.search.searching;
+    });
+    ASSERT_TRUE(denied);
+    ASSERT_EQ(denied->search.results.size(), 1U);
+    session.DownloadSearchResult(denied->search.results.front().id);
+    const auto failed = wait_for([](const auto& snap) {
+        return snap.search.status.starts_with("Download failed");
+    });
+    ASSERT_TRUE(failed);
+    EXPECT_NE(failed->search.status.find("HTTP 403"), std::string::npos);
+    EXPECT_EQ(failed->search.status.find("fixture-secret"), std::string::npos);
+}
 
 TEST(PowerFeaturesIntegrationTest, SuperSeedsAcrossLoopbackSwarmWithRedistribution) {
     const auto root = std::filesystem::temp_directory_path() / "harbour_superseed_integ";

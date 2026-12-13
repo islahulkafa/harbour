@@ -51,6 +51,7 @@ void HarbourApp::OpenMenuDropdown(std::size_t menu_idx) {
         const PostDownloadAction cur_pdl = post_dl_sm_.Action();
         context_menu_items_ = {
             ContextMenuItem::Action("Create Torrent...", 502, IconId::Plus),
+            ContextMenuItem::Action("Search Torznab... (Ctrl+K)", 536, IconId::Search),
             ContextMenuItem::Action("RSS Downloader... (Ctrl+R)", 535, IconId::Activity),
             ContextMenuItem::Action("Options...", 520, IconId::Settings),
             ContextMenuItem::Separator(),
@@ -451,6 +452,9 @@ void HarbourApp::ExecuteContextAction(int action) {
     }
     case ContextAction::OpenAbout:
         OpenAboutWindow();
+        return;
+    case ContextAction::OpenSearch:
+        OpenSearchWindow();
         return;
     case ContextAction::OpenRssDownloader:
         OpenRssWindow();

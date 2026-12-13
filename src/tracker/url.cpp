@@ -97,6 +97,27 @@ Result<ParsedUrl> ParseUrl(std::string_view url) {
     return parsed;
 }
 
+std::string ResolveUrlReference(std::string_view base, std::string_view reference) {
+    reference = reference.substr(0, reference.find('#'));
+    base = base.substr(0, base.find_first_of("?#"));
+    const auto scheme_end = reference.find(':');
+    if (scheme_end != reference.npos && scheme_end < reference.find_first_of("/?"))
+        return std::string(reference);
+    const auto authority = base.find("://");
+    if (authority == base.npos)
+        return std::string(reference);
+    if (reference.starts_with("//"))
+        return std::string(base.substr(0, authority + 1)) + std::string(reference);
+    const auto path = base.find('/', authority + 3);
+    const auto origin = base.substr(0, path);
+    if (reference.starts_with('/'))
+        return std::string(origin) + std::string(reference);
+    if (reference.empty() || reference.starts_with('?'))
+        return std::string(base) + (path == base.npos ? "/" : "") + std::string(reference);
+    const auto directory = path == base.npos ? base : base.substr(0, base.rfind('/'));
+    return std::string(directory) + '/' + std::string(reference);
+}
+
 std::string PercentEncodeBytes(std::span<const std::byte> bytes) {
     std::string out;
     out.reserve(bytes.size() * 3U);

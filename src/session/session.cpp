@@ -52,6 +52,7 @@ Result<void> Session::Start() {
     disk_ = std::make_unique<DiskManager>(2U, settings_.disk_cache_bytes, wake_fn);
     trackers_ = std::make_unique<TrackerManager>(wake_fn);
     web_seeds_ = std::make_unique<WebSeedManager>(wake_fn);
+    search_.Start(settings_.state_dir);
     rss_ = std::make_unique<RssManager>(wake_fn);
     cmd_runner_ = std::make_unique<CompletionCommandRunner>();
     scheduler_.Configure(settings_.alt_speed);
@@ -498,32 +499,6 @@ void Session::ApplyNetworkSettings(bool force_rebind_sockets) {
         metadata_preview_->SetIpFilter(ip_filter_, &ip_filter_blocked_count_);
         metadata_preview_->SetBindConfig(bind_cfg_);
     }
-
-    WebApiSettings api_cfg;
-    {
-        std::scoped_lock lock(settings_mutex_);
-        if (settings_.web_api.enabled && settings_.web_api.api_token.empty()) {
-            settings_.web_api.api_token = GenerateRandomApiToken();
-        }
-        api_cfg = settings_.web_api;
-    }
-    if (api_cfg.enabled) {
-        if (!web_api_) {
-            web_api_ = std::make_unique<WebApiController>(*this);
-        }
-        if (auto res = web_api_->ApplyConfig(api_cfg); !res) {
-            log_.Append(LogLevel::Error, LogCategory::Network,
-                        std::format("Web API failed to start on {}:{}: {}", api_cfg.bind_host,
-                                    api_cfg.port, res.error().message));
-            web_api_port_.store(0U, std::memory_order_relaxed);
-        } else {
-            web_api_port_.store(web_api_->Port(), std::memory_order_relaxed);
-        }
-    } else if (web_api_) {
-        web_api_->Stop();
-        web_api_.reset();
-        web_api_port_.store(0U, std::memory_order_relaxed);
-    }
 }
 
 void Session::Stop() noexcept {
@@ -536,6 +511,7 @@ void Session::Stop() noexcept {
     if (trackers_) {
         trackers_->RequestStop();
     }
+    search_.Stop();
     if (rss_) {
         rss_->RequestStop();
     }
@@ -604,11 +580,6 @@ void Session::Stop() noexcept {
     listener_v6_.reset();
     web_seeds_.reset();
     trackers_.reset();
-    if (web_api_) {
-        web_api_->Stop();
-        web_api_.reset();
-        web_api_port_.store(0U, std::memory_order_relaxed);
-    }
     rss_.reset();
     cmd_runner_.reset();
     disk_.reset();
@@ -1248,8 +1219,26 @@ void Session::ProcessPendingInbound(NativeSocketHandle handle, PollEvents events
     }
 }
 
+void Session::UpsertSearchIndexer(TorznabIndexerConfig config) {
+    search_.UpsertSearchIndexer(std::move(config));
+}
+
+void Session::RemoveSearchIndexer(std::string id) { search_.RemoveSearchIndexer(std::move(id)); }
+void Session::TestSearchIndexer(std::string id) { search_.TestSearchIndexer(std::move(id)); }
+void Session::ClearTorznabSearch() { search_.ClearTorznabSearch(); }
+
+void Session::StartTorznabSearch(std::string query, std::string category,
+                                 std::vector<std::string> indexer_ids) {
+    search_.StartTorznabSearch(std::move(query), std::move(category), std::move(indexer_ids));
+}
+
+void Session::DownloadSearchResult(std::string id, std::string category, bool paused) {
+    search_.DownloadSearchResult(std::move(id), std::move(category), paused);
+}
+
 void Session::PublishSnapshot() {
     auto next = std::make_shared<SessionSnapshot>();
+    next->search = search_.Snapshot();
     next->listen_port = bound_listen_port_.load();
     next->dht_nodes_v4 = dht_ ? dht_->RoutingTableSize() : 0U;
     next->dht_nodes_v6 = dht_v6_ ? dht_v6_->RoutingTableSize() : 0U;
@@ -1516,6 +1505,7 @@ void Session::ReactorLoop(std::stop_token stop_token) {
                     if (feed.config.url != feed_url) {
                         continue;
                     }
+                    feed.status = "Download failed; see session log";
                     std::erase(feed.config.seen_guids, guid);
                     for (auto& art : feed.articles) {
                         if (art.guid == guid) {
@@ -1529,14 +1519,26 @@ void Session::ReactorLoop(std::stop_token stop_token) {
                 }
             };
             for (const auto& dl : rss_dls) {
-                if (!dl.torrent_bytes.has_value()) {
+                if (!dl.target) {
                     log_.Append(LogLevel::Warning, LogCategory::Session,
                                 std::format("RSS torrent download failed ({}): {}", dl.guid,
-                                            dl.torrent_bytes.error().message));
+                                            dl.target.error().message));
                     revert_failed_rss_article(dl.feed_url, dl.guid);
                     continue;
                 }
-                if (auto meta = ParseTorrentBytes(*dl.torrent_bytes); meta.has_value()) {
+                if (const auto* magnet = std::get_if<std::string>(&*dl.target)) {
+                    if (!ParseMagnetUri(*magnet)) {
+                        log_.Append(LogLevel::Warning, LogCategory::Session,
+                                    std::format("RSS item '{}' returned an invalid magnet", dl.guid));
+                        revert_failed_rss_article(dl.feed_url, dl.guid);
+                    } else {
+                        IngestRssTarget(dl.feed_url, dl.guid, *magnet, dl.category, dl.save_path,
+                                        dl.add_paused);
+                    }
+                    continue;
+                }
+                if (auto meta = ParseTorrentBytes(std::get<std::vector<std::byte>>(*dl.target));
+                    meta.has_value()) {
                     const std::filesystem::path target_dir =
                         dl.save_path.empty() ? ResolveAutoTmmPath(dl.category, settings_.categories,
                                                                   settings_.download_dir)

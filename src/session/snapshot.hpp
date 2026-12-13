@@ -8,6 +8,7 @@
 
 #include "peer/peer_wire_transport.hpp"
 #include "session/rss_engine.hpp"
+#include "session/search_engine.hpp"
 #include "session/session_log.hpp"
 #include "session/session_stats.hpp"
 #include "storage/disk_manager.hpp"
@@ -138,6 +139,7 @@ struct SessionSnapshot {
     DiskStats disk_stats{};
     GlobalStatsSnapshot global_stats{};
     RssSnapshot rss{};
+    SearchSnapshot search{};
     std::uint64_t log_generation{0};
     std::shared_ptr<const std::vector<LogEntry>> log_entries;
     std::string preview_info_hash_hex;

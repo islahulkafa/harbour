@@ -53,8 +53,7 @@ public:
                  &proxy_host_input_,     &proxy_port_input_,     &proxy_user_input_,
                  &proxy_pass_input_,     &ip_filter_path_input_, &queue_dl_input_,
                  &queue_ul_input_,       &queue_total_input_,    &seed_ratio_input_,
-                 &seed_time_input_,      &web_api_host_input_,   &web_api_port_input_,
-                 &web_api_token_input_}) {
+                 &seed_time_input_}) {
             inp->mouse_selecting = false;
         }
     }
@@ -82,8 +81,7 @@ private:
         Speed = 2,
         Automation = 3,
         Queue = 4,
-        Privacy = 5,
-        Remote = 6
+        Privacy = 5
     };
 
     void DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect content, const DialogFonts& fonts,
@@ -120,9 +118,6 @@ private:
     TextInputState queue_total_input_;
     TextInputState seed_ratio_input_;
     TextInputState seed_time_input_;
-    TextInputState web_api_host_input_;
-    TextInputState web_api_port_input_;
-    TextInputState web_api_token_input_;
     std::optional<SessionSettings> result_;
     std::vector<std::string> iface_names_;
     std::vector<std::string> iface_labels_;
@@ -183,11 +178,6 @@ private:
     ScrollState watch_scroll_;
     SkRect run_ext_cmd_box_{};
     SkRect ext_cmd_rect_{};
-    SkRect web_api_enabled_box_{};
-    SkRect web_api_host_rect_{};
-    SkRect web_api_port_rect_{};
-    SkRect web_api_token_rect_{};
-    SkRect web_api_regen_btn_{};
     std::optional<std::size_t> selected_watch_;
 
     SkRect ok_btn_{};
@@ -204,7 +194,7 @@ private:
     std::chrono::steady_clock::time_point tooltip_hover_since_{};
 
     AnimatedFloat tab_indicator_anim_{0.0F, AnimTiming::kGlideLambda};
-    std::array<AnimatedFloat, 7> tab_hover_anims_{};
+    std::array<AnimatedFloat, 6> tab_hover_anims_{};
     AnimatedFloat queue_enabled_anim_{};
     AnimatedFloat use_inc_dir_anim_{};
     AnimatedFloat append_hb_anim_{};
@@ -222,7 +212,6 @@ private:
     AnimatedFloat proxy_leak_anim_{};
     AnimatedFloat ip_filter_enabled_anim_{};
     AnimatedFloat ip_filter_trackers_anim_{};
-    AnimatedFloat web_api_enabled_anim_{};
 };
 
 } // namespace harbour

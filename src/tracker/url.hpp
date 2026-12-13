@@ -18,6 +18,7 @@ struct ParsedUrl {
 };
 
 [[nodiscard]] Result<ParsedUrl> ParseUrl(std::string_view url);
+[[nodiscard]] std::string ResolveUrlReference(std::string_view base, std::string_view reference);
 [[nodiscard]] std::string PercentEncodeBytes(std::span<const std::byte> bytes);
 [[nodiscard]] std::string PercentEncodeString(std::string_view text);
 

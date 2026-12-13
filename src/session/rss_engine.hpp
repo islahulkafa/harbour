@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "crypto/error.hpp"
@@ -107,7 +108,7 @@ struct RssTorrentDownloadResult {
     std::string category;
     std::string save_path;
     bool add_paused{false};
-    Result<std::vector<std::byte>> torrent_bytes;
+    Result<std::variant<std::vector<std::byte>, std::string>> target;
 };
 
 class RssManager {

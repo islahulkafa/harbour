@@ -23,7 +23,7 @@ if(BUILD_TESTING)
     unit/test_merkle_v2.cpp
     unit/test_power_features.cpp
     unit/test_ui_layout.cpp
-    unit/test_web_api.cpp
+    unit/test_search_engine.cpp
     unit/test_hardening.cpp
 )
 
@@ -58,7 +58,6 @@ set(INTEGRATION_TEST_SOURCES
     integration/test_automation_workflows.cpp
     integration/test_bittorrent_v2.cpp
     integration/test_power_features_integration.cpp
-    integration/test_remote_api.cpp
     integration/test_hardening_integration.cpp
 )
 

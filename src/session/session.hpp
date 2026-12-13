@@ -18,7 +18,6 @@
 #include <variant>
 #include <vector>
 
-#include "api/web_api.hpp"
 #include "crypto/error.hpp"
 #include "dht/dht_node.hpp"
 #include "net/ip_filter.hpp"
@@ -61,9 +60,6 @@ public:
     void Stop() noexcept;
 
     [[nodiscard]] std::uint16_t ListenPort() const noexcept { return bound_listen_port_.load(); }
-    [[nodiscard]] std::uint16_t WebApiPort() const noexcept {
-        return web_api_port_.load(std::memory_order_relaxed);
-    }
     void SetSnapshotCallback(std::function<void()> callback);
 
     [[nodiscard]] Result<TorrentId>
@@ -123,6 +119,13 @@ public:
     void SetTorrentSeedingOverrides(TorrentId id, double ratio, std::int32_t time_minutes);
     void ClearLog();
     void ResetLifetimeStats();
+    void UpsertSearchIndexer(TorznabIndexerConfig config);
+    void RemoveSearchIndexer(std::string id);
+    void TestSearchIndexer(std::string id);
+    void StartTorznabSearch(std::string query, std::string category = {},
+                            std::vector<std::string> indexer_ids = {});
+    void ClearTorznabSearch();
+    void DownloadSearchResult(std::string id, std::string category = {}, bool paused = false);
     void AddRssFeed(std::string url, std::uint32_t refresh_minutes = 15);
     void RemoveRssFeed(std::string url);
     void RefreshRssFeed(std::string url);
@@ -379,7 +382,6 @@ private:
 
     std::atomic<bool> started_{false};
     std::atomic<std::uint16_t> bound_listen_port_{0};
-    std::atomic<std::uint16_t> web_api_port_{0};
     std::atomic<TorrentId> next_torrent_id_{1};
 
     std::optional<Poller> poller_;
@@ -395,12 +397,12 @@ private:
     std::unique_ptr<DiskManager> disk_;
     std::unique_ptr<TrackerManager> trackers_;
     std::unique_ptr<WebSeedManager> web_seeds_;
+    SearchEngine search_{*this};
     std::unique_ptr<RssManager> rss_;
     std::vector<RssFeedRuntime> rss_feeds_;
     std::vector<RssRule> rss_rules_;
     BandwidthScheduler scheduler_;
     std::unique_ptr<CompletionCommandRunner> cmd_runner_;
-    std::unique_ptr<WebApiController> web_api_;
 
     std::shared_ptr<const IpFilter> ip_filter_;
     std::atomic<std::uint64_t> ip_filter_blocked_count_{0};

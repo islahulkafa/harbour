@@ -8,6 +8,7 @@
 
 #include "bencode/bencode.hpp"
 #include "tracker/http_client.hpp"
+#include "tracker/url.hpp"
 
 namespace harbour {
 
@@ -758,22 +759,34 @@ void RssManager::RequestTorrentDownload(std::string feed_url, std::string guid,
         if (stop_flag->load(std::memory_order_relaxed)) {
             return;
         }
-        Result<std::vector<std::byte>> bytes =
+        Result<std::variant<std::vector<std::byte>, std::string>> target =
             MakeError(ErrorCode::NetworkError, "RSS torrent fetch aborted");
         if (bind_cfg.IsBlocked()) {
-            bytes = MakeError(ErrorCode::NetworkError, "RSS halted by interface kill-switch");
+            target = MakeError(ErrorCode::NetworkError, "RSS halted by interface kill-switch");
         } else {
             const ProxySettings* p_ptr = proxy.enabled ? &proxy : nullptr;
             const IpFilter* f_ptr = (filter_trackers && ip_filter) ? ip_filter.get() : nullptr;
             const BindConfig* b_ptr = bind_cfg.restricted ? &bind_cfg : nullptr;
-            auto resp = HttpClient::Get(torrent_url, timeout, 3, p_ptr, f_ptr, b_ptr);
+            auto resp = HttpClient::Get(ResolveUrlReference(feed_url, torrent_url), timeout, 3,
+                                        p_ptr, f_ptr, b_ptr);
             if (!resp) {
-                bytes = std::unexpected(resp.error());
-            } else if (resp->status_code < 200 || resp->status_code >= 300) {
-                bytes = MakeError(ErrorCode::NetworkError,
-                                  std::format("HTTP status {}", resp->status_code));
+                target = std::unexpected(resp.error());
+            } else if (resp->status_code >= 200 && resp->status_code < 300) {
+                const auto body = resp->body.empty() ? std::string_view{} : TrimSv(
+                    {reinterpret_cast<const char*>(resp->body.data()), resp->body.size()});
+                if (body.starts_with("magnet:?"))
+                    target = std::string(body);
+                else
+                    target = std::move(resp->body);
             } else {
-                bytes = std::move(resp->body);
+                const auto location = resp->headers.find("location");
+                if (resp->status_code >= 300 && resp->status_code < 400 &&
+                    location != resp->headers.end() && location->second.starts_with("magnet:?")) {
+                    target = location->second;
+                } else {
+                    target = MakeError(ErrorCode::NetworkError,
+                                       std::format("HTTP status {}", resp->status_code));
+                }
             }
         }
         if (stop_flag->load(std::memory_order_relaxed)) {
@@ -787,7 +800,7 @@ void RssManager::RequestTorrentDownload(std::string feed_url, std::string guid,
                 .category = std::move(category),
                 .save_path = std::move(save_path),
                 .add_paused = add_paused,
-                .torrent_bytes = std::move(bytes),
+                .target = std::move(target),
             });
         }
         if (wake_callback_) {

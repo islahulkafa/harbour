@@ -496,7 +496,10 @@ HttpClient::Request(std::string_view method, std::string_view url,
             hop < max_redirects) {
             if (const auto loc_it = parsed_resp->headers.find("location");
                 loc_it != parsed_resp->headers.end() && !loc_it->second.empty()) {
-                current_url = loc_it->second;
+                if (loc_it->second.starts_with("magnet:?")) {
+                    return parsed_resp;
+                }
+                current_url = ResolveUrlReference(current_url, loc_it->second);
                 continue;
             }
         }

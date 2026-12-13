@@ -210,6 +210,7 @@ void HarbourApp::Shutdown() noexcept {
     CloseSecondaryHost(about_host_);
     CloseSecondaryHost(stats_host_);
     CloseSecondaryHost(rss_host_);
+    CloseSecondaryHost(search_host_);
     backend_.Shutdown();
     window_.Destroy();
     if (session_) {
@@ -424,6 +425,9 @@ void HarbourApp::OnWakeFromSession() {
     if (rss_host_.active) {
         rss_host_.window.RequestRedraw();
     }
+    if (search_host_.active) {
+        search_host_.window.RequestRedraw();
+    }
 }
 
 void HarbourApp::AddTooltipZone(SkRect rect, std::string text) {
@@ -555,6 +559,9 @@ void HarbourApp::OnCursorTick() {
     }
     if (rss_host_.active) {
         rss_host_.window.RequestRedraw();
+    }
+    if (search_host_.active) {
+        search_host_.window.RequestRedraw();
     }
 }
 

@@ -906,6 +906,63 @@ void HarbourApp::OpenRssWindow() {
     }
 }
 
+void HarbourApp::OpenSearchWindow() {
+    if (!session_) {
+        return;
+    }
+    if (search_host_.active && search_host_.window.Hwnd() != nullptr) {
+        search_host_.window.ShowAndRestore();
+        SetForegroundWindow(search_host_.window.Hwnd());
+        search_host_.window.RequestRedraw();
+        return;
+    }
+    search_dialog_.Open(snapshot_.get());
+    ResetCursorBlink();
+    auto submit = [this]() {
+        ApplyPendingDialogSubmissions();
+        if (!search_dialog_.IsOpen()) {
+            CloseSecondaryHost(search_host_);
+        } else {
+            ResetCursorBlink();
+            search_host_.window.RequestRedraw();
+        }
+    };
+    auto cb = MakeBaseDialogCallbacks(search_host_, search_dialog_);
+    cb.on_mouse_button = [this, submit](MouseButton btn, bool down, float px, float py, bool, bool) {
+        if (btn != MouseButton::Left) {
+            return;
+        }
+        if (!down) {
+            search_dialog_.OnMouseUp();
+            return;
+        }
+        const float dpi = std::max(1.0F, search_host_.window.DpiScale());
+        search_dialog_.OnMouseDown(px / dpi, py / dpi);
+        submit();
+    };
+    cb.on_mouse_wheel = [this](float delta, float, float, bool) {
+        search_dialog_.OnMouseWheel(delta);
+        search_host_.window.RequestRedraw();
+    };
+    cb.on_key = [this, submit](std::uint32_t vk, bool down, bool ctrl, bool shift, bool) {
+        if (!down) {
+            return;
+        }
+        const auto hwnd = search_host_.window.Hwnd();
+        const TextInputKeyCallbacks clip{
+            [hwnd]() { return Win32Window::GetClipboardText(hwnd); },
+            [hwnd](std::string_view text) { Win32Window::SetClipboardText(hwnd, text); }};
+        if (search_dialog_.OnKeyDown(vk, ctrl, shift, clip)) {
+            submit();
+        }
+    };
+    if (EnsureSecondaryHost(search_host_, L"Search Torznab", 860, 540, std::move(cb), true)) {
+        RenderDialogHost(search_host_, search_dialog_);
+    } else {
+        search_dialog_.Close();
+    }
+}
+
 bool HarbourApp::ApplyPendingDialogSubmissions() {
     if (!session_) {
         return false;
@@ -1008,6 +1065,29 @@ bool HarbourApp::ApplyPendingDialogSubmissions() {
         for (TorrentId id : dec->ids) {
             session_->RemoveTorrent(id, dec->delete_files);
             selected_ids_.erase(id);
+        }
+    }
+    if (auto action = search_dialog_.TakeAction()) {
+        switch (action->type) {
+        case SearchDialogAction::Type::Add:
+            session_->UpsertSearchIndexer(std::move(action->indexer));
+            break;
+        case SearchDialogAction::Type::Remove:
+            session_->RemoveSearchIndexer(std::move(action->id));
+            break;
+        case SearchDialogAction::Type::Test:
+            session_->TestSearchIndexer(std::move(action->id));
+            break;
+        case SearchDialogAction::Type::Search:
+            session_->StartTorznabSearch(std::move(action->query), std::move(action->category), {});
+            break;
+        case SearchDialogAction::Type::Clear:
+            session_->ClearTorznabSearch();
+            break;
+        case SearchDialogAction::Type::Download:
+            session_->DownloadSearchResult(std::move(action->id), std::move(action->category),
+                                           action->paused);
+            break;
         }
     }
     for (auto& act : rss_dialog_.TakeActions()) {

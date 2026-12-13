@@ -2,6 +2,12 @@
 
 Harbour persists session settings, fast-resume files, and UI layout state under the application state directory without external config dependencies.
 
+## Torznab search
+
+Open **Tools > Search Torznab** (`Ctrl+K`). Add a named Prowlarr or Jackett Torznab endpoint without query parameters. Enter the key separately and click **Test** to load categories. Search categories filter results; download categories organize transfers. Select **Add paused** before downloading to review a transfer first.
+
+Harbour stores indexer keys unencrypted in `search_indexers.bencode` in the state directory. Restrict access to this directory and its backups.
+
 ## State directory location
 
 By default on Windows, the desktop client stores runtime state under `%LOCALAPPDATA%\Harbour\state` (falling back to `./state` if `LOCALAPPDATA` is unset).
@@ -70,9 +76,5 @@ By default on Windows, the desktop client stores runtime state under `%LOCALAPPD
 | `storage_staging` | `append_incomplete_ext` | `false` | Append `.!hb` suffix to incomplete files |
 | `completion` | `notify_on_complete` | `true` | Show Windows tray balloon on download completion |
 | `completion` | `run_external_command` | `false` | Execute `command_template` on completion |
-| `web_api` | `enabled` | `false` | Enable embedded HTTP/1.1 REST API and Web UI server |
-| `web_api` | `bind_host` | `"127.0.0.1"` | Bind host for the Web API server |
-| `web_api` | `port` | `8080` | Listening port for the Web API server (`0` for ephemeral) |
-| `web_api` | `api_token` | `""` | Bearer / `X-API-Key` token (auto-generated 32-hex on enable if empty) |
 
 </details>

@@ -7,8 +7,7 @@ set(HARBOUR_FUZZ_TARGETS
     fuzz_krpc
     fuzz_resume
     fuzz_rss
-    fuzz_json
-    fuzz_http_request
+    fuzz_torznab
     fuzz_inflate
 )
 

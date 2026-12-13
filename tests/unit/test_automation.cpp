@@ -4,7 +4,9 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "crypto/sha1.hpp"
@@ -16,6 +18,22 @@
 #include "torrent/torrent_meta.hpp"
 
 namespace {
+
+TEST(AutomationTest, LegacyRemoteSettingsLoadWithoutBeingReencoded) {
+    constexpr std::string_view legacy =
+        "d11:listen_porti51413e15:web_api_enabledi1e12:web_api_host9:127.0.0.1"
+        "12:web_api_porti8080e13:web_api_token6:legacye";
+    const auto settings = harbour::DecodeSettings(std::as_bytes(std::span(legacy)));
+    ASSERT_TRUE(settings.has_value());
+    EXPECT_EQ(settings->listen_port, 51413U);
+
+    const auto encoded = harbour::EncodeSettings(*settings);
+    const std::string_view wire(reinterpret_cast<const char*>(encoded.data()), encoded.size());
+    EXPECT_EQ(wire.find("web_api_"), std::string_view::npos);
+    const auto reloaded = harbour::DecodeSettings(encoded);
+    ASSERT_TRUE(reloaded.has_value());
+    EXPECT_EQ(reloaded->listen_port, 51413U);
+}
 
 std::vector<std::byte> MakePattern(std::size_t n, std::uint8_t seed) {
     std::vector<std::byte> out(n);

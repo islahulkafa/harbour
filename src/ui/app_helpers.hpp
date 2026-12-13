@@ -67,6 +67,7 @@ enum class ContextAction : int {
     OpenSettings = 520,
     OpenAbout = 530,
     OpenRssDownloader = 535,
+    OpenSearch = 536,
     ToggleAltSpeed = 540,
     SetDlLimitBase = 550,
     SetUlLimitBase = 560,

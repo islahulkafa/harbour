@@ -1091,6 +1091,8 @@ void HarbourApp::OnKey(std::uint32_t vk, bool down, bool ctrl, bool shift, bool)
         OpenMagnetWindow();
     } else if (ctrl && vk == 'N') {
         OpenCreateTorrentWindow();
+    } else if (ctrl && vk == 'K') {
+        OpenSearchWindow();
     } else if (ctrl && vk == 'R') {
         OpenRssWindow();
     } else if (log_filter_input_.focused) {

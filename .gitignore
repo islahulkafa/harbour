@@ -4,8 +4,6 @@ build-tsan/
 build-ubsan/
 build-fuzz/
 build-release/
-webui/node_modules/
-webui/dist/
 .vs/
 .vscode/
 .superpowers/
