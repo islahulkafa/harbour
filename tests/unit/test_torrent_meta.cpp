@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "bencode/bencode.hpp"
+#include "core/version.hpp"
 #include "crypto/sha1.hpp"
 #include "torrent/magnet_uri.hpp"
 #include "torrent/resume_data.hpp"
@@ -20,13 +21,10 @@ std::string BytesToStr(std::span<const std::byte> bytes) {
     return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
 
-std::vector<std::byte> MakeSingleFileTorrent(
-    std::string_view name,
-    std::uint64_t length,
-    std::uint32_t piece_length,
-    std::string_view payload_for_hash,
-    bool is_private = false
-) {
+std::vector<std::byte> MakeSingleFileTorrent(std::string_view name, std::uint64_t length,
+                                             std::uint32_t piece_length,
+                                             std::string_view payload_for_hash,
+                                             bool is_private = false) {
     const auto hash = harbour::Sha1Digest(payload_for_hash);
     harbour::BencodeDict info;
     info.emplace("name", harbour::BencodeValue{std::string(name)});
@@ -155,19 +153,103 @@ TEST(ResumeDataTest, RoundTripsBitfieldPrioritiesAndStats) {
     EXPECT_EQ(decoded->saved_unix_time, orig.saved_unix_time);
 }
 
+TEST(ResumeDataTest, OptionalTimestamps) {
+    harbour::ResumeData data;
+    const auto encoded = harbour::EncodeResumeData(data);
+    const auto legacy = harbour::DecodeResumeData(encoded);
+    ASSERT_TRUE(legacy.has_value());
+    EXPECT_EQ(legacy->added_unix_time, 0);
+    EXPECT_EQ(legacy->completed_unix_time, 0);
+
+    auto value = harbour::DecodeBencode(encoded);
+    ASSERT_TRUE(value.has_value());
+    auto* dict = value->AsDictMut();
+    ASSERT_NE(dict, nullptr);
+    EXPECT_FALSE(dict->contains("added_unix_time"));
+    EXPECT_FALSE(dict->contains("completed_unix_time"));
+    dict->emplace("added_unix_time", harbour::BencodeValue{std::int64_t{-1}});
+    dict->emplace("completed_unix_time", harbour::BencodeValue{std::string{"invalid"}});
+    const auto invalid = harbour::DecodeResumeData(harbour::EncodeBencode(*value));
+    ASSERT_TRUE(invalid.has_value());
+    EXPECT_EQ(invalid->added_unix_time, 0);
+    EXPECT_EQ(invalid->completed_unix_time, 0);
+
+    data.added_unix_time = 3100000000LL;
+    data.completed_unix_time = 3100000100LL;
+    const auto decoded = harbour::DecodeResumeData(harbour::EncodeResumeData(data));
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->added_unix_time, data.added_unix_time);
+    EXPECT_EQ(decoded->completed_unix_time, data.completed_unix_time);
+}
+
 TEST(MagnetUriTest, FormatsAndRoundTripsMagnetUri) {
     harbour::InfoHash hash{};
     for (std::size_t i = 0; i < hash.size(); ++i) {
         hash[i] = static_cast<std::byte>(i + 1U);
     }
-    const std::vector<std::string> trackers{
-        "https://tracker.example/announce?pass=1&x=2",
-        "udp://open.stealth.si:80/announce"
-    };
+    const std::vector<std::string> trackers{"https://tracker.example/announce?pass=1&x=2",
+                                            "udp://open.stealth.si:80/announce"};
     const std::string uri = harbour::FormatMagnetUri(hash, "Linux Mint 22.1", trackers);
     auto parsed = harbour::ParseMagnetUri(uri);
     ASSERT_TRUE(parsed.has_value());
     EXPECT_EQ(parsed->info_hash, hash);
     EXPECT_EQ(parsed->display_name, "Linux Mint 22.1");
     EXPECT_EQ(parsed->trackers, trackers);
+}
+
+TEST(MagnetUriTest, ParsesAndFormatsBep53SelectOnlyWithPadFiles) {
+    harbour::InfoHash hash{};
+    hash[0] = std::byte{0xAB};
+    const std::vector<harbour::MagnetFileRange> ranges{{0U, 0U}, {2U, 4U}};
+    const std::string uri = harbour::FormatMagnetUri(hash, "Pkg", {}, ranges);
+    EXPECT_NE(uri.find("&so=0,2-4"), std::string::npos);
+
+    auto parsed = harbour::ParseMagnetUri(uri + "&so=3-5,9-2,bad");
+    ASSERT_TRUE(parsed.has_value());
+    ASSERT_EQ(parsed->select_only.size(), 2U);
+    EXPECT_EQ(parsed->select_only[0], (harbour::MagnetFileRange{0U, 0U}));
+    EXPECT_EQ(parsed->select_only[1], (harbour::MagnetFileRange{2U, 5U}));
+
+    harbour::TorrentMeta meta;
+    meta.files.resize(5U);
+    meta.files[1].is_pad = true;
+    const auto prios =
+        harbour::BuildFilePrioritiesFromMagnet(meta, std::array{harbour::MagnetFileRange{0U, 2U}});
+    EXPECT_EQ(prios[0], harbour::FilePriority::Normal);
+    EXPECT_EQ(prios[1], harbour::FilePriority::Skip);
+    EXPECT_EQ(prios[2], harbour::FilePriority::Normal);
+    EXPECT_EQ(prios[3], harbour::FilePriority::Skip);
+    EXPECT_EQ(prios[4], harbour::FilePriority::Skip);
+
+    const auto round_trip = harbour::ComputeMagnetSelectOnlyRanges(meta, prios);
+    ASSERT_EQ(round_trip.size(), 2U);
+    EXPECT_EQ(round_trip[0], (harbour::MagnetFileRange{0U, 0U}));
+    EXPECT_EQ(round_trip[1], (harbour::MagnetFileRange{2U, 2U}));
+}
+
+TEST(TorrentMetaTest, EncodedTorrentUsesCoreVersionCreatedBy) {
+    harbour::BencodeDict info;
+    info.emplace("name", harbour::BencodeValue{std::string("sample.bin")});
+    info.emplace("length", harbour::BencodeValue{std::int64_t{1024}});
+    info.emplace("piece length", harbour::BencodeValue{std::int64_t{16384}});
+    info.emplace("pieces", harbour::BencodeValue{std::string(20, 'A')});
+    const auto raw_info = harbour::EncodeBencode(harbour::BencodeValue{std::move(info)});
+
+    harbour::TorrentMeta meta;
+    meta.name = "sample.bin";
+    meta.total_length = 1024U;
+    meta.piece_length = 16384U;
+    meta.raw_info_bytes = raw_info;
+    meta.info_hash = harbour::Sha1Digest(raw_info);
+
+    const auto encoded = harbour::ExportTorrentBytes(meta);
+    ASSERT_TRUE(encoded.has_value());
+    const auto decoded = harbour::DecodeBencode(*encoded);
+    ASSERT_TRUE(decoded.has_value());
+    const auto* dict = decoded->AsDict();
+    ASSERT_NE(dict, nullptr);
+    const auto it = dict->find("created by");
+    ASSERT_NE(it, dict->end());
+    ASSERT_TRUE(it->second.IsBytes());
+    EXPECT_EQ(*it->second.AsBytes(), "Harbour/" + std::string(harbour::CoreVersion()));
 }

@@ -2,8 +2,6 @@
 
 namespace harbour {
 
-std::string_view CoreVersion() noexcept {
-    return "0.0.1";
-}
+std::string_view CoreVersion() noexcept { return HARBOUR_VERSION_STRING; }
 
 } // namespace harbour

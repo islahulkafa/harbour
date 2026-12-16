@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "bencode/bencode.hpp"
+#include "core/version.hpp"
 #include "crypto/merkle_tree.hpp"
 
 namespace harbour {
@@ -33,11 +34,9 @@ struct V2TreeFile {
     std::optional<Sha256Hash> pieces_root;
 };
 
-[[nodiscard]] Result<void> WalkFileTree(
-    const BencodeDict& node,
-    const std::filesystem::path& prefix,
-    std::vector<V2TreeFile>& out
-) {
+[[nodiscard]] Result<void> WalkFileTree(const BencodeDict& node,
+                                        const std::filesystem::path& prefix,
+                                        std::vector<V2TreeFile>& out) {
     for (const auto& [key, val] : node) {
         if (key.empty()) {
             const auto* meta = val.AsDict();
@@ -59,7 +58,8 @@ struct V2TreeFile {
                 const auto root_it = meta->find("pieces root");
                 if (root_it == meta->end() || !root_it->second.IsBytes() ||
                     root_it->second.AsBytes()->size() != 32U) {
-                    return MakeError(ErrorCode::ParseError, "Non-empty v2 file missing 32-byte pieces root");
+                    return MakeError(ErrorCode::ParseError,
+                                     "Non-empty v2 file missing 32-byte pieces root");
                 }
                 Sha256Hash root{};
                 std::memcpy(root.data(), root_it->second.AsBytes()->data(), 32U);
@@ -73,7 +73,8 @@ struct V2TreeFile {
         }
         const auto* child = val.AsDict();
         if (child == nullptr) {
-            return MakeError(ErrorCode::ParseError, "V2 file tree directory node must be a dictionary");
+            return MakeError(ErrorCode::ParseError,
+                             "V2 file tree directory node must be a dictionary");
         }
         if (auto r = WalkFileTree(*child, prefix / key, out); !r) {
             return r;
@@ -82,10 +83,8 @@ struct V2TreeFile {
     return {};
 }
 
-[[nodiscard]] Result<TorrentMeta> ParseInfoDictValue(
-    const BencodeDict& info,
-    std::span<const std::byte> raw_info
-) {
+[[nodiscard]] Result<TorrentMeta> ParseInfoDictValue(const BencodeDict& info,
+                                                     std::span<const std::byte> raw_info) {
     TorrentMeta meta;
     meta.raw_info_bytes.assign(raw_info.begin(), raw_info.end());
 
@@ -118,7 +117,8 @@ struct V2TreeFile {
     const auto meta_ver_it = info.find("meta version");
     const bool has_v2 = (meta_ver_it != info.end() && meta_ver_it->second.IsInt() &&
                          *meta_ver_it->second.AsInt() == 2);
-    if (meta_ver_it != info.end() && (!meta_ver_it->second.IsInt() || *meta_ver_it->second.AsInt() != 2)) {
+    if (meta_ver_it != info.end() &&
+        (!meta_ver_it->second.IsInt() || *meta_ver_it->second.AsInt() != 2)) {
         return MakeError(ErrorCode::ParseError, "Unsupported torrent meta version");
     }
 
@@ -128,12 +128,14 @@ struct V2TreeFile {
     const bool has_v1 = (pieces_it != info.end());
 
     if (!has_v1 && !has_v2) {
-        return MakeError(ErrorCode::ParseError, "Torrent info missing both v1 'pieces' and v2 'meta version'");
+        return MakeError(ErrorCode::ParseError,
+                         "Torrent info missing both v1 'pieces' and v2 'meta version'");
     }
 
     if (has_v2) {
         if (meta.piece_length < kMerkleBlockSize || !std::has_single_bit(meta.piece_length)) {
-            return MakeError(ErrorCode::ParseError, "BEP 52 piece length must be a power of 2 >= 16384");
+            return MakeError(ErrorCode::ParseError,
+                             "BEP 52 piece length must be a power of 2 >= 16384");
         }
         const auto tree_it = info.find("file tree");
         if (tree_it == info.end() || !tree_it->second.IsDict()) {
@@ -149,7 +151,8 @@ struct V2TreeFile {
         }
         const std::string& pieces_str = *pieces_it->second.AsBytes();
         if (pieces_str.size() % 20U != 0U) {
-            return MakeError(ErrorCode::ParseError, "Torrent 'pieces' length is not a multiple of 20");
+            return MakeError(ErrorCode::ParseError,
+                             "Torrent 'pieces' length is not a multiple of 20");
         }
         const std::size_t piece_count = pieces_str.size() / 20U;
         meta.piece_hashes.resize(piece_count);
@@ -166,14 +169,12 @@ struct V2TreeFile {
                 return MakeError(ErrorCode::ParseError, "Invalid single-file 'length'");
             }
             meta.total_length = static_cast<std::uint64_t>(*file_len);
-            meta.files.push_back(TorrentFileEntry{
-                .relative_path = std::filesystem::path(meta.name),
-                .length = meta.total_length,
-                .offset = 0,
-                .is_pad = false,
-                .pieces_root = std::nullopt,
-                .first_piece = 0
-            });
+            meta.files.push_back(TorrentFileEntry{.relative_path = std::filesystem::path(meta.name),
+                                                  .length = meta.total_length,
+                                                  .offset = 0,
+                                                  .is_pad = false,
+                                                  .pieces_root = std::nullopt,
+                                                  .first_piece = 0});
         } else if (files_it != info.end()) {
             const auto* files_list = files_it->second.AsList();
             if (files_list == nullptr || files_list->empty()) {
@@ -184,13 +185,15 @@ struct V2TreeFile {
             for (const auto& entry_val : *files_list) {
                 const auto* entry = entry_val.AsDict();
                 if (entry == nullptr) {
-                    return MakeError(ErrorCode::ParseError, "Torrent file entry is not a dictionary");
+                    return MakeError(ErrorCode::ParseError,
+                                     "Torrent file entry is not a dictionary");
                 }
                 const auto flen_it = entry->find("length");
                 const auto fpath_it = entry->find("path");
                 if (flen_it == entry->end() || !flen_it->second.IsInt() ||
                     fpath_it == entry->end() || !fpath_it->second.IsList()) {
-                    return MakeError(ErrorCode::ParseError, "Torrent file entry missing length or path");
+                    return MakeError(ErrorCode::ParseError,
+                                     "Torrent file entry missing length or path");
                 }
                 const std::int64_t flen = *flen_it->second.AsInt();
                 if (flen < 0) {
@@ -207,7 +210,8 @@ struct V2TreeFile {
                 }
 
                 bool is_pad = false;
-                if (const auto attr_it = entry->find("attr"); attr_it != entry->end() && attr_it->second.IsBytes()) {
+                if (const auto attr_it = entry->find("attr");
+                    attr_it != entry->end() && attr_it->second.IsBytes()) {
                     is_pad = attr_it->second.AsBytes()->find('p') != std::string::npos;
                 }
 
@@ -233,8 +237,7 @@ struct V2TreeFile {
                     .offset = running_offset,
                     .is_pad = is_pad,
                     .pieces_root = std::nullopt,
-                    .first_piece = static_cast<std::uint32_t>(running_offset / meta.piece_length)
-                });
+                    .first_piece = static_cast<std::uint32_t>(running_offset / meta.piece_length)});
                 running_offset += ulen;
             }
             meta.total_length = running_offset;
@@ -242,11 +245,13 @@ struct V2TreeFile {
             return MakeError(ErrorCode::ParseError, "Torrent info missing 'length' and 'files'");
         }
 
-        const std::uint64_t expected_pieces = meta.total_length == 0ULL
-            ? 0ULL
-            : (meta.total_length + meta.piece_length - 1ULL) / meta.piece_length;
+        const std::uint64_t expected_pieces =
+            meta.total_length == 0ULL
+                ? 0ULL
+                : (meta.total_length + meta.piece_length - 1ULL) / meta.piece_length;
         if (expected_pieces != meta.piece_hashes.size()) {
-            return MakeError(ErrorCode::ParseError, "Torrent 'pieces' count does not match total length");
+            return MakeError(ErrorCode::ParseError,
+                             "Torrent 'pieces' count does not match total length");
         }
         meta.total_pieces = static_cast<std::uint32_t>(meta.piece_hashes.size());
     }
@@ -257,9 +262,11 @@ struct V2TreeFile {
         bool single_file_tree = false;
         if (tree.size() == 1U) {
             const auto& [k, v] = *tree.begin();
-            if (k == meta.name && v.IsDict() && v.AsDict()->contains("") && v.AsDict()->size() == 1U) {
+            if (k == meta.name && v.IsDict() && v.AsDict()->contains("") &&
+                v.AsDict()->size() == 1U) {
                 single_file_tree = true;
-                if (auto r = WalkFileTree(*v.AsDict(), std::filesystem::path(meta.name), v2_files); !r) {
+                if (auto r = WalkFileTree(*v.AsDict(), std::filesystem::path(meta.name), v2_files);
+                    !r) {
                     return std::unexpected(r.error());
                 }
             }
@@ -282,19 +289,22 @@ struct V2TreeFile {
                 }
             }
             if (v1_by_path.size() != v2_files.size()) {
-                return MakeError(ErrorCode::ParseError, "Hybrid torrent v1 and v2 file counts differ");
+                return MakeError(ErrorCode::ParseError,
+                                 "Hybrid torrent v1 and v2 file counts differ");
             }
             for (const auto& vf : v2_files) {
                 const auto it = v1_by_path.find(vf.relative_path.generic_string());
                 if (it == v1_by_path.end()) {
-                    return MakeError(ErrorCode::ParseError, "Hybrid torrent file missing from v1 list");
+                    return MakeError(ErrorCode::ParseError,
+                                     "Hybrid torrent file missing from v1 list");
                 }
                 auto& target = meta.files[it->second];
                 if (target.length != vf.length) {
                     return MakeError(ErrorCode::ParseError, "Hybrid torrent file length mismatch");
                 }
                 if (target.length > 0U && (target.offset % meta.piece_length) != 0ULL) {
-                    return MakeError(ErrorCode::ParseError, "Hybrid torrent non-empty file is not piece-aligned");
+                    return MakeError(ErrorCode::ParseError,
+                                     "Hybrid torrent non-empty file is not piece-aligned");
                 }
                 target.pieces_root = vf.pieces_root;
                 target.first_piece = static_cast<std::uint32_t>(target.offset / meta.piece_length);
@@ -304,17 +314,16 @@ struct V2TreeFile {
             meta.version = TorrentVersion::V2;
             std::uint32_t running_piece = 0;
             for (const auto& vf : v2_files) {
-                const std::uint64_t fpieces = vf.length == 0U
-                    ? 0ULL
-                    : (vf.length + meta.piece_length - 1ULL) / meta.piece_length;
+                const std::uint64_t fpieces =
+                    vf.length == 0U ? 0ULL
+                                    : (vf.length + meta.piece_length - 1ULL) / meta.piece_length;
                 meta.files.push_back(TorrentFileEntry{
                     .relative_path = vf.relative_path,
                     .length = vf.length,
                     .offset = static_cast<std::uint64_t>(running_piece) * meta.piece_length,
                     .is_pad = false,
                     .pieces_root = vf.pieces_root,
-                    .first_piece = running_piece
-                });
+                    .first_piece = running_piece});
                 running_piece += static_cast<std::uint32_t>(fpieces);
             }
             meta.total_pieces = running_piece;
@@ -355,7 +364,8 @@ std::uint32_t TorrentMeta::PieceSize(std::uint32_t index) const noexcept {
             return 0U;
         }
         const auto& f = files[*fidx];
-        const std::uint64_t local_off = static_cast<std::uint64_t>(index - f.first_piece) * piece_length;
+        const std::uint64_t local_off =
+            static_cast<std::uint64_t>(index - f.first_piece) * piece_length;
         if (local_off >= f.length) {
             return 0U;
         }
@@ -422,9 +432,7 @@ std::string ToHex(std::span<const std::byte> bytes) {
     return out;
 }
 
-std::string TorrentMeta::InfoHashHex() const {
-    return ToHex(info_hash);
-}
+std::string TorrentMeta::InfoHashHex() const { return ToHex(info_hash); }
 
 std::string TorrentMeta::InfoHashV2Hex() const {
     return info_hash_v2 ? ToHex(*info_hash_v2) : std::string{};
@@ -492,7 +500,8 @@ Result<TorrentMeta> ParseTorrentBytes(std::span<const std::byte> data) {
                 }
             }
             if (!already_listed) {
-                meta->tracker_tiers.insert(meta->tracker_tiers.begin(), std::vector<std::string>{*ann});
+                meta->tracker_tiers.insert(meta->tracker_tiers.begin(),
+                                           std::vector<std::string>{*ann});
             }
         }
     }
@@ -558,10 +567,8 @@ Result<TorrentMeta> ParseTorrentBytes(std::span<const std::byte> data) {
 
 Result<std::vector<std::byte>> ExportTorrentBytes(const TorrentMeta& meta) {
     if (meta.raw_info_bytes.empty()) {
-        return MakeError(
-            ErrorCode::InvalidArgument,
-            "Cannot export .torrent before metadata has been resolved"
-        );
+        return MakeError(ErrorCode::InvalidArgument,
+                         "Cannot export .torrent before metadata has been resolved");
     }
 
     std::vector<std::byte> out;
@@ -597,7 +604,8 @@ Result<std::vector<std::byte>> ExportTorrentBytes(const TorrentMeta& meta) {
     if (!announce_list.empty()) {
         append_key_val("announce-list", BencodeValue{std::move(announce_list)});
     }
-    append_key_val("created by", BencodeValue{std::string("Harbour/0.0.1")});
+    append_key_val("created by",
+                   BencodeValue{std::string("Harbour/") + std::string(CoreVersion())});
 
     {
         const auto info_k = EncodeBencode(BencodeValue{std::string("info")});
@@ -613,10 +621,8 @@ Result<std::vector<std::byte>> ExportTorrentBytes(const TorrentMeta& meta) {
             for (const auto& h : hashes) {
                 raw.append(reinterpret_cast<const char*>(h.data()), 32U);
             }
-            pl.emplace(
-                std::string(reinterpret_cast<const char*>(root.data()), 32U),
-                BencodeValue{std::move(raw)}
-            );
+            pl.emplace(std::string(reinterpret_cast<const char*>(root.data()), 32U),
+                       BencodeValue{std::move(raw)});
         }
         append_key_val("piece layers", BencodeValue{std::move(pl)});
     }

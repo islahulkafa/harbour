@@ -28,10 +28,11 @@ void DrawPieceHeatmap(SkCanvas* canvas, SkRect rect, const std::vector<bool>& ha
         const std::string cap = have_pieces.empty()
                                     ? "Pieces pending"
                                     : std::format("Pieces {} / {}", have_total, have_pieces.size());
+        const float cap_w =
+            rect.width() >= 220.0F ? std::min(rect.width() * 0.45F, 130.0F) : rect.width();
         DrawTextBox(canvas, cap, *label_font, palette.text_muted,
-                    SkRect::MakeXYWH(rect.left(), rect.top(), rect.width() * 0.52F, 16.0F),
-                    TextAlign::Left, true);
-        if (rect.width() >= 220.0F) {
+                    SkRect::MakeXYWH(rect.left(), rect.top(), cap_w, 16.0F), TextAlign::Left, true);
+        if (rect.width() >= 260.0F) {
             float rx = rect.right();
             auto draw_key = [&](std::string_view text, ColorRgba col) {
                 const float tw =

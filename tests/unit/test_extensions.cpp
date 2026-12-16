@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "bencode/bencode.hpp"
+#include "core/version.hpp"
 #include "crypto/sha1.hpp"
 #include "peer/extension_protocol.hpp"
 #include "platform/endpoint.hpp"
@@ -19,6 +20,7 @@ TEST(ExtensionProtocolTest, EncodesAndParsesBep10HandshakeRespectingPrivateFlag)
     EXPECT_TRUE(parsed_pub->ut_pex_id.has_value());
     EXPECT_EQ(parsed_pub->metadata_size, 32768U);
     EXPECT_EQ(parsed_pub->listen_port, 51413U);
+    EXPECT_EQ(parsed_pub->client_version, "Harbour " + std::string(harbour::CoreVersion()));
 
     // BEP 27: private=1 MUST suppress ut_pex from extended handshake
     const auto priv_hs = harbour::EncodeExtendedHandshake(51413, 32768, true, true);

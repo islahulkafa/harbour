@@ -57,6 +57,12 @@ std::vector<std::byte> EncodeResumeData(const ResumeData& resume) {
     dict.emplace("downloaded", BencodeValue{static_cast<std::int64_t>(resume.downloaded_bytes)});
     dict.emplace("paused", BencodeValue{std::int64_t{resume.paused ? 1 : 0}});
     dict.emplace("sequential", BencodeValue{std::int64_t{resume.sequential ? 1 : 0}});
+    if (resume.added_unix_time > 0) {
+        dict.emplace("added_unix_time", BencodeValue{resume.added_unix_time});
+    }
+    if (resume.completed_unix_time > 0) {
+        dict.emplace("completed_unix_time", BencodeValue{resume.completed_unix_time});
+    }
     dict.emplace("saved_time", BencodeValue{resume.saved_unix_time});
 
     BencodeList trs;
@@ -196,6 +202,13 @@ Result<ResumeData> DecodeResumeData(std::span<const std::byte> data) {
     }
     if (const auto it = dict->find("saved_time"); it != dict->end() && it->second.IsInt()) {
         out.saved_unix_time = *it->second.AsInt();
+    }
+    if (const auto it = dict->find("added_unix_time"); it != dict->end() && it->second.IsInt()) {
+        out.added_unix_time = std::max<std::int64_t>(0, *it->second.AsInt());
+    }
+    if (const auto it = dict->find("completed_unix_time");
+        it != dict->end() && it->second.IsInt()) {
+        out.completed_unix_time = std::max<std::int64_t>(0, *it->second.AsInt());
     }
     if (const auto it = dict->find("trackers"); it != dict->end() && it->second.IsList()) {
         for (const auto& elem : *it->second.AsList()) {

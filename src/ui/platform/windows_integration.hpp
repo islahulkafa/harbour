@@ -27,11 +27,16 @@ public:
     SingleInstanceGuard(SingleInstanceGuard&&) = delete;
     SingleInstanceGuard& operator=(SingleInstanceGuard&&) = delete;
 
-    [[nodiscard]] bool AcquireOrForward(std::span<const std::string> args) noexcept;
+    [[nodiscard]] bool AcquireOrForward(std::span<const std::string> args,
+                                        const std::wstring& instance_key = {}) noexcept;
 
 private:
     HANDLE mutex_{nullptr};
 };
+
+[[nodiscard]] std::wstring CurrentExecutableDir();
+[[nodiscard]] bool IsAutoStartEnabled(bool portable) noexcept;
+[[nodiscard]] bool SetAutoStartEnabled(bool enabled, bool minimized, bool portable) noexcept;
 
 [[nodiscard]] bool SystemPrefersDarkTheme() noexcept;
 [[nodiscard]] bool AreShellAssociationsRegistered() noexcept;

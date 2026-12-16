@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "crypto/error.hpp"
+#include "ui/layout/table_model.hpp"
 
 namespace harbour {
 
@@ -22,9 +23,9 @@ struct UiState {
     bool sidebar_visible{true};
     std::size_t sort_column{1};
     bool sort_ascending{true};
-    std::array<float, 12> custom_col_widths{};
-    std::array<bool, 12> visible_cols{true, true, true, true, true, true,
-                                      true, true, true, true, true, true};
+    std::array<float, kTableColumnCount> custom_col_widths{};
+    std::array<bool, kTableColumnCount> visible_cols{kDefaultVisibleColumns};
+    std::array<std::size_t, kTableColumnCount> column_order{kDefaultColumnOrder};
 };
 
 [[nodiscard]] std::vector<std::byte> EncodeUiState(const UiState& state);

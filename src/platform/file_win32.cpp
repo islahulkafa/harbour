@@ -17,9 +17,53 @@ namespace {
 [[nodiscard]] HANDLE ToWinHandle(void* ptr) noexcept {
     return ptr == nullptr ? INVALID_HANDLE_VALUE : static_cast<HANDLE>(ptr);
 }
+
+[[nodiscard]] std::string FormatWin32IoError(std::string_view op, DWORD err) {
+    if (err == ERROR_DISK_FULL || err == ERROR_HANDLE_DISK_FULL) {
+        return std::format("Disk full ({} failed, Win32 {})", op, err);
+    }
+    return std::format("{} failed (Win32 {})", op, err);
+}
 #endif
 
 } // namespace
+
+std::optional<DiskSpaceInfo> QueryDiskSpace(const std::filesystem::path& path) noexcept {
+#ifdef _WIN32
+    std::error_code ec;
+    std::filesystem::path probe = path;
+    if (probe.empty()) {
+        probe = std::filesystem::current_path(ec);
+    } else if (probe.is_relative()) {
+        const auto abs = std::filesystem::absolute(probe, ec);
+        if (!ec && !abs.empty()) {
+            probe = abs;
+        }
+    }
+    while (!probe.empty() && !std::filesystem::exists(probe, ec)) {
+        const auto parent = probe.parent_path();
+        if (parent == probe) {
+            break;
+        }
+        probe = parent;
+    }
+    if (probe.empty()) {
+        return std::nullopt;
+    }
+    if (!std::filesystem::is_directory(probe, ec) && probe.has_parent_path()) {
+        probe = probe.parent_path();
+    }
+    ULARGE_INTEGER avail{};
+    ULARGE_INTEGER total{};
+    if (GetDiskFreeSpaceExW(probe.c_str(), &avail, &total, nullptr) == FALSE) {
+        return std::nullopt;
+    }
+    return DiskSpaceInfo{avail.QuadPart, total.QuadPart};
+#else
+    (void)path;
+    return std::nullopt;
+#endif
+}
 
 NativeFile::~NativeFile() noexcept { Close(); }
 
@@ -99,8 +143,7 @@ Result<void> NativeFile::SetLength(std::uint64_t size) {
                          std::format("SetFilePointerEx failed (Win32 {})", GetLastError()));
     }
     if (SetEndOfFile(ToWinHandle(handle_)) == FALSE) {
-        return MakeError(ErrorCode::IoError,
-                         std::format("SetEndOfFile failed (Win32 {})", GetLastError()));
+        return MakeError(ErrorCode::IoError, FormatWin32IoError("SetEndOfFile", GetLastError()));
     }
     return {};
 }
@@ -153,8 +196,7 @@ Result<std::size_t> NativeFile::WriteAt(std::uint64_t offset, std::span<const st
     DWORD bytes_written = 0;
     if (WriteFile(ToWinHandle(handle_), data.data(), static_cast<DWORD>(data.size()),
                   &bytes_written, &ov) == FALSE) {
-        return MakeError(ErrorCode::IoError,
-                         std::format("WriteFile failed (Win32 {})", GetLastError()));
+        return MakeError(ErrorCode::IoError, FormatWin32IoError("WriteFile", GetLastError()));
     }
     return static_cast<std::size_t>(bytes_written);
 }

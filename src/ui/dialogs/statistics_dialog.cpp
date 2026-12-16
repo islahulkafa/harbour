@@ -44,12 +44,12 @@ void StatisticsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
     const SkRect user_box = SkRect::MakeXYWH(body.left(), body.top(), body.width(), top_h);
     DrawGroupBox(canvas, user_box, "User Statistics", fonts.body, palette);
 
-    const float col_w = std::max(140.0F, (user_box.width() - 28.0F) * 0.5F);
+    const float col_w = std::max(140.0F, (user_box.width() - 36.0F) * 0.5F);
     auto draw_kv = [&](float x, float y, std::string_view k, std::string_view v, ColorRgba v_col) {
         DrawTextBox(canvas, k, fonts.small, palette.text_muted,
-                    SkRect::MakeXYWH(x, y, 136.0F, 18.0F));
+                    SkRect::MakeXYWH(x, y, 124.0F, 18.0F));
         DrawTextBox(canvas, v, fonts.small, v_col,
-                    SkRect::MakeXYWH(x + 138.0F, y, std::max(40.0F, col_w - 138.0F), 18.0F),
+                    SkRect::MakeXYWH(x + 126.0F, y, std::max(40.0F, col_w - 126.0F), 18.0F),
                     TextAlign::Left, true);
     };
 
@@ -143,10 +143,10 @@ void StatisticsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
     DrawClassicDialogFooter(canvas, win_w, win_h, palette);
     const auto [_, close_r] = ComputeDialogFooterButtons(win_w, win_h, 88.0F, 0.0F);
     close_btn_ = ToSkRect(close_r);
-    reset_btn_ =
-        SkRect::MakeXYWH(DialogMetrics::kMargin, close_btn_.top(), 116.0F, close_btn_.height());
-    DrawToolbarButton(canvas, reset_btn_, "Reset All-Time", fonts.body, palette, reset_hovered_,
-                      false, true);
+    reset_btn_ = SkRect::MakeXYWH(DialogMetrics::kMargin, close_btn_.top(),
+                                  confirm_reset_ ? 128.0F : 116.0F, close_btn_.height());
+    DrawToolbarButton(canvas, reset_btn_, confirm_reset_ ? "Confirm Reset?" : "Reset All-Time",
+                      fonts.body, palette, reset_hovered_, false, true, false, confirm_reset_);
     DrawToolbarButton(canvas, close_btn_, "Close", fonts.body, palette, close_hovered_, false, true,
                       true);
 }
@@ -170,7 +170,19 @@ bool StatisticsDialog::OnMouseDown(float x, float y) {
         return false;
     }
     if (reset_btn_.contains(x, y)) {
-        reset_requested_ = true;
+        if (!confirm_reset_) {
+            confirm_reset_ = true;
+        } else {
+            confirm_reset_ = false;
+            reset_requested_ = true;
+        }
+        return true;
+    }
+    if (confirm_reset_) {
+        confirm_reset_ = false;
+        if (close_btn_.contains(x, y)) {
+            Close();
+        }
         return true;
     }
     if (close_btn_.contains(x, y)) {

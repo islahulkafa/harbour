@@ -120,12 +120,14 @@ struct SessionSettings {
     ThemeMode theme_mode{ThemeMode::System};
     bool dark_theme{true};
     bool close_to_tray{false};
+    bool clipboard_magnet_watcher{false};
     bool prevent_sleep_while_downloading{true};
     bool default_auto_tmm{true};
     std::string bind_interface;
 };
 
 [[nodiscard]] std::vector<std::byte> EncodeSettings(const SessionSettings& settings);
-[[nodiscard]] Result<SessionSettings> DecodeSettings(std::span<const std::byte> data);
+[[nodiscard]] Result<SessionSettings> DecodeSettings(std::span<const std::byte> data,
+                                                     bool* secret_decrypt_failed = nullptr);
 
 } // namespace harbour

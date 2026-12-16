@@ -29,6 +29,15 @@ struct ThemePalette {
     ColorRgba text_muted;
     ColorRgba accent_primary;
     ColorRgba text_on_accent;
+    ColorRgba text_accent;
+    ColorRgba text_warning;
+    ColorRgba bg_destructive;
+    ColorRgba progress_downloading;
+    ColorRgba progress_seeding;
+    ColorRgba progress_warning;
+    ColorRgba progress_paused;
+    ColorRgba progress_error;
+    ColorRgba shadow_scrim;
     ColorRgba status_downloading;
     ColorRgba status_seeding;
     ColorRgba status_warning;

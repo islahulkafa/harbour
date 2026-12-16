@@ -301,9 +301,9 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
                                   m->length <= kBlockSize &&
                                   m->begin + m->length <= meta_->PieceSize(m->index);
         const bool have_piece = valid_bounds && picker_->HavePieces()[m->index];
-        const bool super_blocked =
-            super_seeding_ && state_ == TorrentState::Seeding && super_seeder_ &&
-            !super_seeder_->IsPieceAllowedForPeer(peer.Id(), m->index);
+        const bool super_blocked = super_seeding_ && state_ == TorrentState::Seeding &&
+                                   super_seeder_ &&
+                                   !super_seeder_->IsPieceAllowedForPeer(peer.Id(), m->index);
         if ((peer.am_choking && !allowed_while_choked) || !valid_bounds || !have_piece ||
             super_blocked) {
             if (peer.peer_supports_fast) {
@@ -514,7 +514,13 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
                         ShutdownAllPeers();
                         state_ = TorrentState::Paused;
                     } else {
-                        InitializeWithMeta(std::move(**done), {});
+                        TorrentMeta meta = std::move(**done);
+                        std::vector<FilePriority> initial_prios;
+                        if (!magnet_select_only_.empty()) {
+                            initial_prios =
+                                BuildFilePrioritiesFromMagnet(meta, magnet_select_only_);
+                        }
+                        InitializeWithMeta(std::move(meta), std::move(initial_prios));
                     }
                 } else if (peer.peer_ut_metadata_id.has_value()) {
                     const auto reqs = metadata_fetcher_->PickRequests(peer.Id(), 4U);

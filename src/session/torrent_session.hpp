@@ -134,6 +134,9 @@ public:
         info_hash_v1_ = v1_hash;
         info_hash_v2_ = v2_hash;
     }
+    void SetMagnetSelectOnly(std::vector<MagnetFileRange> ranges) {
+        magnet_select_only_ = std::move(ranges);
+    }
     void SetMetadataPreviewOnly(bool enabled) noexcept { metadata_preview_only_ = enabled; }
     [[nodiscard]] const std::optional<TorrentMeta>& PreviewMeta() const noexcept {
         return preview_meta_;
@@ -149,6 +152,8 @@ public:
     void ShutdownAllPeers();
 
 private:
+    void EnterSeeding() noexcept;
+    void HandleStorageFailure(const Error& err);
     void StartOutgoingConnections(std::size_t* global_half_open_budget = nullptr);
     void PumpVirtualTransports(std::chrono::steady_clock::time_point now,
                                std::uint16_t listen_port);
@@ -225,6 +230,8 @@ private:
     std::string category_;
     std::vector<std::string> tags_;
     std::uint32_t queue_position_{0};
+    std::int64_t added_unix_time_{0};
+    std::int64_t completed_unix_time_{0};
     std::uint64_t seeding_seconds_{0};
     double seeding_accum_sec_{0.0};
     double seed_ratio_override_{-1.0};
@@ -324,6 +331,7 @@ private:
     std::unordered_map<std::uint32_t, PendingBlockRecovery> pending_block_recovery_;
     std::unordered_map<std::uint64_t, OutboundBlockHashReq> outbound_block_hash_reqs_;
     std::uint64_t next_hash_req_tag_{1};
+    std::vector<MagnetFileRange> magnet_select_only_;
 };
 
 } // namespace harbour

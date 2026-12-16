@@ -142,6 +142,8 @@ bool D3D12SkiaBackend::Resize(int width, int height) {
     const HRESULT hr =
         swap_chain_->ResizeBuffers(kBufferCount, static_cast<UINT>(safe_w),
                                    static_cast<UINT>(safe_h), DXGI_FORMAT_R8G8B8A8_UNORM, 0);
+    width_ = safe_w;
+    height_ = safe_h;
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         return RecoverDevice();
     }
@@ -149,8 +151,6 @@ bool D3D12SkiaBackend::Resize(int width, int height) {
         return false;
     }
 
-    width_ = safe_w;
-    height_ = safe_h;
     return CreateSwapChainBuffers(width_, height_);
 }
 

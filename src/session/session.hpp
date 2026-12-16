@@ -118,6 +118,7 @@ public:
                              std::optional<std::uint64_t> upload_bps);
     void SetTorrentSeedingOverrides(TorrentId id, double ratio, std::int32_t time_minutes);
     void ClearLog();
+    void AppendLog(LogLevel level, LogCategory category, std::string message);
     void ResetLifetimeStats();
     void UpsertSearchIndexer(TorznabIndexerConfig config);
     void RemoveSearchIndexer(std::string id);
@@ -438,6 +439,9 @@ private:
     std::uint64_t cached_log_generation_{0};
     std::shared_ptr<const std::vector<LogEntry>> cached_log_entries_{
         std::make_shared<const std::vector<LogEntry>>()};
+    std::filesystem::path cached_disk_space_dir_;
+    std::optional<std::uint64_t> cached_download_dir_free_bytes_;
+    std::chrono::steady_clock::time_point last_disk_space_check_{};
     std::mutex notices_mutex_;
     std::vector<CompletionNotice> pending_notices_;
 

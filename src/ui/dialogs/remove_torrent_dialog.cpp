@@ -19,6 +19,7 @@ void RemoveTorrentDialog::Open(std::vector<TorrentId> ids, std::string summary_n
                                bool default_delete_files) {
     ids_ = std::move(ids);
     delete_files_ = default_delete_files;
+    focus_idx_ = default_delete_files ? 1 : 2;
     check_anim_.Snap(delete_files_ ? 1.0F : 0.0F);
     decision_.reset();
     if (ids_.size() <= 1U) {
@@ -78,6 +79,17 @@ void RemoveTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const
                       cancel_btn_.contains(mouse_x_, mouse_y_), false, true, false);
     DrawToolbarButton(canvas, remove_btn_, "Remove", fonts.body, palette,
                       remove_btn_.contains(mouse_x_, mouse_y_), false, true, false, true);
+
+    const SkRect focus_target =
+        focus_idx_ == 0 ? checkbox_rect_ : (focus_idx_ == 1 ? cancel_btn_ : remove_btn_);
+    SkRect fr = focus_target;
+    fr.outset(2.0F, 2.0F);
+    SkPaint fp;
+    fp.setAntiAlias(true);
+    fp.setStyle(SkPaint::kStroke_Style);
+    fp.setStrokeWidth(1.5F);
+    fp.setColor(ToSkColor(palette.accent_primary));
+    canvas->drawRRect(SkRRect::MakeRectXY(fr, 3.0F, 3.0F), fp);
 }
 
 bool RemoveTorrentDialog::OnMouseMove(float x, float y) {
@@ -128,12 +140,31 @@ bool RemoveTorrentDialog::OnKeyDown(std::uint32_t vk) {
         Close();
         return true;
     }
+    if (vk == VK_TAB) {
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        focus_idx_ = (focus_idx_ + (shift ? 2 : 1)) % 3;
+        return true;
+    }
+    if (vk == VK_LEFT || vk == VK_RIGHT) {
+        focus_idx_ = (focus_idx_ == 1) ? 2 : 1;
+        return true;
+    }
     if (vk == VK_SPACE) {
-        delete_files_ = !delete_files_;
+        if (focus_idx_ == 0) {
+            delete_files_ = !delete_files_;
+        } else if (focus_idx_ == 1) {
+            Close();
+        } else {
+            Confirm();
+        }
         return true;
     }
     if (vk == VK_RETURN) {
-        Confirm();
+        if (focus_idx_ == 1) {
+            Close();
+        } else {
+            Confirm();
+        }
         return true;
     }
     return false;

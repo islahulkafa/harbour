@@ -68,7 +68,7 @@ void DrawDropdownTrigger(SkCanvas* canvas, SkRect rect, std::string_view selecte
                          bool enabled = true);
 
 void DrawDropdownPopup(SkCanvas* canvas, const DropdownState& state, float mouse_x, float mouse_y,
-                       const SkFont& font, const ThemePalette& palette);
+                       const SkFont& font, const ThemePalette& palette, int highlighted_index = -1);
 
 [[nodiscard]] inline SkRect SearchInputClearRect(SkRect rect) noexcept {
     return ToSkRect(
@@ -126,7 +126,7 @@ void DrawTabBar(SkCanvas* canvas, SkRect rect, std::span<const std::string_view>
 
 void DrawCheckbox(SkCanvas* canvas, SkRect rect, bool checked, std::string_view label,
                   const SkFont& font, const ThemePalette& palette, float check_t = -1.0F,
-                  bool indeterminate = false);
+                  bool indeterminate = false, bool on_selected = false);
 
 void DrawProgressBar(SkCanvas* canvas, SkRect rect, double progress, ColorRgba fill_color,
                      const SkFont& font, const ThemePalette& palette, bool show_label = true);
@@ -144,6 +144,7 @@ struct ContextMenuItem {
     bool checkable{false};
     bool checked{false};
     bool destructive{false};
+    bool enabled{true};
     std::optional<IconId> icon;
     SkRect rect{};
     AnimatedFloat check_anim{};
@@ -178,10 +179,11 @@ struct ContextMenuItem {
 
 void LayoutContextMenu(std::vector<ContextMenuItem>& items, SkRect& out_menu_rect, float anchor_x,
                        float anchor_y, float viewport_w, float viewport_h, const SkFont& font,
-                       float min_width = 200.0F);
+                       float min_width = 200.0F, float* out_content_h = nullptr);
 
 void DrawContextMenu(SkCanvas* canvas, SkRect menu_rect, std::span<const ContextMenuItem> items,
                      float mouse_x, float mouse_y, const SkFont& font, const ThemePalette& palette,
-                     float reveal_t = 1.0F);
+                     float reveal_t = 1.0F, float scroll_y = 0.0F, float content_h = 0.0F,
+                     int highlighted_index = -1);
 
 } // namespace harbour

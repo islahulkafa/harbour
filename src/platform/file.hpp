@@ -3,11 +3,22 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <span>
 
 #include "crypto/error.hpp"
 
 namespace harbour {
+
+struct DiskSpaceInfo {
+    std::uint64_t available_bytes{0};
+    std::uint64_t total_bytes{0};
+};
+
+/// Queries available and total bytes on the volume containing `path` (walking up to the nearest
+/// existing ancestor directory if `path` does not yet exist).
+[[nodiscard]] std::optional<DiskSpaceInfo>
+QueryDiskSpace(const std::filesystem::path& path) noexcept;
 
 class NativeFile {
 public:

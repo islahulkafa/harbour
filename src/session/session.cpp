@@ -401,7 +401,7 @@ void Session::ApplyNetworkSettings(bool force_rebind_sockets) {
                 }
             };
             auto on_dht_scrape = [this](const InfoHash& hash, std::uint32_t seeders,
-                                       std::uint32_t leechers) {
+                                        std::uint32_t leechers) {
                 if (auto* ts = FindTorrentByHash(hash, true); ts != nullptr && !ts->IsPrivate()) {
                     ts->OnDhtScrape(seeders, leechers);
                 }
@@ -673,6 +673,10 @@ Result<TorrentId> Session::AddTorrentMeta(TorrentMeta meta, std::filesystem::pat
                                  .auto_tmm = use_auto_tmm,
                                  .start_paused = start_paused});
     return id;
+}
+
+void Session::AppendLog(LogLevel level, LogCategory category, std::string message) {
+    log_.Append(level, category, std::move(message));
 }
 
 Result<TorrentId> Session::AddMagnet(std::string_view magnet_uri, std::filesystem::path save_path,
@@ -1255,6 +1259,17 @@ void Session::PublishSnapshot() {
     if (disk_) {
         next->disk_stats = disk_->GetStats();
     }
+    const auto now_tp = std::chrono::steady_clock::now();
+    if (cached_disk_space_dir_ != settings_.download_dir ||
+        last_disk_space_check_.time_since_epoch().count() == 0 ||
+        now_tp - last_disk_space_check_ >= std::chrono::seconds(5)) {
+        cached_disk_space_dir_ = settings_.download_dir;
+        last_disk_space_check_ = now_tp;
+        const auto info = QueryDiskSpace(settings_.download_dir);
+        cached_download_dir_free_bytes_ =
+            info ? std::optional<std::uint64_t>{info->available_bytes} : std::nullopt;
+    }
+    next->download_dir_free_bytes = cached_download_dir_free_bytes_;
     const std::uint64_t log_gen = log_.Generation();
     if (log_gen != cached_log_generation_) {
         cached_log_entries_ = std::make_shared<const std::vector<LogEntry>>(log_.Entries());
@@ -1528,8 +1543,9 @@ void Session::ReactorLoop(std::stop_token stop_token) {
                 }
                 if (const auto* magnet = std::get_if<std::string>(&*dl.target)) {
                     if (!ParseMagnetUri(*magnet)) {
-                        log_.Append(LogLevel::Warning, LogCategory::Session,
-                                    std::format("RSS item '{}' returned an invalid magnet", dl.guid));
+                        log_.Append(
+                            LogLevel::Warning, LogCategory::Session,
+                            std::format("RSS item '{}' returned an invalid magnet", dl.guid));
                         revert_failed_rss_article(dl.feed_url, dl.guid);
                     } else {
                         IngestRssTarget(dl.feed_url, dl.guid, *magnet, dl.category, dl.save_path,

@@ -88,12 +88,14 @@ void CreateTorrentDialog::Open() {
         error_text_.clear();
         submission_.reset();
     }
-    open_ = true;
+    dropdown_.Close();
+    open_.store(true);
 }
 
 void CreateTorrentDialog::Close() noexcept {
     CancelBuild();
-    open_ = false;
+    dropdown_.Close();
+    open_.store(false);
 }
 
 void CreateTorrentDialog::CancelBuild() noexcept {
@@ -146,9 +148,10 @@ void CreateTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const
 
     // 2. Settings & Trackers GroupBox
     const SkRect cfg_box = SkRect::MakeXYWH(
-        body.left(), src_box.bottom() + DialogMetrics::kSectionGap, body.width(), 202.0F);
+        body.left(), src_box.bottom() + DialogMetrics::kSectionGap, body.width(), 210.0F);
     DrawGroupBox(canvas, cfg_box, "Settings & Trackers", fonts.body, palette);
     y = cfg_box.top() + DialogMetrics::kGroupTopOffset;
+    const bool inputs_enabled = !building_.load();
 
     const float col_half_w = (iw - 12.0F) * 0.5F;
     DrawTextBox(canvas, "Piece size", fonts.small, palette.text_secondary,
@@ -174,21 +177,24 @@ void CreateTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const
                 SkRect::MakeXYWH(ix, y, iw, 16.0F));
     y += 18.0F;
     trackers_rect_ = SkRect::MakeXYWH(ix, y, iw, DialogMetrics::kInputH);
-    DrawSearchInput(canvas, trackers_rect_, trackers_input_, fonts.body, palette, cursor_visible);
+    DrawSearchInput(canvas, trackers_rect_, trackers_input_, fonts.body, palette, cursor_visible,
+                    false, inputs_enabled);
     y += DialogMetrics::kInputH + 6.0F;
 
     DrawTextBox(canvas, "WebSeeds (BEP 19 HTTP/HTTPS)", fonts.small, palette.text_secondary,
                 SkRect::MakeXYWH(ix, y, iw, 16.0F));
     y += 18.0F;
     webseeds_rect_ = SkRect::MakeXYWH(ix, y, iw, DialogMetrics::kInputH);
-    DrawSearchInput(canvas, webseeds_rect_, webseeds_input_, fonts.body, palette, cursor_visible);
+    DrawSearchInput(canvas, webseeds_rect_, webseeds_input_, fonts.body, palette, cursor_visible,
+                    false, inputs_enabled);
     y += DialogMetrics::kInputH + 6.0F;
 
     DrawTextBox(canvas, "Comment", fonts.small, palette.text_secondary,
                 SkRect::MakeXYWH(ix, y, iw, 16.0F));
     y += 18.0F;
     comment_rect_ = SkRect::MakeXYWH(ix, y, iw, DialogMetrics::kInputH);
-    DrawSearchInput(canvas, comment_rect_, comment_input_, fonts.body, palette, cursor_visible);
+    DrawSearchInput(canvas, comment_rect_, comment_input_, fonts.body, palette, cursor_visible,
+                    false, inputs_enabled);
 
     // 3. Options GroupBox
     const SkRect opt_box = SkRect::MakeLTRB(
@@ -271,8 +277,8 @@ bool CreateTorrentDialog::OnMouseMove(float x, float y) {
     }
     mouse_x_ = x;
     mouse_y_ = y;
-    for (TextInputState* inp : std::array<TextInputState*, 4>{
-             &source_input_, &trackers_input_, &webseeds_input_, &comment_input_}) {
+    for (TextInputState* inp : std::array<TextInputState*, 4>{&source_input_, &trackers_input_,
+                                                              &webseeds_input_, &comment_input_}) {
         const SkRect r = (inp == &source_input_)     ? source_rect_
                          : (inp == &trackers_input_) ? trackers_rect_
                          : (inp == &webseeds_input_) ? webseeds_rect_
@@ -330,11 +336,11 @@ bool CreateTorrentDialog::OnMouseDown(
         }
     }
 
-    for (const auto& [inp, r] : std::array<std::pair<TextInputState*, SkRect>, 4>{
-             {{&source_input_, source_rect_},
-              {&trackers_input_, trackers_rect_},
-              {&webseeds_input_, webseeds_rect_},
-              {&comment_input_, comment_rect_}}}) {
+    for (const auto& [inp, r] :
+         std::array<std::pair<TextInputState*, SkRect>, 4>{{{&source_input_, source_rect_},
+                                                            {&trackers_input_, trackers_rect_},
+                                                            {&webseeds_input_, webseeds_rect_},
+                                                            {&comment_input_, comment_rect_}}}) {
         if (r.contains(x, y)) {
             const bool keep_focus = inp->focused;
             if (!keep_focus) {
@@ -419,6 +425,7 @@ bool CreateTorrentDialog::OnMouseDown(
         StartBuild(std::move(*out));
         return true;
     }
+    BlurAll();
     return true;
 }
 
@@ -506,7 +513,7 @@ void CreateTorrentDialog::StartBuild(std::filesystem::path out_path) {
                                                   .start_seeding = seed_now};
         }
         building_.store(false);
-        open_ = false;
+        open_.store(false);
         if (wake_cb_) {
             wake_cb_();
         }
@@ -514,7 +521,8 @@ void CreateTorrentDialog::StartBuild(std::filesystem::path out_path) {
 }
 
 bool CreateTorrentDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
-                                    const std::function<std::string()>& get_clipboard) {
+                                    const std::function<std::string()>& get_clipboard,
+                                    const std::function<void(std::string_view)>& set_clipboard) {
     if (!open_) {
         return false;
     }
@@ -529,6 +537,11 @@ bool CreateTorrentDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
     if (building_.load()) {
         return true;
     }
+    if (vk == VK_RETURN && !source_input_.text.empty()) {
+        std::scoped_lock lock(result_mutex_);
+        error_text_.clear();
+        return true;
+    }
     if (vk == VK_TAB) {
         std::array<TextInputState*, 4> fields{&source_input_, &trackers_input_, &webseeds_input_,
                                               &comment_input_};
@@ -539,7 +552,13 @@ bool CreateTorrentDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
     if (active == nullptr) {
         return true;
     }
-    (void)HandleTextInputKey(*active, vk, ctrl, shift, TextInputKeyCallbacks{get_clipboard, {}});
+    bool modified = false;
+    (void)HandleTextInputKey(*active, vk, ctrl, shift,
+                             TextInputKeyCallbacks{get_clipboard, set_clipboard}, &modified);
+    if (modified) {
+        std::scoped_lock lock(result_mutex_);
+        error_text_.clear();
+    }
     return true;
 }
 
@@ -549,6 +568,8 @@ bool CreateTorrentDialog::OnChar(std::uint32_t codepoint) {
     }
     if (TextInputState* active = FocusedInput(); active != nullptr) {
         active->InsertChar(codepoint);
+        std::scoped_lock lock(result_mutex_);
+        error_text_.clear();
     }
     return true;
 }

@@ -71,6 +71,8 @@ bool SettingsDialog::OnMouseMove(float x, float y) {
     }
     mouse_x_ = x;
     mouse_y_ = y;
+    hovered_tooltip_.reset();
+    tooltip_changed_ = false;
     for (const auto& [inp, r] : std::array<std::pair<TextInputState*, SkRect>, 21>{
              {{&save_dir_input_, save_rect_},
               {&inc_dir_input_, inc_dir_rect_},
@@ -121,6 +123,7 @@ bool SettingsDialog::OnMouseMove(float x, float y) {
                           next_tip->rect.y == hovered_tooltip_->rect.y;
     if (!same_tip) {
         hovered_tooltip_ = std::move(next_tip);
+        tooltip_changed_ = true;
         if (hovered_tooltip_.has_value()) {
             tooltip_hover_since_ = std::chrono::steady_clock::now();
         }
@@ -162,18 +165,19 @@ CursorShape SettingsDialog::CursorForPoint(float x, float y) const noexcept {
         cancel_btn_.contains(x, y) || browse_btn_.contains(x, y) ||
         (inc_on && inc_browse_btn_.contains(x, y)) || use_inc_dir_box_.contains(x, y) ||
         append_hb_box_.contains(x, y) || default_auto_tmm_box_.contains(x, y) ||
+        auto_start_box_.contains(x, y) || clipboard_box_.contains(x, y) ||
         notify_complete_box_.contains(x, y) || prevent_sleep_box_.contains(x, y) ||
         theme_btn_.contains(x, y) || tray_box_.contains(x, y) || assoc_btn_.contains(x, y) ||
         transport_btn_.contains(x, y) || bind_iface_btn_.contains(x, y) ||
         dht_box_.contains(x, y) || pex_box_.contains(x, y) || lsd_box_.contains(x, y) ||
         upnp_box_.contains(x, y) || sched_enabled_box_.contains(x, y) ||
         (sched_on && sched_days_btn_.contains(x, y)) || watch_browse_btn_.contains(x, y) ||
-        watch_add_btn_.contains(x, y) ||
+        (!watch_dir_input_.text.empty() && watch_add_btn_.contains(x, y)) ||
         (selected_watch_.has_value() && watch_remove_btn_.contains(x, y)) ||
-        watch_list_rect_.contains(x, y) || run_ext_cmd_box_.contains(x, y) ||
-        queue_enabled_box_.contains(x, y) || enc_btn_.contains(x, y) ||
-        proxy_enabled_box_.contains(x, y) || proxy_leak_box_.contains(x, y) ||
-        ip_filter_enabled_box_.contains(x, y) ||
+        (!draft_.watch_folders.empty() && watch_list_rect_.contains(x, y)) ||
+        run_ext_cmd_box_.contains(x, y) || queue_enabled_box_.contains(x, y) ||
+        enc_btn_.contains(x, y) || proxy_enabled_box_.contains(x, y) ||
+        proxy_leak_box_.contains(x, y) || ip_filter_enabled_box_.contains(x, y) ||
         (ip_on &&
          (ip_filter_trackers_box_.contains(x, y) || ip_filter_browse_btn_.contains(x, y))) ||
         (!draft_.banned_ips.empty() && clear_banned_btn_.contains(x, y))) {
@@ -192,12 +196,15 @@ bool SettingsDialog::OnMouseDown(
     }
     mouse_x_ = x;
     mouse_y_ = y;
+    hovered_tooltip_.reset();
+    tooltip_changed_ = false;
 
     if (dropdown_.open) {
         const bool on_same_trigger = (dropdown_.id == 1 && theme_btn_.contains(x, y)) ||
                                      (dropdown_.id == 2 && sched_days_btn_.contains(x, y)) ||
                                      (dropdown_.id == 3 && transport_btn_.contains(x, y)) ||
-                                     (dropdown_.id == 4 && enc_btn_.contains(x, y));
+                                     (dropdown_.id == 4 && enc_btn_.contains(x, y)) ||
+                                     (dropdown_.id == 5 && bind_iface_btn_.contains(x, y));
         if (on_same_trigger) {
             dropdown_.Close();
             return true;
@@ -239,6 +246,28 @@ bool SettingsDialog::OnMouseDown(
         return true;
     }
 
+    const auto is_input_enabled = [this](const TextInputState* inp) -> bool {
+        if (inp == &inc_dir_input_) {
+            return draft_.storage_staging.use_incomplete_dir;
+        }
+        if (inp == &sched_start_input_ || inp == &sched_end_input_) {
+            return draft_.alt_speed.schedule_enabled;
+        }
+        if (inp == &ext_cmd_input_) {
+            return draft_.completion.run_external_command;
+        }
+        if (inp == &queue_dl_input_ || inp == &queue_ul_input_ || inp == &queue_total_input_) {
+            return draft_.queue.enabled;
+        }
+        if (inp == &proxy_host_input_ || inp == &proxy_port_input_ || inp == &proxy_user_input_) {
+            return draft_.proxy.enabled;
+        }
+        if (inp == &ip_filter_path_input_) {
+            return draft_.ip_filter.enabled;
+        }
+        return true;
+    };
+
     for (const auto& [inp, r] : std::array<std::pair<TextInputState*, SkRect>, 21>{
              {{&save_dir_input_, save_rect_},
               {&inc_dir_input_, inc_dir_rect_},
@@ -261,7 +290,7 @@ bool SettingsDialog::OnMouseDown(
               {&queue_total_input_, queue_total_rect_},
               {&seed_ratio_input_, seed_ratio_rect_},
               {&seed_time_input_, seed_time_rect_}}}) {
-        if (r.contains(x, y)) {
+        if (r.contains(x, y) && is_input_enabled(inp)) {
             if (!inp->focused) {
                 BlurAllInputs();
             }
@@ -270,7 +299,7 @@ bool SettingsDialog::OnMouseDown(
             }
         }
     }
-    if (proxy_pass_rect_.contains(x, y)) {
+    if (proxy_pass_rect_.contains(x, y) && draft_.proxy.enabled) {
         BlurAllInputs();
         proxy_pass_input_.Focus();
         return true;
@@ -285,7 +314,8 @@ bool SettingsDialog::OnMouseDown(
         }
         return true;
     }
-    if (inc_browse_btn_.contains(x, y) && pick_folder) {
+    if (inc_browse_btn_.contains(x, y) && draft_.storage_staging.use_incomplete_dir &&
+        pick_folder) {
         if (auto dir = pick_folder()) {
             inc_dir_input_.SetText(dir->string());
         }
@@ -360,7 +390,7 @@ bool SettingsDialog::OnMouseDown(
         draft_.completion.run_external_command = !draft_.completion.run_external_command;
         return true;
     }
-    if (ip_filter_browse_btn_.contains(x, y) && pick_filter_file) {
+    if (ip_filter_browse_btn_.contains(x, y) && draft_.ip_filter.enabled && pick_filter_file) {
         if (auto file = pick_filter_file()) {
             ip_filter_path_input_.SetText(file->string());
         }
@@ -439,6 +469,14 @@ bool SettingsDialog::OnMouseDown(
         draft_.default_auto_tmm = !draft_.default_auto_tmm;
         return true;
     }
+    if (auto_start_box_.contains(x, y)) {
+        auto_start_ = !auto_start_;
+        return true;
+    }
+    if (clipboard_box_.contains(x, y)) {
+        draft_.clipboard_magnet_watcher = !draft_.clipboard_magnet_watcher;
+        return true;
+    }
     if (prevent_sleep_box_.contains(x, y)) {
         draft_.prevent_sleep_while_downloading = !draft_.prevent_sleep_while_downloading;
         return true;
@@ -447,7 +485,7 @@ bool SettingsDialog::OnMouseDown(
         draft_.proxy.enabled = !draft_.proxy.enabled;
         return true;
     }
-    if (proxy_leak_box_.contains(x, y)) {
+    if (proxy_leak_box_.contains(x, y) && draft_.proxy.enabled) {
         draft_.proxy.strict_leak_guard = !draft_.proxy.strict_leak_guard;
         return true;
     }
@@ -455,7 +493,7 @@ bool SettingsDialog::OnMouseDown(
         draft_.ip_filter.enabled = !draft_.ip_filter.enabled;
         return true;
     }
-    if (ip_filter_trackers_box_.contains(x, y)) {
+    if (ip_filter_trackers_box_.contains(x, y) && draft_.ip_filter.enabled) {
         draft_.ip_filter.filter_trackers = !draft_.ip_filter.filter_trackers;
         return true;
     }
@@ -478,6 +516,7 @@ bool SettingsDialog::OnMouseDown(
         TrySave();
         return true;
     }
+    BlurAllInputs();
     return true;
 }
 
@@ -530,10 +569,13 @@ void SettingsDialog::TrySave() {
 }
 
 bool SettingsDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
-                               const std::function<std::string()>& get_clipboard) {
+                               const std::function<std::string()>& get_clipboard,
+                               const std::function<void(std::string_view)>& set_clipboard) {
     if (!open_) {
         return false;
     }
+    hovered_tooltip_.reset();
+    tooltip_changed_ = false;
     if (vk == VK_ESCAPE) {
         if (dropdown_.open) {
             dropdown_.Close();
@@ -543,6 +585,16 @@ bool SettingsDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
         return true;
     }
     if (vk == VK_RETURN) {
+        if ((watch_dir_input_.focused || watch_cat_input_.focused) &&
+            !watch_dir_input_.text.empty()) {
+            draft_.watch_folders.push_back(
+                WatchFolderConfig{.watch_dir = std::filesystem::path(watch_dir_input_.text),
+                                  .category = watch_cat_input_.text,
+                                  .save_path = {}});
+            watch_dir_input_.SetText({});
+            watch_cat_input_.SetText({});
+            return true;
+        }
         TrySave();
         return true;
     }
@@ -585,14 +637,15 @@ bool SettingsDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
                 fields.push_back(&ip_filter_path_input_);
             }
         }
-        CycleTextInputFocus(fields, !shift);
+        CycleTextInputFocus(fields, shift);
         return true;
     }
     TextInputState* active = FocusedInput();
     if (active == nullptr) {
         return true;
     }
-    (void)HandleTextInputKey(*active, vk, ctrl, shift, TextInputKeyCallbacks{get_clipboard, {}});
+    (void)HandleTextInputKey(*active, vk, ctrl, shift,
+                             TextInputKeyCallbacks{get_clipboard, set_clipboard});
     return true;
 }
 
@@ -619,14 +672,12 @@ bool SettingsDialog::OnChar(std::uint32_t codepoint) {
 
 TextInputState* SettingsDialog::FocusedInput() noexcept {
     const std::array<TextInputState*, 22> all{
-        &save_dir_input_,       &inc_dir_input_,       &port_input_,
-        &dl_limit_input_,       &ul_limit_input_,      &alt_dl_input_,
-        &alt_ul_input_,         &sched_start_input_,   &sched_end_input_,
-        &watch_dir_input_,      &watch_cat_input_,     &ext_cmd_input_,
-        &proxy_host_input_,     &proxy_port_input_,    &proxy_user_input_,
-        &proxy_pass_input_,     &ip_filter_path_input_, &queue_dl_input_,
-        &queue_ul_input_,       &queue_total_input_,   &seed_ratio_input_,
-        &seed_time_input_};
+        &save_dir_input_,       &inc_dir_input_,    &port_input_,       &dl_limit_input_,
+        &ul_limit_input_,       &alt_dl_input_,     &alt_ul_input_,     &sched_start_input_,
+        &sched_end_input_,      &watch_dir_input_,  &watch_cat_input_,  &ext_cmd_input_,
+        &proxy_host_input_,     &proxy_port_input_, &proxy_user_input_, &proxy_pass_input_,
+        &ip_filter_path_input_, &queue_dl_input_,   &queue_ul_input_,   &queue_total_input_,
+        &seed_ratio_input_,     &seed_time_input_};
     for (TextInputState* input : all) {
         if (input->focused) {
             return input;

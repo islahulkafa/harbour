@@ -67,7 +67,7 @@ DeduplicateSearchResults(std::vector<TorznabSearchResult> results);
 [[nodiscard]] std::vector<std::byte>
 EncodeSearchIndexers(const std::vector<TorznabIndexerConfig>& indexers);
 [[nodiscard]] Result<std::vector<TorznabIndexerConfig>>
-DecodeSearchIndexers(std::span<const std::byte> data);
+DecodeSearchIndexers(std::span<const std::byte> data, std::size_t* failed_secret_count = nullptr);
 
 class SearchEngine {
 public:

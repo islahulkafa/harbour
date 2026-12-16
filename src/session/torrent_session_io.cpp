@@ -34,9 +34,25 @@ void TorrentSession::DeletePayloadFiles() const {
 }
 
 void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
+    if (const auto* wr = std::get_if<DiskWriteResult>(&comp)) {
+        if (wr->error.has_value()) {
+            HandleStorageFailure(*wr->error);
+        }
+        return;
+    }
+    if (const auto* flr = std::get_if<DiskFlushResult>(&comp)) {
+        if (flr->error.has_value()) {
+            HandleStorageFailure(*flr->error);
+        }
+        return;
+    }
     if (const auto* vr = std::get_if<DiskVerifyResult>(&comp)) {
         if (!picker_)
             return;
+        if (vr->error.has_value()) {
+            HandleStorageFailure(*vr->error);
+            return;
+        }
         if (vr->passed) {
             picker_->MarkPieceVerified(vr->piece);
             BroadcastHave(vr->piece);
@@ -44,7 +60,7 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
                 FinalizeCompletedFilesForPiece(vr->piece);
             }
             if (picker_->IsComplete() && state_ == TorrentState::Downloading) {
-                state_ = TorrentState::Seeding;
+                EnterSeeding();
                 disk_->AsyncFlushTorrent(id_);
                 if (uses_incomplete_ext_) {
                     pending_finalize_ = true;
@@ -158,10 +174,9 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
         if (pit == peers_.end() || pit->second->State() != PeerState::Active) {
             return;
         }
-        const bool allowed_fast =
-            pit->second->peer_supports_fast &&
-            std::ranges::find(pit->second->local_allowed_fast, rr->piece) !=
-                pit->second->local_allowed_fast.end();
+        const bool allowed_fast = pit->second->peer_supports_fast &&
+                                  std::ranges::find(pit->second->local_allowed_fast, rr->piece) !=
+                                      pit->second->local_allowed_fast.end();
         if (pit->second->am_choking && !allowed_fast) {
             return;
         }
@@ -190,8 +205,12 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
             announced_completed_ = picker_->IsComplete();
             return;
         }
-        state_ = picker_->IsComplete() ? TorrentState::Seeding : TorrentState::Downloading;
         announced_completed_ = picker_->IsComplete();
+        if (announced_completed_) {
+            EnterSeeding();
+        } else {
+            state_ = TorrentState::Downloading;
+        }
         std::vector<std::uint64_t> ids;
         for (const auto& [pid, _] : peers_)
             ids.push_back(pid);
@@ -240,7 +259,7 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
         if (!resume_after_move_) {
             state_ = TorrentState::Paused;
         } else if (picker_ && picker_->IsComplete()) {
-            state_ = TorrentState::Seeding;
+            EnterSeeding();
             EmitCompletionNotice();
         } else {
             state_ = TorrentState::Downloading;

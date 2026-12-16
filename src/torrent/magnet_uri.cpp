@@ -1,6 +1,8 @@
 #include "torrent/magnet_uri.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -10,9 +12,12 @@ namespace harbour {
 namespace {
 
 [[nodiscard]] std::optional<std::uint8_t> HexNibble(char c) noexcept {
-    if (c >= '0' && c <= '9') return static_cast<std::uint8_t>(c - '0');
-    if (c >= 'a' && c <= 'f') return static_cast<std::uint8_t>(10 + c - 'a');
-    if (c >= 'A' && c <= 'F') return static_cast<std::uint8_t>(10 + c - 'A');
+    if (c >= '0' && c <= '9')
+        return static_cast<std::uint8_t>(c - '0');
+    if (c >= 'a' && c <= 'f')
+        return static_cast<std::uint8_t>(10 + c - 'a');
+    if (c >= 'A' && c <= 'F')
+        return static_cast<std::uint8_t>(10 + c - 'A');
     return std::nullopt;
 }
 
@@ -43,9 +48,9 @@ namespace {
     std::string out;
     out.reserve(input.size() * 2U);
     for (unsigned char c : input) {
-        const bool unreserved =
-            (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-            c == '-' || c == '_' || c == '.' || c == '~';
+        const bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                                (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' ||
+                                c == '~';
         if (unreserved) {
             out.push_back(static_cast<char>(c));
         } else {
@@ -190,32 +195,137 @@ Result<MagnetUri> ParseMagnetUri(std::string_view uri) {
                 std::ranges::find(result.web_seeds, ws) == result.web_seeds.end()) {
                 result.web_seeds.push_back(std::move(ws));
             }
+        } else if (key == "so") {
+            const std::string decoded = UrlDecode(val);
+            std::size_t pos = 0U;
+            while (pos < decoded.size() && result.select_only.size() < 4096U) {
+                const std::size_t comma = decoded.find(',', pos);
+                const std::string_view tok =
+                    comma == std::string::npos ? std::string_view(decoded).substr(pos)
+                                               : std::string_view(decoded).substr(pos, comma - pos);
+                if (!tok.empty()) {
+                    const std::size_t dash = tok.find('-');
+                    auto parse_idx = [](std::string_view s) -> std::optional<std::size_t> {
+                        if (s.empty()) {
+                            return std::nullopt;
+                        }
+                        std::size_t v = 0U;
+                        const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+                        if (ec != std::errc{} || ptr != s.data() + s.size()) {
+                            return std::nullopt;
+                        }
+                        return v;
+                    };
+                    if (dash == std::string_view::npos) {
+                        if (auto idx = parse_idx(tok)) {
+                            result.select_only.push_back(MagnetFileRange{*idx, *idx});
+                        }
+                    } else {
+                        const auto a = parse_idx(tok.substr(0, dash));
+                        const auto b = parse_idx(tok.substr(dash + 1U));
+                        if (a && b && *a <= *b) {
+                            result.select_only.push_back(MagnetFileRange{*a, *b});
+                        }
+                    }
+                }
+                if (comma == std::string::npos) {
+                    break;
+                }
+                pos = comma + 1U;
+            }
         }
     }
 
-    if (!has_xt) {
-        return MakeError(ErrorCode::ParseError, "Magnet URI missing valid xt=urn:btih or xt=urn:btmh");
+    if (!result.select_only.empty()) {
+        std::ranges::sort(result.select_only,
+                          [](const MagnetFileRange& a, const MagnetFileRange& b) {
+                              return a.first < b.first || (a.first == b.first && a.last < b.last);
+                          });
+        std::vector<MagnetFileRange> merged;
+        merged.reserve(result.select_only.size());
+        for (const auto& r : result.select_only) {
+            if (!merged.empty() && r.first <= merged.back().last + 1U) {
+                merged.back().last = std::max(merged.back().last, r.last);
+            } else {
+                merged.push_back(r);
+            }
+        }
+        result.select_only = std::move(merged);
     }
-    result.info_hash = result.info_hash_v1.has_value()
-        ? *result.info_hash_v1
-        : TruncateV2InfoHash(*result.info_hash_v2);
+
+    if (!has_xt) {
+        return MakeError(ErrorCode::ParseError,
+                         "Magnet URI missing valid xt=urn:btih or xt=urn:btmh");
+    }
+    result.info_hash = result.info_hash_v1.has_value() ? *result.info_hash_v1
+                                                       : TruncateV2InfoHash(*result.info_hash_v2);
     return result;
 }
 
-std::string FormatMagnetUri(
-    const InfoHash& info_hash,
-    std::string_view display_name,
-    std::span<const std::string> trackers
-) {
-    return FormatMagnetUri(info_hash, std::nullopt, display_name, trackers);
+bool IsFileSelectedByMagnet(std::size_t file_index,
+                            std::span<const MagnetFileRange> ranges) noexcept {
+    if (ranges.empty()) {
+        return true;
+    }
+    for (const auto& r : ranges) {
+        if (file_index >= r.first && file_index <= r.last) {
+            return true;
+        }
+    }
+    return false;
 }
 
-std::string FormatMagnetUri(
-    const std::optional<InfoHash>& v1_hash,
-    const std::optional<Sha256Hash>& v2_hash,
-    std::string_view display_name,
-    std::span<const std::string> trackers
-) {
+std::vector<FilePriority> BuildFilePrioritiesFromMagnet(const TorrentMeta& meta,
+                                                        std::span<const MagnetFileRange> ranges) {
+    std::vector<FilePriority> priorities(meta.files.size(), FilePriority::Skip);
+    for (std::size_t i = 0; i < meta.files.size(); ++i) {
+        if (meta.files[i].is_pad) {
+            continue;
+        }
+        if (IsFileSelectedByMagnet(i, ranges)) {
+            priorities[i] = FilePriority::Normal;
+        }
+    }
+    return priorities;
+}
+
+std::vector<MagnetFileRange>
+ComputeMagnetSelectOnlyRanges(const TorrentMeta& meta, std::span<const FilePriority> priorities) {
+    if (meta.files.empty() || priorities.size() != meta.files.size()) {
+        return {};
+    }
+    bool any_non_pad_skipped = false;
+    std::vector<MagnetFileRange> ranges;
+    for (std::size_t i = 0; i < meta.files.size(); ++i) {
+        if (meta.files[i].is_pad) {
+            continue;
+        }
+        if (priorities[i] == FilePriority::Skip) {
+            any_non_pad_skipped = true;
+            continue;
+        }
+        if (!ranges.empty() && ranges.back().last + 1U == i) {
+            ranges.back().last = i;
+        } else {
+            ranges.push_back(MagnetFileRange{i, i});
+        }
+    }
+    if (!any_non_pad_skipped) {
+        return {};
+    }
+    return ranges;
+}
+
+std::string FormatMagnetUri(const InfoHash& info_hash, std::string_view display_name,
+                            std::span<const std::string> trackers,
+                            std::span<const MagnetFileRange> select_only) {
+    return FormatMagnetUri(info_hash, std::nullopt, display_name, trackers, select_only);
+}
+
+std::string FormatMagnetUri(const std::optional<InfoHash>& v1_hash,
+                            const std::optional<Sha256Hash>& v2_hash, std::string_view display_name,
+                            std::span<const std::string> trackers,
+                            std::span<const MagnetFileRange> select_only) {
     static constexpr char kLowerHex[] = "0123456789abcdef";
     auto append_hex = [&](std::string& dst, std::span<const std::byte> bytes) {
         for (std::byte b : bytes) {
@@ -257,6 +367,23 @@ std::string FormatMagnetUri(
             out.append("tr=");
             out.append(UrlEncode(tr));
             need_amp = true;
+        }
+    }
+    if (!select_only.empty()) {
+        if (need_amp) {
+            out.push_back('&');
+        }
+        out.append("so=");
+        for (std::size_t i = 0; i < select_only.size(); ++i) {
+            if (i > 0U) {
+                out.push_back(',');
+            }
+            const auto& r = select_only[i];
+            out.append(std::to_string(r.first));
+            if (r.last > r.first) {
+                out.push_back('-');
+                out.append(std::to_string(r.last));
+            }
         }
     }
     return out;

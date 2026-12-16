@@ -101,6 +101,9 @@ struct TorrentSnapshot {
     std::string category;
     std::vector<std::string> tags;
     std::uint32_t queue_position{0};
+    std::int64_t added_unix_time{0};
+    std::int64_t completed_unix_time{0};
+    double availability{0.0};
     std::uint64_t seeding_seconds{0};
     std::vector<bool> have_pieces;
     std::vector<std::uint32_t> piece_availability;
@@ -137,6 +140,7 @@ struct SessionSnapshot {
     std::uint64_t effective_download_limit_bps{0};
     std::uint64_t effective_upload_limit_bps{0};
     DiskStats disk_stats{};
+    std::optional<std::uint64_t> download_dir_free_bytes;
     GlobalStatsSnapshot global_stats{};
     RssSnapshot rss{};
     SearchSnapshot search{};

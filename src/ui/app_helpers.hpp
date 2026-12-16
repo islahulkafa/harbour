@@ -1,9 +1,11 @@
 #pragma once
 
 #include "session/snapshot.hpp"
+#include "ui/layout/table_model.hpp"
 #include "ui/layout/theme.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstddef>
 #include <string>
@@ -21,6 +23,10 @@ namespace harbour::ui_detail {
 
 inline constexpr float kTableHeaderH = 24.0F;
 inline constexpr float kTableRowH = 24.0F;
+inline constexpr std::array<std::string_view, kTableColumnCount> kTableHeaders{
+    "#",        "Name",         "Size",         "Progress", "Status",   "Seeds",
+    "Peers",    "Down Speed",   "Up Speed",     "ETA",      "Ratio",    "Category",
+    "Added On", "Completed On", "Availability", "Tags",     "Save Path"};
 
 enum class ContextAction : int {
     Resume = 1,
@@ -46,8 +52,8 @@ enum class ContextAction : int {
     MoveQueueDown = 22,
     MoveQueueBottom = 23,
     ToggleColumnBase = 100,
-    ToggleColumnLast = 111,
-    ResetColumnWidths = 112,
+    ToggleColumnLast = 116,
+    ResetColumnWidths = 120,
     CategoryNone = 200,
     CategoryBase = 201,
     TagBase = 300,
@@ -56,6 +62,8 @@ enum class ContextAction : int {
     RenameFile = 410,
     ExpandAllContent = 411,
     CollapseAllContent = 412,
+    OpenContentFile = 413,
+    RevealContentFile = 414,
     FileAddTorrent = 500,
     FileAddMagnet = 501,
     FileCreateTorrent = 502,
@@ -66,6 +74,7 @@ enum class ContextAction : int {
     ViewStatistics = 513,
     OpenSettings = 520,
     OpenAbout = 530,
+    OpenCrashDumpsFolder = 531,
     OpenRssDownloader = 535,
     OpenSearch = 536,
     ToggleAltSpeed = 540,
@@ -151,6 +160,25 @@ enum class ContextAction : int {
         return palette.status_error;
     }
     return palette.accent_primary;
+}
+
+[[nodiscard]] inline ColorRgba StateProgressColor(TorrentState st,
+                                                  const ThemePalette& palette) noexcept {
+    switch (st) {
+    case TorrentState::Downloading:
+        return palette.progress_downloading;
+    case TorrentState::FetchingMetadata:
+    case TorrentState::Checking:
+    case TorrentState::Queued:
+        return palette.progress_warning;
+    case TorrentState::Seeding:
+        return palette.progress_seeding;
+    case TorrentState::Paused:
+        return palette.progress_paused;
+    case TorrentState::Error:
+        return palette.progress_error;
+    }
+    return palette.progress_seeding;
 }
 
 [[nodiscard]] inline std::string ExtractTrackerHost(std::string_view url) {

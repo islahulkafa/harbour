@@ -71,7 +71,10 @@ void HarbourApp::OpenTorrentFromPath(const std::filesystem::path& path) {
             return;
         }
         auto get_clip = [this]() { return Win32Window::GetClipboardText(add_host_.window.Hwnd()); };
-        if (add_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+        auto set_clip = [this](std::string_view text) {
+            Win32Window::SetClipboardText(add_host_.window.Hwnd(), text);
+        };
+        if (add_dialog_.OnKeyDown(vk, ctrl, shift, get_clip, set_clip)) {
             ApplyPendingDialogSubmissions();
             if (!add_dialog_.IsOpen()) {
                 CloseSecondaryHost(add_host_);
@@ -83,7 +86,7 @@ void HarbourApp::OpenTorrentFromPath(const std::filesystem::path& path) {
         }
     };
 
-    if (EnsureSecondaryHost(add_host_, L"Add Torrent", 760, 440, std::move(cb), true)) {
+    if (EnsureSecondaryHost(add_host_, L"Add Torrent", 760, 440, std::move(cb), true, 620, 400)) {
         RenderDialogHost(add_host_, add_dialog_);
     }
 }
@@ -151,7 +154,10 @@ void HarbourApp::OpenMagnetWindow(std::string initial_text) {
             return;
         }
         auto get_clip = [this]() { return Win32Window::GetClipboardText(add_host_.window.Hwnd()); };
-        if (add_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+        auto set_clip = [this](std::string_view text) {
+            Win32Window::SetClipboardText(add_host_.window.Hwnd(), text);
+        };
+        if (add_dialog_.OnKeyDown(vk, ctrl, shift, get_clip, set_clip)) {
             ApplyPendingDialogSubmissions();
             sync_preview();
             if (!add_dialog_.IsOpen()) {
@@ -170,8 +176,17 @@ void HarbourApp::OpenMagnetWindow(std::string initial_text) {
             add_host_.window.RequestRedraw();
         }
     };
+    cb.on_close_requested = [this]() {
+        add_dialog_.Close();
+        last_magnet_preview_uri_.clear();
+        if (session_) {
+            session_->CancelMagnetMetadataPreview();
+        }
+        CloseSecondaryHost(add_host_);
+        return true;
+    };
 
-    if (EnsureSecondaryHost(add_host_, L"Add Magnet", 760, 440, std::move(cb), true)) {
+    if (EnsureSecondaryHost(add_host_, L"Add Magnet", 760, 440, std::move(cb), true, 620, 400)) {
         RenderDialogHost(add_host_, add_dialog_);
     }
 }
@@ -195,7 +210,8 @@ void HarbourApp::OpenSettingsWindow(int initial_tab) {
     cur.close_to_tray = close_to_tray_;
     pre_settings_theme_mode_ = theme_mode_;
     const std::size_t filter_rules = snapshot_ ? snapshot_->ip_filter_rules : 0U;
-    settings_dialog_.Open(cur, AreShellAssociationsRegistered(), filter_rules);
+    settings_dialog_.Open(cur, AreShellAssociationsRegistered(), filter_rules,
+                          IsAutoStartEnabled(portable_));
     if (initial_tab >= 0) {
         settings_dialog_.SelectTab(initial_tab);
     }
@@ -208,10 +224,12 @@ void HarbourApp::OpenSettingsWindow(int initial_tab) {
         const float ly = py / dpi;
         if (settings_dialog_.OnMouseMove(lx, ly)) {
             settings_host_.window.SetCursorShape(settings_dialog_.CursorForPoint(lx, ly));
-            if (settings_dialog_.HasPendingTooltip()) {
-                settings_host_.window.ScheduleHoverTimer(410);
-            } else {
-                settings_host_.window.CancelHoverTimer();
+            if (settings_dialog_.ConsumeTooltipChanged()) {
+                if (settings_dialog_.HasPendingTooltip()) {
+                    settings_host_.window.ScheduleHoverTimer(410);
+                } else {
+                    settings_host_.window.CancelHoverTimer();
+                }
             }
             settings_host_.window.RequestRedraw();
         }
@@ -262,7 +280,8 @@ void HarbourApp::OpenSettingsWindow(int initial_tab) {
                 ApplyThemeMode(settings_dialog_.DraftThemeMode());
             }
             ResetCursorBlink();
-            RenderDialogHost(settings_host_, settings_dialog_);
+            settings_host_.window.CancelHoverTimer();
+            settings_host_.window.RequestRedraw();
         }
     };
     cb.on_mouse_wheel = [this](float delta_y, float, float, bool) {
@@ -277,7 +296,10 @@ void HarbourApp::OpenSettingsWindow(int initial_tab) {
         auto get_clip = [this]() {
             return Win32Window::GetClipboardText(settings_host_.window.Hwnd());
         };
-        if (settings_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+        auto set_clip = [this](std::string_view text) {
+            Win32Window::SetClipboardText(settings_host_.window.Hwnd(), text);
+        };
+        if (settings_dialog_.OnKeyDown(vk, ctrl, shift, get_clip, set_clip)) {
             const bool saved = ApplyPendingDialogSubmissions();
             if (!settings_dialog_.IsOpen()) {
                 if (!saved) {
@@ -287,7 +309,8 @@ void HarbourApp::OpenSettingsWindow(int initial_tab) {
                 window_.RequestRedraw();
             } else {
                 ResetCursorBlink();
-                RenderDialogHost(settings_host_, settings_dialog_);
+                settings_host_.window.CancelHoverTimer();
+                settings_host_.window.RequestRedraw();
             }
         }
     };
@@ -298,7 +321,7 @@ void HarbourApp::OpenSettingsWindow(int initial_tab) {
         return true;
     };
 
-    if (EnsureSecondaryHost(settings_host_, L"Settings", 660, 520, std::move(cb), false)) {
+    if (EnsureSecondaryHost(settings_host_, L"Settings", 660, 548, std::move(cb), false)) {
         RenderDialogHost(settings_host_, settings_dialog_);
     }
 }
@@ -368,7 +391,10 @@ void HarbourApp::OpenCreateTorrentWindow() {
         auto get_clip = [this]() {
             return Win32Window::GetClipboardText(create_host_.window.Hwnd());
         };
-        if (create_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+        auto set_clip = [this](std::string_view text) {
+            Win32Window::SetClipboardText(create_host_.window.Hwnd(), text);
+        };
+        if (create_dialog_.OnKeyDown(vk, ctrl, shift, get_clip, set_clip)) {
             ApplyPendingDialogSubmissions();
             if (!create_dialog_.IsOpen()) {
                 CloseSecondaryHost(create_host_);
@@ -381,7 +407,7 @@ void HarbourApp::OpenCreateTorrentWindow() {
     };
 
     if (EnsureSecondaryHost(create_host_, L"Create Torrent", 560, 476, std::move(cb), false)) {
-        RenderDialogHost(create_host_, create_dialog_);
+        create_host_.window.RequestRedraw();
     }
 }
 
@@ -428,7 +454,10 @@ void HarbourApp::OpenLabelWindow(bool is_category) {
         auto get_clip = [this]() {
             return Win32Window::GetClipboardText(label_host_.window.Hwnd());
         };
-        if (label_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+        auto set_clip = [this](std::string_view text) {
+            Win32Window::SetClipboardText(label_host_.window.Hwnd(), text);
+        };
+        if (label_dialog_.OnKeyDown(vk, ctrl, shift, get_clip, set_clip)) {
             ApplyPendingDialogSubmissions();
             if (!label_dialog_.IsOpen()) {
                 CloseSecondaryHost(label_host_);
@@ -484,7 +513,10 @@ void HarbourApp::OpenRenameWindow(TorrentId torrent_id, std::string current_name
         auto get_clip = [this]() {
             return Win32Window::GetClipboardText(label_host_.window.Hwnd());
         };
-        if (label_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+        auto set_clip = [this](std::string_view text) {
+            Win32Window::SetClipboardText(label_host_.window.Hwnd(), text);
+        };
+        if (label_dialog_.OnKeyDown(vk, ctrl, shift, get_clip, set_clip)) {
             ApplyPendingDialogSubmissions();
             if (!label_dialog_.IsOpen()) {
                 CloseSecondaryHost(label_host_);
@@ -556,7 +588,10 @@ void HarbourApp::OpenOptionsWindow() {
         auto get_clip = [this]() {
             return Win32Window::GetClipboardText(options_host_.window.Hwnd());
         };
-        if (options_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+        auto set_clip = [this](std::string_view text) {
+            Win32Window::SetClipboardText(options_host_.window.Hwnd(), text);
+        };
+        if (options_dialog_.OnKeyDown(vk, ctrl, shift, get_clip, set_clip)) {
             ApplyPendingDialogSubmissions();
             if (!options_dialog_.IsOpen()) {
                 CloseSecondaryHost(options_host_);
@@ -578,7 +613,8 @@ void HarbourApp::OpenOptionsWindow() {
 }
 
 bool HarbourApp::EnsureSecondaryHost(SecondaryHost& host, const std::wstring& title, int width,
-                                     int height, Win32Callbacks callbacks, bool resizable) {
+                                     int height, Win32Callbacks callbacks, bool resizable,
+                                     int min_width, int min_height) {
     if (host.active && host.window.Hwnd() != nullptr) {
         host.window.SetWindowTitle(title);
         host.window.SetDarkTitleBar(dark_theme_);
@@ -590,6 +626,9 @@ bool HarbourApp::EnsureSecondaryHost(SecondaryHost& host, const std::wstring& ti
     opts.is_main_window = false;
     opts.resizable = resizable;
     opts.owner = window_.Hwnd();
+    opts.dark_title_bar = dark_theme_;
+    opts.min_width = min_width;
+    opts.min_height = min_height;
     if (!host.window.Create(title, width, height, std::move(callbacks), opts)) {
         return false;
     }
@@ -600,6 +639,7 @@ bool HarbourApp::EnsureSecondaryHost(SecondaryHost& host, const std::wstring& ti
         return false;
     }
     host.active = true;
+    host.last_anim_time = std::chrono::steady_clock::now();
     BringWindowToTop(host.window.Hwnd());
     SetForegroundWindow(host.window.Hwnd());
     return true;
@@ -680,13 +720,16 @@ Win32Callbacks HarbourApp::MakeBaseDialogCallbacks(SecondaryHost& host, Dialog& 
     cb.on_paint = [this, &host, &dialog]() { RenderDialogHost(host, dialog); };
     if constexpr (requires(float dt) { dialog.StepAnimation(dt, animations_enabled_); }) {
         cb.on_animation_tick = [this, &host, &dialog]() {
-            static auto prev = std::chrono::steady_clock::now();
             const auto now = std::chrono::steady_clock::now();
-            const float dt = std::chrono::duration<float>(now - prev).count();
-            prev = now;
+            const float dt =
+                host.last_anim_time.time_since_epoch().count() > 0
+                    ? std::clamp(std::chrono::duration<float>(now - host.last_anim_time).count(),
+                                 0.001F, 0.05F)
+                    : 0.016F;
+            host.last_anim_time = now;
             const bool active = dialog.StepAnimation(dt, animations_enabled_);
             host.window.SetAnimationActive(active);
-            RenderDialogHost(host, dialog);
+            host.window.RequestRedraw();
         };
     }
     cb.on_mouse_move = [&host, &dialog](float px, float py) {
@@ -697,6 +740,12 @@ Win32Callbacks HarbourApp::MakeBaseDialogCallbacks(SecondaryHost& host, Dialog& 
             host.window.SetCursorShape(dialog.CursorForPoint(lx, ly));
             host.window.RequestRedraw();
         }
+    };
+    cb.on_mouse_leave = [&host, &dialog]() {
+        (void)dialog.OnMouseMove(-1.0F, -1.0F);
+        host.window.CancelHoverTimer();
+        host.window.SetCursorShape(CursorShape::Arrow);
+        host.window.RequestRedraw();
     };
     if constexpr (requires(std::uint32_t cp) { dialog.OnChar(cp); }) {
         cb.on_char = [this, &host, &dialog](std::uint32_t codepoint) {
@@ -797,7 +846,7 @@ void HarbourApp::OpenAboutWindow() {
         }
     };
 
-    if (EnsureSecondaryHost(about_host_, L"About Harbour", 420, 236, std::move(cb), false)) {
+    if (EnsureSecondaryHost(about_host_, L"About Harbour", 420, 258, std::move(cb), false)) {
         RenderDialogHost(about_host_, about_dialog_);
     }
 }
@@ -834,7 +883,7 @@ void HarbourApp::OpenStatisticsWindow() {
         }
     };
 
-    if (EnsureSecondaryHost(stats_host_, L"Statistics", 560, 404, std::move(cb), false)) {
+    if (EnsureSecondaryHost(stats_host_, L"Statistics", 640, 420, std::move(cb), true, 580, 400)) {
         RenderDialogHost(stats_host_, stats_dialog_);
     }
 }
@@ -883,7 +932,10 @@ void HarbourApp::OpenRssWindow() {
             return;
         }
         auto get_clip = [this]() { return Win32Window::GetClipboardText(rss_host_.window.Hwnd()); };
-        if (rss_dialog_.OnKeyDown(vk, ctrl, shift, get_clip)) {
+        auto set_clip = [this](std::string_view text) {
+            Win32Window::SetClipboardText(rss_host_.window.Hwnd(), text);
+        };
+        if (rss_dialog_.OnKeyDown(vk, ctrl, shift, get_clip, set_clip)) {
             ApplyPendingDialogSubmissions();
             if (!rss_dialog_.IsOpen()) {
                 CloseSecondaryHost(rss_host_);
@@ -901,7 +953,8 @@ void HarbourApp::OpenRssWindow() {
         }
     };
 
-    if (EnsureSecondaryHost(rss_host_, L"RSS Downloader", 780, 500, std::move(cb), true)) {
+    if (EnsureSecondaryHost(rss_host_, L"RSS Downloader", 780, 500, std::move(cb), true, 640,
+                            480)) {
         RenderDialogHost(rss_host_, rss_dialog_);
     }
 }
@@ -928,17 +981,28 @@ void HarbourApp::OpenSearchWindow() {
         }
     };
     auto cb = MakeBaseDialogCallbacks(search_host_, search_dialog_);
-    cb.on_mouse_button = [this, submit](MouseButton btn, bool down, float px, float py, bool, bool) {
+    cb.on_mouse_button = [this, submit](MouseButton btn, bool down, float px, float py, bool,
+                                        bool) {
         if (btn != MouseButton::Left) {
             return;
         }
         if (!down) {
             search_dialog_.OnMouseUp();
+            search_host_.window.RequestRedraw();
             return;
         }
         const float dpi = std::max(1.0F, search_host_.window.DpiScale());
-        search_dialog_.OnMouseDown(px / dpi, py / dpi);
+        search_dialog_.OnMouseDown(px / dpi, py / dpi, snapshot_.get(), search_host_.window.Hwnd());
         submit();
+    };
+    cb.on_mouse_double_click = [this, submit](MouseButton btn, float px, float py) {
+        if (btn == MouseButton::Left) {
+            const float dpi = std::max(1.0F, search_host_.window.DpiScale());
+            search_dialog_.OnDoubleClick(px / dpi, py / dpi);
+            submit();
+            return true;
+        }
+        return false;
     };
     cb.on_mouse_wheel = [this](float delta, float, float, bool) {
         search_dialog_.OnMouseWheel(delta);
@@ -956,7 +1020,8 @@ void HarbourApp::OpenSearchWindow() {
             submit();
         }
     };
-    if (EnsureSecondaryHost(search_host_, L"Search Torznab", 860, 540, std::move(cb), true)) {
+    if (EnsureSecondaryHost(search_host_, L"Search Torznab", 860, 540, std::move(cb), true, 640,
+                            440)) {
         RenderDialogHost(search_host_, search_dialog_);
     } else {
         search_dialog_.Close();
@@ -1055,6 +1120,18 @@ bool HarbourApp::ApplyPendingDialogSubmissions() {
         }
     }
     if (auto cfg = settings_dialog_.TakeSavedSettings()) {
+        const bool startup = settings_dialog_.AutoStartEnabled();
+        if ((startup != IsAutoStartEnabled(portable_) ||
+             (startup && close_to_tray_ != cfg->close_to_tray)) &&
+            !SetAutoStartEnabled(startup, cfg->close_to_tray, portable_)) {
+            window_.ShowTrayBalloon(L"Harbour", L"Could not update Windows startup settings.");
+        }
+        if (!window_.SetClipboardWatcherEnabled(cfg->clipboard_magnet_watcher)) {
+            window_.ShowTrayBalloon(L"Harbour", L"Could not update clipboard monitoring.");
+        }
+        if (!cfg->clipboard_magnet_watcher) {
+            last_clipboard_magnet_.clear();
+        }
         close_to_tray_ = cfg->close_to_tray;
         ApplyThemeMode(cfg->theme_mode);
         cfg->dark_theme = dark_theme_;

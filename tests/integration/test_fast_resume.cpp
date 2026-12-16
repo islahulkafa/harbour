@@ -25,11 +25,9 @@ std::vector<std::byte> MakePayload(std::size_t len) {
     return out;
 }
 
-std::vector<std::byte> BuildSingleFileTorrentBytes(
-    std::string name,
-    std::span<const std::byte> payload,
-    std::uint32_t piece_length
-) {
+std::vector<std::byte> BuildSingleFileTorrentBytes(std::string name,
+                                                   std::span<const std::byte> payload,
+                                                   std::uint32_t piece_length) {
     std::string pieces;
     for (std::size_t off = 0; off < payload.size(); off += piece_length) {
         const std::size_t len = std::min<std::size_t>(piece_length, payload.size() - off);
@@ -49,6 +47,48 @@ std::vector<std::byte> BuildSingleFileTorrentBytes(
 
 } // namespace
 
+TEST(FastResumeIntegrationTest, ReportsPartialAvailabilityBeforeCompletion) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_partial_availability";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    constexpr std::uint32_t kPieceLen = 32768U;
+    const auto payload = MakePayload(2U * kPieceLen);
+    const auto torrent = BuildSingleFileTorrentBytes("partial.bin", payload, kPieceLen);
+    {
+        std::ofstream out(root / "partial.bin", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(payload.data()), kPieceLen);
+        ASSERT_TRUE(out.good());
+    }
+
+    harbour::SessionSettings cfg;
+    cfg.download_dir = root;
+    cfg.listen_port = 0;
+    cfg.enable_dht = false;
+    cfg.enable_lsd = false;
+    cfg.enable_port_mapping = false;
+    harbour::Session session(cfg);
+    ASSERT_TRUE(session.Start().has_value());
+    ASSERT_TRUE(session.AddTorrentBytes(torrent, root).has_value());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    bool checked = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto snap = session.GetSnapshot();
+        if (!snap->torrents.empty() &&
+            snap->torrents.front().state == harbour::TorrentState::Downloading) {
+            const auto& row = snap->torrents.front();
+            EXPECT_GT(row.added_unix_time, 0);
+            EXPECT_EQ(row.completed_unix_time, 0);
+            EXPECT_DOUBLE_EQ(row.availability, 0.5);
+            checked = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    EXPECT_TRUE(checked);
+    session.Stop();
+    std::filesystem::remove_all(root);
+}
+
 TEST(FastResumeIntegrationTest, PersistsStateAcrossRestartAndDetectsTamperedFile) {
     const auto root = std::filesystem::temp_directory_path() / "harbour_fast_resume_test";
     const auto dl_dir = root / "dl";
@@ -60,13 +100,15 @@ TEST(FastResumeIntegrationTest, PersistsStateAcrossRestartAndDetectsTamperedFile
     const auto payload = MakePayload(65536);
     {
         std::ofstream out(dl_dir / "resume_test.bin", std::ios::binary);
-        out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
     }
 
     constexpr std::uint32_t kPieceLen = 32768U;
     std::string pieces;
     for (std::size_t off = 0; off < payload.size(); off += kPieceLen) {
-        const auto d = harbour::Sha1Digest(std::span<const std::byte>(payload.data() + off, kPieceLen));
+        const auto d =
+            harbour::Sha1Digest(std::span<const std::byte>(payload.data() + off, kPieceLen));
         pieces.append(reinterpret_cast<const char*>(d.data()), d.size());
     }
 
@@ -79,6 +121,8 @@ TEST(FastResumeIntegrationTest, PersistsStateAcrossRestartAndDetectsTamperedFile
     tor.emplace("info", harbour::BencodeValue{std::move(info)});
     const auto torrent_bytes = harbour::EncodeBencode(harbour::BencodeValue{std::move(tor)});
 
+    std::int64_t added = 0;
+    std::int64_t completed = 0;
     // Run 1: check files -> Seeding -> Stop persists .torrent and .resume
     {
         harbour::SessionSettings cfg;
@@ -96,17 +140,23 @@ TEST(FastResumeIntegrationTest, PersistsStateAcrossRestartAndDetectsTamperedFile
         bool ready = false;
         while (!ready && std::chrono::steady_clock::now() < deadline) {
             const auto snap = s1.GetSnapshot();
-            if (!snap->torrents.empty() && snap->torrents[0].state == harbour::TorrentState::Seeding) {
+            if (!snap->torrents.empty() &&
+                snap->torrents[0].state == harbour::TorrentState::Seeding) {
                 ready = true;
                 break;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
         ASSERT_TRUE(ready);
+        added = s1.GetSnapshot()->torrents.front().added_unix_time;
+        completed = s1.GetSnapshot()->torrents.front().completed_unix_time;
+        EXPECT_GT(added, 0);
+        EXPECT_GE(completed, added);
         s1.Stop();
     }
 
-    // Run 2: restart Session with same state_dir -> loads torrent automatically & resumes as Seeding
+    // Run 2: restart Session with same state_dir -> loads torrent automatically & resumes as
+    // Seeding
     {
         harbour::SessionSettings cfg;
         cfg.download_dir = dl_dir;
@@ -122,7 +172,11 @@ TEST(FastResumeIntegrationTest, PersistsStateAcrossRestartAndDetectsTamperedFile
         bool loaded_seeding = false;
         while (!loaded_seeding && std::chrono::steady_clock::now() < deadline) {
             const auto snap = s2.GetSnapshot();
-            if (!snap->torrents.empty() && snap->torrents[0].state == harbour::TorrentState::Seeding) {
+            if (!snap->torrents.empty() &&
+                snap->torrents[0].state == harbour::TorrentState::Seeding) {
+                EXPECT_EQ(snap->torrents.front().added_unix_time, added);
+                EXPECT_EQ(snap->torrents.front().completed_unix_time, completed);
+                EXPECT_DOUBLE_EQ(snap->torrents.front().availability, 1.0);
                 loaded_seeding = true;
                 break;
             }
@@ -181,10 +235,8 @@ TEST(FastResumeIntegrationTest, MovesStorageAndForcesRecheckAcrossRestart) {
     const auto torrent_bytes = BuildSingleFileTorrentBytes("move_test.bin", payload, 16384);
     {
         std::ofstream out(dl_dir / "move_test.bin", std::ios::binary);
-        out.write(
-            reinterpret_cast<const char*>(payload.data()),
-            static_cast<std::streamsize>(payload.size())
-        );
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
     }
 
     {
@@ -204,7 +256,8 @@ TEST(FastResumeIntegrationTest, MovesStorageAndForcesRecheckAcrossRestart) {
         bool seeding = false;
         while (!seeding && std::chrono::steady_clock::now() < deadline) {
             const auto snap = s1.GetSnapshot();
-            if (!snap->torrents.empty() && snap->torrents[0].state == harbour::TorrentState::Seeding) {
+            if (!snap->torrents.empty() &&
+                snap->torrents[0].state == harbour::TorrentState::Seeding) {
                 seeding = true;
                 break;
             }

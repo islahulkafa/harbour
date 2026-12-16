@@ -6,6 +6,8 @@ add_library(harbour_platform STATIC
     platform/file_win32.cpp
     platform/thread_pool.cpp
     platform/tls_schannel.cpp
+    platform/dpapi_win32.cpp
+    platform/crash_handler_win32.cpp
 )
 
 target_compile_features(harbour_platform PUBLIC cxx_std_23)
@@ -17,6 +19,7 @@ target_link_libraries(harbour_platform
         $<$<BOOL:${WIN32}>:ws2_32>
         $<$<BOOL:${WIN32}>:secur32>
         $<$<BOOL:${WIN32}>:iphlpapi>
+        $<$<BOOL:${WIN32}>:crypt32>
 )
 
 add_library(harbour_core STATIC
@@ -81,6 +84,13 @@ add_library(harbour_core STATIC
 
 target_compile_features(harbour_core PUBLIC cxx_std_23)
 target_include_directories(harbour_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(harbour_core
+    PUBLIC
+        HARBOUR_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+        HARBOUR_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+        HARBOUR_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+        HARBOUR_VERSION_STRING="${PROJECT_VERSION}"
+)
 target_link_libraries(harbour_core
     PUBLIC
         harbour_platform
@@ -93,6 +103,8 @@ target_link_libraries(harbour_core
 
 add_executable(harbour_cli
     cli/main.cpp
+    $<$<BOOL:${WIN32}>:cli/harbour_cli.rc>
+    $<$<BOOL:${WIN32}>:ui/platform/harbour.manifest>
 )
 target_link_libraries(harbour_cli
     PRIVATE
@@ -147,6 +159,7 @@ if(WIN32 AND HARBOUR_HAS_SKIA)
         ui/app_render.cpp
         ui/main.cpp
         ui/platform/harbour.rc
+        ui/platform/harbour.manifest
     )
     target_compile_features(harbour PRIVATE cxx_std_23)
     target_include_directories(harbour PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

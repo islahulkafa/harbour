@@ -27,6 +27,8 @@ struct ResumeData {
     bool paused{false};
     bool sequential{false};
     std::vector<std::string> trackers;
+    std::int64_t added_unix_time{0};
+    std::int64_t completed_unix_time{0};
     std::int64_t saved_unix_time{0};
     std::string category;
     std::vector<std::string> tags;

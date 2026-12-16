@@ -58,11 +58,12 @@ namespace {
     return "System";
 }
 
-void DrawMaskedInput(SkCanvas* canvas, SkRect rect, const TextInputState& state, const SkFont& font,
+void DrawMaskedInput(SkCanvas* canvas, SkRect rect, TextInputState& state, const SkFont& font,
                      const ThemePalette& palette, bool cursor_visible, bool enabled = true) {
     TextInputState masked = state;
     masked.text.assign(state.text.size(), '*');
     DrawSearchInput(canvas, rect, masked, font, palette, cursor_visible, false, enabled);
+    state.scroll_x = masked.scroll_x;
 }
 
 } // namespace
@@ -88,6 +89,8 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
     append_hb_box_ = SkRect::MakeEmpty();
     default_auto_tmm_box_ = SkRect::MakeEmpty();
     notify_complete_box_ = SkRect::MakeEmpty();
+    auto_start_box_ = SkRect::MakeEmpty();
+    clipboard_box_ = SkRect::MakeEmpty();
     prevent_sleep_box_ = SkRect::MakeEmpty();
     port_rect_ = SkRect::MakeEmpty();
     dl_rect_ = SkRect::MakeEmpty();
@@ -195,6 +198,16 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
         tray_anim_.SetTarget(draft_.close_to_tray ? 1.0F : 0.0F);
         DrawCheckbox(canvas, tray_box_, draft_.close_to_tray, "Close to system tray", fonts.body,
                      palette, tray_anim_.current);
+        y += 28.0F;
+        auto_start_box_ = SkRect::MakeXYWH(content.left(), y, half_w, 22.0F);
+        auto_start_anim_.SetTarget(auto_start_ ? 1.0F : 0.0F);
+        DrawCheckbox(canvas, auto_start_box_, auto_start_, "Start Harbour with Windows", fonts.body,
+                     palette, auto_start_anim_.current);
+        clipboard_box_ = SkRect::MakeXYWH(content.left() + half_w + 16.0F, y, half_w, 22.0F);
+        clipboard_anim_.SetTarget(draft_.clipboard_magnet_watcher ? 1.0F : 0.0F);
+        DrawCheckbox(canvas, clipboard_box_, draft_.clipboard_magnet_watcher,
+                     "Watch clipboard for magnet links", fonts.body, palette,
+                     clipboard_anim_.current);
         y += 28.0F;
         prevent_sleep_box_ = SkRect::MakeXYWH(content.left(), y, content.width(), 22.0F);
         prevent_sleep_anim_.SetTarget(draft_.prevent_sleep_while_downloading ? 1.0F : 0.0F);
@@ -323,10 +336,15 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
                              watch_scroll_.offset_y;
             const SkRect row =
                 SkRect::MakeXYWH(watch_list_rect_.left(), ry, watch_list_rect_.width(), kWatchRowH);
-            if (selected_watch_.has_value() && *selected_watch_ == i) {
+            const bool is_sel = selected_watch_.has_value() && *selected_watch_ == i;
+            if (is_sel) {
                 SkPaint sbg;
                 sbg.setColor(ToSkColor(palette.bg_selected));
                 canvas->drawRect(row, sbg);
+            } else if (row.contains(mouse_x_, mouse_y_)) {
+                SkPaint hbg;
+                hbg.setColor(ToSkColor(palette.bg_elevated));
+                canvas->drawRect(row, hbg);
             }
             const auto& wf = draft_.watch_folders[i];
             const std::string line = wf.category.empty()
@@ -401,7 +419,7 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
             "Bind all sockets to a specific VPN/network adapter with automatic kill-switch"});
         if (!draft_.bind_interface.empty()) {
             DrawTextBox(canvas, "Kill-switch active; LSD & UPnP disabled while bound", fonts.small,
-                        palette.icon_orange,
+                        palette.text_warning,
                         SkRect::MakeXYWH(content.left(), y + 28.0F, content.width(), 16.0F));
         }
         y = sec2_y;

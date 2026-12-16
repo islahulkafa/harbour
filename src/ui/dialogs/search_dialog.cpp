@@ -1,4 +1,5 @@
 #include "ui/dialogs/search_dialog.hpp"
+#include "ui/layout/search_helpers.hpp"
 
 #include <algorithm>
 #include <map>
@@ -20,6 +21,11 @@ void SearchDialog::Open(const SessionSnapshot* snapshot) {
     inputs_[Query].placeholder = "Search enabled indexers";
     inputs_[Query].SetText(snapshot ? snapshot->search.active_query : "");
     category_id_ = snapshot ? snapshot->search.active_category : "";
+    inputs_[Filter].placeholder = "Filter results...";
+    inputs_[Filter].SetText({});
+    sort_dropdown_.options = {"Seeders (High-Low)", "Seeders (Low-High)", "Size (Large-Small)",
+                              "Size (Small-Large)", "Title (A-Z)",        "Title (Z-A)",
+                              "Indexer (A-Z)",      "Indexer (Z-A)"};
     inputs_[Label].placeholder = "Download category (optional)";
     inputs_[Name].placeholder = "Indexer name";
     inputs_[Url].placeholder = "Torznab URL without API key";
@@ -30,14 +36,27 @@ void SearchDialog::Open(const SessionSnapshot* snapshot) {
 void SearchDialog::Close() {
     inputs_[Key].SetText({});
     dropdown_.Close();
+    sort_dropdown_.Close();
     open_ = false;
+}
+
+void SearchDialog::ResetIndexer() {
+    selected_id_.clear();
+    selected_enabled_ = true;
+    confirm_remove_ = false;
+    for (auto field : {Name, Url, Key}) {
+        inputs_[field].SetText({});
+    }
+    inputs_[Key].placeholder = "API key";
 }
 
 void SearchDialog::SelectTab(bool indexers) {
     indexers_ = indexers;
     dropdown_.Close();
+    sort_dropdown_.Close();
     rows_.clear();
-    selected_id_.clear();
+    copied_until_ = 0;
+    ResetIndexer();
     scroll_ = {};
     for (auto& input : inputs_) {
         input.Blur();
@@ -61,16 +80,17 @@ void SearchDialog::Submit() {
         return;
     }
     scroll_ = {};
-    selected_id_.clear();
     if (indexers_) {
         auto& config = action_.emplace(SearchDialogAction::Type::Add).indexer;
+        config.id = selected_id_;
+        config.enabled = selected_enabled_;
         config.name = inputs_[Name].text;
         config.url = inputs_[Url].text;
         config.api_key = std::move(inputs_[Key].text);
-        for (auto field : {Name, Url, Key}) {
-            inputs_[field].SetText({});
-        }
+        ResetIndexer();
     } else {
+        copied_until_ = 0;
+        selected_id_.clear();
         auto& action = action_.emplace(SearchDialogAction::Type::Search);
         action.query = inputs_[Query].text;
         action.category = category_id_;
@@ -86,6 +106,14 @@ void SearchDialog::Draw(SkCanvas* canvas, float width, float height, const Dialo
     font_ = fonts.body;
     canvas->clear(ToSkColor(palette.bg_surface));
     const auto hovered = [&](SkRect rect) { return rect.contains(mouse_x_, mouse_y_); };
+    const SkRect tab_bar = SkRect::MakeXYWH(0.0F, 0.0F, width, 34.0F);
+    SkPaint tab_bg;
+    tab_bg.setColor(ToSkColor(palette.bg_canvas));
+    canvas->drawRect(tab_bar, tab_bg);
+    SkPaint tab_sep;
+    tab_sep.setColor(ToSkColor(palette.border_subtle));
+    canvas->drawLine(0.0F, 33.5F, width, 33.5F, tab_sep);
+
     search_tab_ = SkRect::MakeXYWH(0, 0, 148, 34);
     indexers_tab_ = SkRect::MakeXYWH(148, 0, 148, 34);
     DrawClassicTabButton(canvas, search_tab_, "Search", IconId::Search, palette.icon_blue,
@@ -94,16 +122,18 @@ void SearchDialog::Draw(SkCanvas* canvas, float width, float height, const Dialo
                          fonts.body, palette, indexers_, hovered(indexers_tab_), false);
 
     const float right = width - kPad;
-    const float footer = height - 36.0F;
+    const float footer_top = height - DialogMetrics::kFooterH;
+    const float footer = footer_top + ((DialogMetrics::kFooterH - DialogMetrics::kButtonH) * 0.5F);
     const bool download_failed = !search.searching && search.status.starts_with("Download failed:");
-    const float top = indexers_ ? 144.0F : (download_failed ? 130.0F : 108.0F);
-    list_ = SkRect::MakeLTRB(kPad, top, right, std::max(top, footer - 10));
+    const float top = !indexers_ && download_failed ? 166.0F : 144.0F;
+    list_ = SkRect::MakeLTRB(kPad, top, right, std::max(top, footer_top - 10.0F));
     DrawTable(canvas, fonts, palette, search);
     auto button = [&](SkRect rect, std::string_view label, bool enabled, bool primary = false) {
         DrawToolbarButton(canvas, rect, label, fonts.body, palette, hovered(rect), false, enabled,
                           primary);
     };
-    close_ = SkRect::MakeXYWH(right - 80, footer, 80, 28);
+    DrawClassicDialogFooter(canvas, width, height, palette);
+    close_ = SkRect::MakeXYWH(right - 88.0F, footer, 88.0F, DialogMetrics::kButtonH);
     button(close_, "Close", true);
     fields_ = {};
     if (indexers_) {
@@ -112,11 +142,20 @@ void SearchDialog::Draw(SkCanvas* canvas, float width, float height, const Dialo
         fields_[Url] = SkRect::MakeLTRB(mid, 46, right, 74);
         fields_[Key] = SkRect::MakeLTRB(kPad, 82, right - 114, 110);
         submit_ = SkRect::MakeXYWH(right - 106, 82, 106, 28);
-        button(submit_, "Add indexer", CanSubmit(), true);
+        const bool editing = !selected_id_.empty();
+        button(submit_, editing ? "Save indexer" : "Add indexer", CanSubmit(), true);
         test_ = SkRect::MakeXYWH(kPad, footer, 88, 28);
-        remove_ = SkRect::MakeXYWH(kPad + 96, footer, 88, 28);
-        button(test_, "Test", !selected_id_.empty());
-        button(remove_, "Remove", !selected_id_.empty());
+        remove_ = SkRect::MakeXYWH(kPad + 96, footer, confirm_remove_ ? 120.0F : 88.0F, 28);
+        toggle_ = SkRect::MakeXYWH(remove_.right() + 8, footer, 88, 28);
+        new_ = SkRect::MakeXYWH(toggle_.right() + 8, footer, 72, 28);
+        button(test_, "Test", editing);
+        DrawToolbarButton(canvas, remove_, confirm_remove_ ? "Confirm Remove?" : "Remove",
+                          fonts.body, palette, editing && remove_.contains(mouse_x_, mouse_y_),
+                          false, editing, false, confirm_remove_ && editing);
+        button(toggle_, selected_enabled_ ? "Disable" : "Enable", editing);
+        if (editing) {
+            button(new_, "New", true);
+        }
         DrawTextBox(canvas, "Select an indexer and click Test to discover categories.", fonts.small,
                     palette.text_secondary, SkRect::MakeLTRB(kPad, 114, right, top));
     } else {
@@ -129,7 +168,14 @@ void SearchDialog::Draw(SkCanvas* canvas, float width, float height, const Dialo
         button(clear_, "Clear", true);
         download_ = SkRect::MakeXYWH(right - 198, footer, 110, 28);
         pause_ = SkRect::MakeXYWH(right - 318, footer, 112, 28);
-        fields_[Label] = SkRect::MakeXYWH(kPad, footer, std::min(250.0F, right - 338), 28);
+        sort_box_ = SkRect::MakeXYWH(right - 164, 82, 164, 28);
+        fields_[Filter] = SkRect::MakeLTRB(kPad, 82, sort_box_.left() - 8, 110);
+        DrawDropdownTrigger(canvas, sort_box_,
+                            sort_dropdown_.options[sort_dropdown_.selected_index], fonts.body,
+                            palette, hovered(sort_box_), sort_dropdown_.open);
+        copy_ = SkRect::MakeXYWH(right - 438, footer, 112, 28);
+        button(copy_, "Copy Magnet", !selected_magnet_.empty());
+        fields_[Label] = SkRect::MakeXYWH(kPad, footer, std::min(250.0F, right - 458), 28);
         DrawCheckbox(canvas, pause_, paused_, "Add paused", fonts.body, palette);
         button(download_, "Download", !selected_id_.empty(), true);
         std::string_view status = search.status;
@@ -143,15 +189,20 @@ void SearchDialog::Draw(SkCanvas* canvas, float width, float height, const Dialo
             if (!download_failed) {
                 status_left = right - std::min(220.0F, (right - kPad) * 0.5F);
             }
-            const auto count = search.results.size();
-            const auto summary = std::to_string(count) + (count == 1 ? " result for " : " results for ") +
+            const auto count = filtered_count_;
+            const auto summary = std::to_string(count) +
+                                 (count == 1 ? " result for " : " results for ") +
                                  search.active_query;
-            DrawTextBox(canvas, summary, fonts.small, palette.text_secondary,
-                        SkRect::MakeLTRB(kPad, 78, download_failed ? right : status_left - 12.0F,
-                                         108.0F));
+            DrawTextBox(
+                canvas, summary, fonts.small, palette.text_secondary,
+                SkRect::MakeLTRB(kPad, 114, download_failed ? right : status_left - 12.0F, 144.0F));
         }
-        DrawTextBox(canvas, status, fonts.small, palette.text_secondary,
-                    SkRect::MakeLTRB(status_left, download_failed ? 105.0F : 78.0F, right, top),
+        if (!download_failed && !search.searching && GetTickCount64() < copied_until_) {
+            status = "Magnet copied to clipboard";
+        }
+        DrawTextBox(canvas, status, fonts.small,
+                    download_failed ? palette.status_error : palette.text_secondary,
+                    SkRect::MakeLTRB(status_left, download_failed ? 141.0F : 114.0F, right, top),
                     status_left == kPad ? TextAlign::Left : TextAlign::Right);
     }
     for (std::size_t i = 0; i < fields_.size(); ++i) {
@@ -168,12 +219,18 @@ void SearchDialog::Draw(SkCanvas* canvas, float width, float height, const Dialo
             DrawSearchInput(canvas, fields_[i], mask, fonts.body, palette, cursor_visible);
             input.scroll_x = mask.scroll_x;
         } else {
+            const bool clr_hov = i == Query && !input.text.empty() &&
+                                 SearchInputClearRect(fields_[i]).contains(mouse_x_, mouse_y_);
             DrawSearchInput(canvas, fields_[i], input, fonts.body, palette, cursor_visible,
-                            i == Query);
+                            i == Query, true, clr_hov);
         }
     }
     if (!indexers_) {
         DrawCategories(canvas, fonts, palette, search, width, height);
+        if (sort_dropdown_.open) {
+            LayoutDropdownPopup(sort_dropdown_, Bounds(sort_box_), width, height);
+            DrawDropdownPopup(canvas, sort_dropdown_, mouse_x_, mouse_y_, fonts.body, palette);
+        }
     }
 }
 
@@ -220,18 +277,52 @@ void SearchDialog::DrawCategories(SkCanvas* canvas, const DialogFonts& fonts,
 
 void SearchDialog::DrawTable(SkCanvas* canvas, const DialogFonts& fonts,
                              const ThemePalette& palette, const SearchSnapshot& search) {
-    const auto count = indexers_ ? search.indexers.size() : search.results.size();
-    const auto matches = [&](const auto& item) { return item.id == selected_id_; };
-    if (!(indexers_ ? std::ranges::any_of(search.indexers, matches)
-                    : std::ranges::any_of(search.results, matches))) {
-        selected_id_.clear();
+    std::vector<std::size_t> order;
+    selected_magnet_.clear();
+    if (indexers_) {
+        if (!selected_id_.empty() &&
+            std::ranges::find(search.indexers, selected_id_, &TorznabIndexerConfig::id) ==
+                search.indexers.end()) {
+            ResetIndexer();
+        }
+    } else {
+        if (last_filter_ != inputs_[Filter].text) {
+            last_filter_ = inputs_[Filter].text;
+            scroll_ = {};
+        }
+        using Sort = SearchSortColumn;
+        constexpr std::array columns{Sort::Seeders, Sort::Seeders, Sort::Size,    Sort::Size,
+                                     Sort::Title,   Sort::Title,   Sort::Indexer, Sort::Indexer};
+        constexpr std::array ascending{false, true, false, true, true, false, true, false};
+        const auto sort = sort_dropdown_.selected_index;
+        order = FilterAndSortSearchResults(search.results, last_filter_, columns[sort],
+                                           ascending[sort]);
+        filtered_count_ = order.size();
+        if (!selected_id_.empty()) {
+            const auto it = std::ranges::find_if(
+                order, [&](auto i) { return search.results[i].id == selected_id_; });
+            if (it == order.end()) {
+                selected_id_.clear();
+            } else {
+                selected_magnet_ = BuildMagnetUriFromSearchResult(search.results[*it]);
+            }
+        }
     }
+    const auto count = indexers_ ? search.indexers.size() : order.size();
     rows_.clear();
     DrawInsetListFrame(canvas, list_, palette);
     const auto body = list_.makeInset(2, 2);
     scroll_.SetBounds(kRowHeight * static_cast<float>(count), std::max(0.0F, body.height()));
     canvas->save();
     canvas->clipRect(body);
+    if (count == 0U) {
+        const std::string_view empty_msg =
+            indexers_
+                ? "No Torznab indexers configured yet."
+                : (search.searching ? "Searching enabled indexers..." : "No results to display.");
+        DrawTextBox(canvas, empty_msg, fonts.body, palette.text_muted, body, TextAlign::Center,
+                    true);
+    }
     const auto first = static_cast<std::size_t>(scroll_.offset_y / kRowHeight);
     for (auto i = first; i < count; ++i) {
         const float y = body.top() + static_cast<float>(i) * kRowHeight - scroll_.offset_y;
@@ -240,7 +331,7 @@ void SearchDialog::DrawTable(SkCanvas* canvas, const DialogFonts& fonts,
         }
         const auto row =
             SkRect::MakeXYWH(body.left(), y, body.width() - scroll_.ScrollbarInset(), kRowHeight);
-        const auto& id = indexers_ ? search.indexers[i].id : search.results[i].id;
+        const auto& id = indexers_ ? search.indexers[i].id : search.results[order[i]].id;
         rows_.emplace_back(row, id);
         const bool selected = !id.empty() && id == selected_id_;
         if (selected || row.contains(mouse_x_, mouse_y_)) {
@@ -263,7 +354,7 @@ void SearchDialog::DrawTable(SkCanvas* canvas, const DialogFonts& fonts,
             DrawTextBox(canvas, item.last_status, fonts.small, muted,
                         SkRect::MakeLTRB(left, y + 22, right, y + 40));
         } else {
-            const auto& result = search.results[i];
+            const auto& result = search.results[order[i]];
             DrawTextBox(canvas, result.title, fonts.body, text,
                         SkRect::MakeLTRB(left, y + 2, right - 110, y + 22));
             DrawTextBox(canvas, FormatBytes(result.size_bytes), fonts.body, text,
@@ -290,7 +381,35 @@ UiRect SearchDialog::Track() const noexcept {
     return ScrollState::ScrollbarTrackRect(Bounds(list_));
 }
 
-void SearchDialog::OnMouseDown(float x, float y) {
+void SearchDialog::Download() {
+    auto& action = action_.emplace(SearchDialogAction::Type::Download);
+    action.id = selected_id_;
+    action.category = inputs_[Label].text;
+    action.paused = paused_;
+    copied_until_ = 0;
+}
+
+void SearchDialog::OnDoubleClick(float x, float y) {
+    if (indexers_ || dropdown_.open || sort_dropdown_.open || !list_.contains(x, y)) {
+        return;
+    }
+    for (const auto& [rect, id] : rows_) {
+        if (rect.contains(x, y) && !id.empty() && id == selected_id_) {
+            Download();
+            return;
+        }
+    }
+}
+
+void SearchDialog::OnMouseDown(float x, float y, const SessionSnapshot* snapshot, HWND owner) {
+    if (sort_dropdown_.open) {
+        if (auto item = sort_dropdown_.HitTestItem(x, y)) {
+            sort_dropdown_.selected_index = *item;
+            scroll_ = {};
+        }
+        sort_dropdown_.Close();
+        return;
+    }
     if (dropdown_.open) {
         if (auto item = dropdown_.HitTestItem(x, y);
             item && first_category_ + *item < categories_.size()) {
@@ -321,6 +440,14 @@ void SearchDialog::OnMouseDown(float x, float y) {
         }
         return;
     }
+    const auto find_indexer = [&](const std::string& id) -> const TorznabIndexerConfig* {
+        if (!snapshot) {
+            return nullptr;
+        }
+        const auto& entries = snapshot->search.indexers;
+        const auto it = std::ranges::find(entries, id, &TorznabIndexerConfig::id);
+        return it != entries.end() ? &*it : nullptr;
+    };
     if (close_.contains(x, y)) {
         Close();
     } else if (submit_.contains(x, y)) {
@@ -329,7 +456,20 @@ void SearchDialog::OnMouseDown(float x, float y) {
         if (!scroll_.BeginScrollbarDrag(Track(), x, y)) {
             for (const auto& [rect, id] : rows_) {
                 if (rect.contains(x, y)) {
+                    if (indexers_) {
+                        const auto* item = find_indexer(id);
+                        if (!item) {
+                            return;
+                        }
+                        inputs_[Name].SetText(item->name);
+                        inputs_[Url].SetText(item->url);
+                        inputs_[Key].SetText({});
+                        inputs_[Key].placeholder = "API key (leave blank to keep stored)";
+                        selected_enabled_ = item->enabled;
+                    }
+                    selected_magnet_.clear();
                     selected_id_ = id;
+                    confirm_remove_ = false;
                     break;
                 }
             }
@@ -338,23 +478,46 @@ void SearchDialog::OnMouseDown(float x, float y) {
         if (!selected_id_.empty() && test_.contains(x, y)) {
             action_.emplace(SearchDialogAction::Type::Test).id = selected_id_;
         } else if (!selected_id_.empty() && remove_.contains(x, y)) {
-            action_.emplace(SearchDialogAction::Type::Remove).id = selected_id_;
-            selected_id_.clear();
+            if (!confirm_remove_) {
+                confirm_remove_ = true;
+            } else {
+                confirm_remove_ = false;
+                action_.emplace(SearchDialogAction::Type::Remove).id = selected_id_;
+                ResetIndexer();
+            }
+            return;
+        } else if (!selected_id_.empty() && new_.contains(x, y)) {
+            ResetIndexer();
+            inputs_[Name].Focus();
+        } else if (!selected_id_.empty() && toggle_.contains(x, y)) {
+            if (const auto* item = find_indexer(selected_id_)) {
+                auto& config = action_.emplace(SearchDialogAction::Type::Add).indexer;
+                config.id = item->id;
+                config.name = item->name;
+                config.url = item->url;
+                selected_enabled_ = !selected_enabled_;
+                config.enabled = selected_enabled_;
+            }
         }
+    } else if (sort_box_.contains(x, y)) {
+        sort_dropdown_.open = true;
     } else if (category_box_.contains(x, y)) {
         dropdown_.open = true;
     } else if (clear_.contains(x, y)) {
         inputs_[Query].SetText({});
+        inputs_[Filter].SetText({});
         category_id_.clear();
         SelectTab(false);
         action_.emplace(SearchDialogAction::Type::Clear);
     } else if (pause_.contains(x, y)) {
         paused_ = !paused_;
+    } else if (copy_.contains(x, y) && !selected_magnet_.empty()) {
+        Win32Window::SetClipboardText(owner, selected_magnet_);
+        if (Win32Window::GetClipboardText(owner) == selected_magnet_) {
+            copied_until_ = GetTickCount64() + 2500;
+        }
     } else if (download_.contains(x, y) && !selected_id_.empty()) {
-        auto& action = action_.emplace(SearchDialogAction::Type::Download);
-        action.id = selected_id_;
-        action.category = inputs_[Label].text;
-        action.paused = paused_;
+        Download();
     }
 }
 
@@ -386,15 +549,16 @@ void SearchDialog::OnMouseWheel(float delta) {
         } else if (delta > 0 && first_category_ > 0) {
             --first_category_;
         }
-    } else {
+    } else if (list_.contains(mouse_x_, mouse_y_)) {
         scroll_.ScrollBy(-delta * kRowHeight);
     }
 }
 
 bool SearchDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
                              const TextInputKeyCallbacks& clip) {
-    if (dropdown_.open) {
+    if (dropdown_.open || sort_dropdown_.open) {
         dropdown_.Close();
+        sort_dropdown_.Close();
         return true;
     }
     if (vk == VK_ESCAPE) {
@@ -402,7 +566,9 @@ bool SearchDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
         return true;
     }
     if (vk == VK_RETURN) {
-        Submit();
+        if (!inputs_[Filter].focused) {
+            Submit();
+        }
         return true;
     }
     if (vk == VK_TAB) {
@@ -410,7 +576,7 @@ bool SearchDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
             const std::array fields{&inputs_[Name], &inputs_[Url], &inputs_[Key]};
             return CycleTextInputFocus(fields, shift);
         }
-        const std::array fields{&inputs_[Query], &inputs_[Label]};
+        const std::array fields{&inputs_[Query], &inputs_[Filter], &inputs_[Label]};
         return CycleTextInputFocus(fields, shift);
     }
     for (auto& input : inputs_) {
@@ -439,18 +605,38 @@ bool SearchDialog::OnChar(std::uint32_t codepoint) {
 
 CursorShape SearchDialog::CursorForPoint(float x, float y) const noexcept {
     if (dropdown_.open) {
-        return CursorShape::Hand;
+        return (dropdown_.HitTestItem(x, y).has_value() || dropdown_.trigger_rect.Contains(x, y))
+                   ? CursorShape::Hand
+                   : CursorShape::Arrow;
     }
-    for (const auto& field : fields_) {
-        if (field.contains(x, y)) {
+    if (sort_dropdown_.open) {
+        return (sort_dropdown_.HitTestItem(x, y).has_value() ||
+                sort_dropdown_.trigger_rect.Contains(x, y))
+                   ? CursorShape::Hand
+                   : CursorShape::Arrow;
+    }
+    for (std::size_t i = 0; i < fields_.size(); ++i) {
+        if (!fields_[i].isEmpty() && fields_[i].contains(x, y)) {
+            if (i == Query && !inputs_[Query].text.empty() &&
+                SearchInputClearRect(fields_[i]).contains(x, y)) {
+                return CursorShape::Hand;
+            }
             return CursorShape::IBeam;
         }
     }
-    const bool action = indexers_ ? test_.contains(x, y) || remove_.contains(x, y)
-                                  : clear_.contains(x, y) || category_box_.contains(x, y) ||
-                                        download_.contains(x, y) || pause_.contains(x, y);
-    if (action || submit_.contains(x, y) || close_.contains(x, y) || search_tab_.contains(x, y) ||
-        indexers_tab_.contains(x, y)) {
+    const bool has_sel_id = !selected_id_.empty();
+    const bool has_mag = !selected_magnet_.empty();
+    const bool can_search = enabled_indexer_ && !inputs_[Query].text.empty();
+    const bool action =
+        indexers_
+            ? ((has_sel_id && (test_.contains(x, y) || remove_.contains(x, y) ||
+                               toggle_.contains(x, y) || new_.contains(x, y))) ||
+               (CanSubmit() && submit_.contains(x, y)))
+            : (clear_.contains(x, y) || category_box_.contains(x, y) || sort_box_.contains(x, y) ||
+               pause_.contains(x, y) || (can_search && submit_.contains(x, y)) ||
+               (has_mag && (copy_.contains(x, y) || download_.contains(x, y))));
+    if (action || close_.contains(x, y) || search_tab_.contains(x, y) ||
+        indexers_tab_.contains(x, y) || (!rows_.empty() && list_.contains(x, y))) {
         return CursorShape::Hand;
     }
     return CursorShape::Arrow;

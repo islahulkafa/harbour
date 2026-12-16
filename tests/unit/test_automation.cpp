@@ -10,14 +10,173 @@
 #include <vector>
 
 #include "crypto/sha1.hpp"
+#include "platform/crash_handler.hpp"
+#include "platform/dpapi.hpp"
+#include "platform/file.hpp"
 #include "session/automation.hpp"
+#include "session/session_log.hpp"
 #include "session/settings.hpp"
 #include "storage/disk_manager.hpp"
 #include "torrent/resume_data.hpp"
 #include "torrent/torrent_creator.hpp"
 #include "torrent/torrent_meta.hpp"
+#include "ui/layout/desktop_helpers.hpp"
+#include "ui/layout/widget_state.hpp"
+
+TEST(DesktopTest, PortableInstancesStripLaunchFlagsAndScopePaths) {
+    const std::vector<std::string> args{"--portable", "--minimized", "--other", "x.torrent"};
+    const auto cfg = harbour::ResolveStartupConfig(args, L"C:/App", false, {}, {});
+    EXPECT_EQ(cfg.args, std::vector<std::string>{"x.torrent"});
+    EXPECT_TRUE(cfg.minimized);
+    EXPECT_EQ(cfg.state_dir, L"C:/App/state");
+    EXPECT_EQ(cfg.download_dir, L"C:/App/downloads");
+    EXPECT_EQ(cfg.instance_key,
+              harbour::ResolveStartupConfig({}, L"c:/app", true, {}, {}).instance_key);
+    EXPECT_NE(cfg.instance_key,
+              harbour::ResolveStartupConfig({}, L"C:/Other", true, {}, {}).instance_key);
+    const auto installed =
+        harbour::ResolveStartupConfig({}, L"C:/App", false, L"C:/Local", L"C:/User");
+    EXPECT_EQ(installed.state_dir, L"C:/Local/Harbour/state");
+    EXPECT_EQ(installed.download_dir, L"C:/User/Downloads");
+    EXPECT_TRUE(installed.instance_key.empty());
+}
+
+TEST(DesktopTest, ClipboardAcceptsOnlySingleValidMagnets) {
+    const std::string uri = "magnet:?xt=urn:btih:" + std::string(40, 'a');
+    EXPECT_EQ(harbour::ExtractClipboardMagnetUri(" \t" + uri + "\r\n"), uri);
+    EXPECT_TRUE(harbour::ExtractClipboardMagnetUri(uri + "\nextra").empty());
+    EXPECT_TRUE(harbour::ExtractClipboardMagnetUri("magnet:?xt=invalid").empty());
+    harbour::SessionSettings settings;
+    EXPECT_FALSE(settings.clipboard_magnet_watcher);
+    settings.clipboard_magnet_watcher = true;
+    auto loaded = harbour::DecodeSettings(harbour::EncodeSettings(settings));
+    ASSERT_TRUE(loaded);
+    EXPECT_TRUE(loaded->clipboard_magnet_watcher);
+}
+
+TEST(SecurityHardeningTest, DpapiProtectsAndRejectsWrongPurposeOrCorruptedBlob) {
+    const auto enc = harbour::ProtectUserSecret("s3cr3t-pass!", "harbour.proxy_pass");
+    ASSERT_TRUE(enc.has_value());
+    EXPECT_FALSE(enc->empty());
+
+    const auto dec = harbour::UnprotectUserSecret(*enc, "harbour.proxy_pass");
+    ASSERT_TRUE(dec.has_value());
+    EXPECT_EQ(*dec, "s3cr3t-pass!");
+
+    EXPECT_FALSE(harbour::UnprotectUserSecret(*enc, "harbour.other_purpose").has_value());
+
+    auto tampered = *enc;
+    tampered[tampered.size() / 2U] ^= std::byte{0xFF};
+    EXPECT_FALSE(harbour::UnprotectUserSecret(tampered, "harbour.proxy_pass").has_value());
+}
+
+TEST(SecurityHardeningTest, SettingsEncryptsProxyPasswordAndRecoversOnFailure) {
+    harbour::SessionSettings settings;
+    settings.listen_port = 55112U;
+    settings.proxy.password = "my-socks-secret";
+
+    const auto encoded = harbour::EncodeSettings(settings);
+    const std::string_view wire(reinterpret_cast<const char*>(encoded.data()), encoded.size());
+    EXPECT_EQ(wire.find("my-socks-secret"), std::string_view::npos);
+    EXPECT_NE(wire.find("proxy_pass_dpapi"), std::string_view::npos);
+    EXPECT_EQ(wire.find("10:proxy_pass"), std::string_view::npos);
+
+    bool decrypt_failed = true;
+    const auto decoded = harbour::DecodeSettings(encoded, &decrypt_failed);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_FALSE(decrypt_failed);
+    EXPECT_EQ(decoded->proxy.password, "my-socks-secret");
+
+    constexpr std::string_view legacy_valid = "d11:listen_porti51413e10:proxy_pass9:oldsecrete";
+    bool legacy_failed = true;
+    const auto legacy_dec =
+        harbour::DecodeSettings(std::as_bytes(std::span(legacy_valid)), &legacy_failed);
+    ASSERT_TRUE(legacy_dec.has_value());
+    EXPECT_FALSE(legacy_failed);
+    EXPECT_EQ(legacy_dec->proxy.password, "oldsecret");
+
+    constexpr std::string_view bad_dpapi = "d11:listen_porti52222e16:proxy_pass_dpapi4:xxxxe";
+    bool bad_failed = false;
+    const auto bad_dec = harbour::DecodeSettings(std::as_bytes(std::span(bad_dpapi)), &bad_failed);
+    ASSERT_TRUE(bad_dec.has_value());
+    EXPECT_TRUE(bad_failed);
+    EXPECT_EQ(bad_dec->listen_port, 52222U);
+    EXPECT_TRUE(bad_dec->proxy.password.empty());
+}
+
+TEST(CrashHandlerTest, PrunesOldDumpsConsumesMarkerAndRedactsLogs) {
+    const auto dir = std::filesystem::temp_directory_path() / "harbour_crash_unit_test";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    const auto crashes = dir / "crashes";
+    std::filesystem::create_directories(crashes, ec);
+
+    for (int i = 1; i <= 7; ++i) {
+        const std::string stem = std::format("harbour-20261214-07000{}-pid100", i);
+        std::ofstream(crashes / (stem + ".dmp")) << "dmp";
+        std::ofstream(crashes / (stem + ".log")) << "log";
+    }
+    harbour::PruneCrashDirectory(crashes, 5U);
+    int dmp_count = 0;
+    for (const auto& e : std::filesystem::directory_iterator(crashes)) {
+        if (e.path().extension() == ".dmp") {
+            ++dmp_count;
+        }
+    }
+    EXPECT_EQ(dmp_count, 5);
+    EXPECT_FALSE(std::filesystem::exists(crashes / "harbour-20261214-070001-pid100.dmp"));
+    EXPECT_FALSE(std::filesystem::exists(crashes / "harbour-20261214-070002-pid100.log"));
+    EXPECT_TRUE(std::filesystem::exists(crashes / "harbour-20261214-070007-pid100.dmp"));
+
+    {
+        std::ofstream m(crashes / "last_crash.marker");
+        m << (crashes / "harbour-20261214-070007-pid100.dmp").string() << "\n"
+          << (crashes / "harbour-20261214-070007-pid100.log").string() << "\n";
+    }
+    const auto notice = harbour::ConsumeNewCrashNotice(dir);
+    ASSERT_TRUE(notice.has_value());
+    EXPECT_EQ(notice->dump_path.filename(), "harbour-20261214-070007-pid100.dmp");
+    EXPECT_FALSE(harbour::ConsumeNewCrashNotice(dir).has_value());
+
+    const std::array<harbour::LogEntry, 1> logs{
+        harbour::LogEntry{1U, 1000, harbour::LogLevel::Warning, harbour::LogCategory::Network,
+                          "GET https://idx.example/api?t=search&apikey=TOPSECRET123&q=test"}};
+    const std::string tail = harbour::FormatRedactedCrashLogTail(logs);
+    EXPECT_EQ(tail.find("TOPSECRET123"), std::string::npos);
+    EXPECT_NE(tail.find("apikey=[REDACTED]"), std::string::npos);
+
+    std::filesystem::remove_all(dir, ec);
+}
+
+TEST(StorageTest, QueriesDiskSpaceForMissingNestedDirAndFormatsWarning) {
+    const auto missing = std::filesystem::temp_directory_path() / "harbour_nonexistent_a" / "b";
+    const auto info = harbour::QueryDiskSpace(missing);
+    ASSERT_TRUE(info.has_value());
+    EXPECT_GT(info->total_bytes, 0ULL);
+
+    const auto ok = harbour::FormatDiskSpaceStatus(500ULL, 1000ULL);
+    EXPECT_FALSE(ok.low_space);
+    const auto tight = harbour::FormatDiskSpaceStatus(2000ULL, 1000ULL);
+    EXPECT_TRUE(tight.low_space);
+    EXPECT_NE(tight.text.find("needs"), std::string::npos);
+}
 
 namespace {
+
+TEST(DesktopTest, AggregatesOnlyActiveBytes) {
+    using namespace harbour;
+    const TaskbarTorrentProgressInput rows[]{{true, false, false, false, 5, 10},
+                                             {true, false, false, false, 10, 90},
+                                             {false, true, false, false, 90, 100}};
+    const auto active = ComputeTaskbarProgress(rows);
+    EXPECT_EQ(active.completed, 15U);
+    EXPECT_EQ(active.total, 100U);
+    const TaskbarTorrentProgressInput error{false, false, true, true, 0, 0};
+    const auto failed = ComputeTaskbarProgress(std::span(&error, 1));
+    EXPECT_EQ(failed.mode, TaskbarProgressMode::Error);
+    EXPECT_EQ(failed.completed, 1U);
+    EXPECT_EQ(failed.total, 1U);
+}
 
 TEST(AutomationTest, LegacyRemoteSettingsLoadWithoutBeingReencoded) {
     constexpr std::string_view legacy =
@@ -83,24 +242,17 @@ TEST(AutomationUnitTest, ExpandsAndQuotesCompletionCommandPlaceholders) {
     notice.tags = {"fast", "lts"};
 
     const std::string cmd = harbour::CompletionCommandRunner::ExpandCommandTemplate(
-        "hook.exe --name %N --file %F --dir %D --hash %I --cat %C --tags %L",
-        notice
-    );
-    EXPECT_EQ(
-        cmd,
-        "hook.exe --name \"Ubuntu Desktop ISO\" --file \"C:\\Downloads\\Ubuntu Desktop ISO\" "
-        "--dir C:\\Downloads --hash 0123456789abcdef0123456789abcdef01234567 "
-        "--cat \"Linux ISOs\" --tags fast,lts"
-    );
+        "hook.exe --name %N --file %F --dir %D --hash %I --cat %C --tags %L", notice);
+    EXPECT_EQ(cmd,
+              "hook.exe --name \"Ubuntu Desktop ISO\" --file \"C:\\Downloads\\Ubuntu Desktop ISO\" "
+              "--dir C:\\Downloads --hash 0123456789abcdef0123456789abcdef01234567 "
+              "--cat \"Linux ISOs\" --tags fast,lts");
 }
 
 TEST(AutomationUnitTest, RoundTripsAutomationSettingsAndResumeOverrides) {
     harbour::SessionSettings s;
     s.watch_folders.push_back(harbour::WatchFolderConfig{
-        .watch_dir = "C:\\Watch\\ISO",
-        .category = "Linux",
-        .save_path = "C:\\ISO"
-    });
+        .watch_dir = "C:\\Watch\\ISO", .category = "Linux", .save_path = "C:\\ISO"});
     s.alt_speed.enabled = true;
     s.alt_speed.download_limit_bps = 128000ULL;
     s.alt_speed.upload_limit_bps = 32000ULL;
@@ -152,7 +304,8 @@ TEST(AutomationUnitTest, DiskManagerWritesHbExtensionAndFinalizesAtomically) {
     const auto payload = MakePattern(20000U, 11U);
     {
         std::ofstream out(src_dir / "sample.bin", std::ios::binary);
-        out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
     }
 
     harbour::TorrentCreateOptions copts;
@@ -166,12 +319,10 @@ TEST(AutomationUnitTest, DiskManagerWritesHbExtensionAndFinalizesAtomically) {
     {
         harbour::DiskManager dm(1U, 1024U * 1024U, {});
         ASSERT_TRUE(dm.RegisterTorrent(1U, *meta, dl_dir, {}, true).has_value());
-        dm.AsyncWriteBlock(
-            1U, 0U, 0U, std::vector<std::byte>(payload.begin(), payload.begin() + 16384)
-        );
-        dm.AsyncWriteBlock(
-            1U, 1U, 0U, std::vector<std::byte>(payload.begin() + 16384, payload.end())
-        );
+        dm.AsyncWriteBlock(1U, 0U, 0U,
+                           std::vector<std::byte>(payload.begin(), payload.begin() + 16384));
+        dm.AsyncWriteBlock(1U, 1U, 0U,
+                           std::vector<std::byte>(payload.begin() + 16384, payload.end()));
         dm.AsyncFinalizeTorrent(1U);
 
         bool finalized = false;

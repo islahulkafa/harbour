@@ -13,24 +13,6 @@ constexpr float kFeedRowH = 42.0F;
 constexpr float kArticleRowH = 40.0F;
 constexpr float kRuleRowH = 34.0F;
 
-[[nodiscard]] std::string FormatArticleSize(std::uint64_t bytes) {
-    if (bytes == 0) {
-        return {};
-    }
-    constexpr double kMiB = 1024.0 * 1024.0;
-    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-    char buf[32]{};
-    if (static_cast<double>(bytes) >= kGiB) {
-        std::snprintf(buf, sizeof(buf), "%.2f GiB", static_cast<double>(bytes) / kGiB);
-    } else if (static_cast<double>(bytes) >= kMiB) {
-        std::snprintf(buf, sizeof(buf), "%.1f MiB", static_cast<double>(bytes) / kMiB);
-    } else {
-        std::snprintf(buf, sizeof(buf), "%llu KiB",
-                      static_cast<unsigned long long>(std::max<std::uint64_t>(1, bytes / 1024)));
-    }
-    return std::string(buf);
-}
-
 } // namespace
 
 void RssDialog::Open(const SessionSnapshot* snap) {
@@ -39,6 +21,11 @@ void RssDialog::Open(const SessionSnapshot* snap) {
     feed_url_input_.placeholder = "https://example.com/feed.xml";
     feed_interval_input_.SetText("15");
     feed_interval_input_.placeholder = "15";
+    rule_name_input_.placeholder = "Rule name";
+    must_contain_input_.placeholder = "Keywords or regex (must contain)";
+    must_not_contain_input_.placeholder = "Exclude keywords";
+    category_input_.placeholder = "Optional category";
+    save_path_input_.placeholder = "Optional save folder";
     BlurAllInputs();
     SyncFromSnapshot(snap);
 }
@@ -186,19 +173,21 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
         const float url_lbl_w = 64.0F;
         const float gap = 8.0F;
 
-        refresh_all_btn_ =
-            SkRect::MakeXYWH(win_w - pad - refresh_all_w, top_row_y, refresh_all_w, 28.0F);
+        refresh_all_btn_ = SkRect::MakeXYWH(win_w - pad - refresh_all_w, top_row_y, refresh_all_w,
+                                            DialogMetrics::kInputH);
         add_feed_btn_ = SkRect::MakeXYWH(refresh_all_btn_.left() - gap - add_btn_w, top_row_y,
-                                         add_btn_w, 28.0F);
-        feed_interval_rect_ =
-            SkRect::MakeXYWH(add_feed_btn_.left() - gap - interval_w, top_row_y, interval_w, 28.0F);
-        const SkRect interval_lbl_rect = SkRect::MakeXYWH(
-            feed_interval_rect_.left() - 4.0F - interval_lbl_w, top_row_y, interval_lbl_w, 28.0F);
-        const SkRect url_lbl_rect = SkRect::MakeXYWH(pad, top_row_y, url_lbl_w, 28.0F);
+                                         add_btn_w, DialogMetrics::kInputH);
+        feed_interval_rect_ = SkRect::MakeXYWH(add_feed_btn_.left() - gap - interval_w, top_row_y,
+                                               interval_w, DialogMetrics::kInputH);
+        const SkRect interval_lbl_rect =
+            SkRect::MakeXYWH(feed_interval_rect_.left() - 4.0F - interval_lbl_w, top_row_y,
+                             interval_lbl_w, DialogMetrics::kInputH);
+        const SkRect url_lbl_rect =
+            SkRect::MakeXYWH(pad, top_row_y, url_lbl_w, DialogMetrics::kInputH);
         feed_url_rect_ = SkRect::MakeXYWH(
             url_lbl_rect.right() + 4.0F, top_row_y,
             std::max(120.0F, interval_lbl_rect.left() - gap - (url_lbl_rect.right() + 4.0F)),
-            28.0F);
+            DialogMetrics::kInputH);
 
         DrawTextBox(canvas, "Feed URL:", fonts.body, palette.text_secondary, url_lbl_rect);
         DrawSearchInput(canvas, feed_url_rect_, feed_url_input_, fonts.body, palette,
@@ -226,6 +215,10 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
 
         canvas->save();
         canvas->clipRect(feeds_list_rect_.makeInset(2.0F, 2.0F));
+        if (feeds_.empty()) {
+            DrawTextBox(canvas, "No RSS feeds", fonts.small, palette.text_muted, feeds_list_rect_,
+                        TextAlign::Center, true);
+        }
         for (std::size_t i = 0; i < feeds_.size(); ++i) {
             const float ry = feeds_list_rect_.top() + 2.0F + (static_cast<float>(i) * kFeedRowH) -
                              feeds_scroll_.offset_y;
@@ -244,7 +237,7 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
             const std::string title = feeds_[i].name.empty() ? feeds_[i].url : feeds_[i].name;
             const float feed_sb = feeds_scroll_.ScrollbarInset(10.0F);
             DrawTextBox(canvas, title, fonts.body,
-                        selected ? palette.text_on_accent : palette.text_secondary,
+                        selected ? palette.text_on_accent : palette.text_primary,
                         SkRect::MakeXYWH(row.left() + 8.0F, row.top() + 3.0F,
                                          row.width() - 16.0F - feed_sb, 18.0F));
             std::string sub = feeds_[i].updating ? "Updating..." : feeds_[i].status;
@@ -295,6 +288,10 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
 
             canvas->save();
             canvas->clipRect(articles_list_rect_.makeInset(2.0F, 2.0F));
+            if (active_feed->articles.empty()) {
+                DrawTextBox(canvas, "No articles in this feed.", fonts.small, palette.text_muted,
+                            articles_list_rect_, TextAlign::Center, true);
+            }
             for (std::size_t i = 0; i < active_feed->articles.size(); ++i) {
                 const auto& art = active_feed->articles[i];
                 const float ry = articles_list_rect_.top() + 2.0F +
@@ -321,8 +318,8 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
                             SkRect::MakeXYWH(row.left() + 8.0F, row.top() + 3.0F,
                                              row.width() - 16.0F - art_sb, 18.0F));
                 std::string meta = art.downloaded ? "Downloaded" : "Available";
-                if (const std::string sz = FormatArticleSize(art.size_bytes); !sz.empty()) {
-                    meta += " - " + sz;
+                if (art.size_bytes > 0ULL) {
+                    meta += " - " + FormatBytes(art.size_bytes);
                 }
                 if (!art.published.empty()) {
                     meta += " - " + art.published;
@@ -359,6 +356,10 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
 
         canvas->save();
         canvas->clipRect(rules_list_rect_.makeInset(2.0F, 2.0F));
+        if (rules_.empty()) {
+            DrawTextBox(canvas, "No auto-download rules", fonts.small, palette.text_muted,
+                        rules_list_rect_, TextAlign::Center, true);
+        }
         for (std::size_t i = 0; i < rules_.size(); ++i) {
             const float ry = rules_list_rect_.top() + 2.0F + (static_cast<float>(i) * kRuleRowH) -
                              rules_scroll_.offset_y;
@@ -403,7 +404,7 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
         const float right_x = pad + left_w + 12.0F;
         const float right_w = win_w - pad - right_x;
         const SkRect group_rect = SkRect::MakeXYWH(right_x, body_top, right_w, body_h);
-        DrawGroupBox(canvas, group_rect, "Rule Configuration", fonts.header, palette);
+        DrawGroupBox(canvas, group_rect, "Rule Configuration", fonts.body, palette);
 
         const float gx = group_rect.left() + 14.0F;
         const float lw = 122.0F;
@@ -461,7 +462,7 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
             SkRect::MakeXYWH(ix, y, std::max(80.0F, browse_path_btn_.left() - 6.0F - ix), 26.0F);
         DrawSearchInput(canvas, save_path_rect_, save_path_input_, fonts.body, palette,
                         cursor_visible, false, true, false);
-        DrawToolbarButton(canvas, browse_path_btn_, "Browse...", fonts.body, palette,
+        DrawToolbarButton(canvas, browse_path_btn_, "Browse", fonts.body, palette,
                           browse_path_btn_.contains(mouse_x_, mouse_y_), false, true, false);
         y += 36.0F;
 
@@ -469,10 +470,6 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
                                           group_rect.bottom() - 38.0F, 110.0F, 28.0F);
         DrawToolbarButton(canvas, save_rule_btn_, "Save Rule", fonts.body, palette,
                           save_rule_btn_.contains(mouse_x_, mouse_y_), false, true, true);
-
-        if (rule_feed_dropdown_.open) {
-            DrawDropdownPopup(canvas, rule_feed_dropdown_, mouse_x_, mouse_y_, fonts.body, palette);
-        }
     }
 
     const float close_w = 88.0F;
@@ -482,6 +479,10 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
                             close_btn_.left() - 12.0F);
     DrawToolbarButton(canvas, close_btn_, "Close", fonts.body, palette,
                       close_btn_.contains(mouse_x_, mouse_y_), false, true, false);
+
+    if (active_tab_ == 1 && rule_feed_dropdown_.open) {
+        DrawDropdownPopup(canvas, rule_feed_dropdown_, mouse_x_, mouse_y_, fonts.body, palette);
+    }
 }
 
 bool RssDialog::OnMouseMove(float x, float y) {
@@ -570,9 +571,7 @@ bool RssDialog::OnMouseDown(float x, float y, const FolderPicker& pick_folder) {
             return true;
         }
         rule_feed_dropdown_.Close();
-        if (rule_feed_rect_.contains(x, y)) {
-            return true;
-        }
+        return true;
     }
 
     if (close_btn_.contains(x, y)) {
@@ -597,7 +596,8 @@ bool RssDialog::OnMouseDown(float x, float y, const FolderPicker& pick_folder) {
         if (HandleTextInputMouseDown(feed_url_input_, feed_url_rect_, input_font_, x, y)) {
             return true;
         }
-        if (HandleTextInputMouseDown(feed_interval_input_, feed_interval_rect_, input_font_, x, y)) {
+        if (HandleTextInputMouseDown(feed_interval_input_, feed_interval_rect_, input_font_, x,
+                                     y)) {
             return true;
         }
         if (add_feed_btn_.contains(x, y)) {
@@ -796,18 +796,14 @@ void RssDialog::SubmitSaveRule() {
     status_error_.clear();
 }
 
-bool RssDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
-                          const ClipboardGetter& get_clip) {
+bool RssDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift, const ClipboardGetter& get_clip,
+                          const ClipboardSetter& set_clip) {
     if (!open_) {
         return false;
     }
     if (vk == VK_ESCAPE) {
         if (rule_feed_dropdown_.open) {
             rule_feed_dropdown_.Close();
-            return true;
-        }
-        if (AnyInputFocused()) {
-            BlurAllInputs();
             return true;
         }
         Close();
@@ -835,7 +831,7 @@ bool RssDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
             return true;
         }
     }
-    const TextInputKeyCallbacks clip_cb{get_clip, {}};
+    const TextInputKeyCallbacks clip_cb{get_clip, set_clip};
     for (TextInputState* inp : std::array<TextInputState*, 7>{
              &feed_url_input_, &feed_interval_input_, &rule_name_input_, &must_contain_input_,
              &must_not_contain_input_, &category_input_, &save_path_input_}) {
@@ -850,52 +846,35 @@ bool RssDialog::OnChar(std::uint32_t codepoint) {
     if (!open_ || codepoint < 32 || codepoint == 127) {
         return false;
     }
-    std::string utf8;
-    if (codepoint < 0x80) {
-        utf8.push_back(static_cast<char>(codepoint));
-    } else if (codepoint < 0x800) {
-        utf8.push_back(static_cast<char>(0xC0 | (codepoint >> 6)));
-        utf8.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-    } else if (codepoint < 0x10000) {
-        utf8.push_back(static_cast<char>(0xE0 | (codepoint >> 12)));
-        utf8.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-        utf8.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-    } else {
-        utf8.push_back(static_cast<char>(0xF0 | (codepoint >> 18)));
-        utf8.push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F)));
-        utf8.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-        utf8.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-    }
-
     if (feed_url_input_.focused) {
-        feed_url_input_.InsertText(utf8);
+        feed_url_input_.InsertChar(codepoint);
         return true;
     }
     if (feed_interval_input_.focused) {
-        if (utf8.size() == 1 && std::isdigit(static_cast<unsigned char>(utf8[0])) != 0) {
-            feed_interval_input_.InsertText(utf8);
+        if (codepoint >= '0' && codepoint <= '9') {
+            feed_interval_input_.InsertChar(codepoint);
             return true;
         }
         return false;
     }
     if (rule_name_input_.focused) {
-        rule_name_input_.InsertText(utf8);
+        rule_name_input_.InsertChar(codepoint);
         return true;
     }
     if (must_contain_input_.focused) {
-        must_contain_input_.InsertText(utf8);
+        must_contain_input_.InsertChar(codepoint);
         return true;
     }
     if (must_not_contain_input_.focused) {
-        must_not_contain_input_.InsertText(utf8);
+        must_not_contain_input_.InsertChar(codepoint);
         return true;
     }
     if (category_input_.focused) {
-        category_input_.InsertText(utf8);
+        category_input_.InsertChar(codepoint);
         return true;
     }
     if (save_path_input_.focused) {
-        save_path_input_.InsertText(utf8);
+        save_path_input_.InsertChar(codepoint);
         return true;
     }
     return false;
@@ -905,13 +884,22 @@ CursorShape RssDialog::CursorForPoint(float x, float y) const noexcept {
     if (!open_) {
         return CursorShape::Arrow;
     }
+    if (rule_feed_dropdown_.open) {
+        return (rule_feed_dropdown_.HitTestItem(x, y).has_value() ||
+                rule_feed_dropdown_.trigger_rect.Contains(x, y))
+                   ? CursorShape::Hand
+                   : CursorShape::Arrow;
+    }
     if (active_tab_ == 0) {
         if (feed_url_rect_.contains(x, y) || feed_interval_rect_.contains(x, y)) {
             return CursorShape::IBeam;
         }
-        if (add_feed_btn_.contains(x, y) || refresh_all_btn_.contains(x, y) ||
-            refresh_feed_btn_.contains(x, y) || remove_feed_btn_.contains(x, y) ||
-            download_article_btn_.contains(x, y)) {
+        if (add_feed_btn_.contains(x, y) || (!feeds_.empty() && refresh_all_btn_.contains(x, y)) ||
+            (!selected_feed_url_.empty() &&
+             (refresh_feed_btn_.contains(x, y) || remove_feed_btn_.contains(x, y))) ||
+            (!selected_article_guid_.empty() && download_article_btn_.contains(x, y)) ||
+            (!feed_row_rects_.empty() && feeds_list_rect_.contains(x, y)) ||
+            (!article_row_rects_.empty() && articles_list_rect_.contains(x, y))) {
             return CursorShape::Hand;
         }
     } else {
@@ -920,7 +908,9 @@ CursorShape RssDialog::CursorForPoint(float x, float y) const noexcept {
             save_path_rect_.contains(x, y)) {
             return CursorShape::IBeam;
         }
-        if (new_rule_btn_.contains(x, y) || delete_rule_btn_.contains(x, y) ||
+        if (new_rule_btn_.contains(x, y) ||
+            (!selected_rule_name_.empty() && delete_rule_btn_.contains(x, y)) ||
+            (!rule_row_rects_.empty() && rules_list_rect_.contains(x, y)) ||
             rule_enabled_rect_.contains(x, y) || rule_regex_rect_.contains(x, y) ||
             rule_smart_rect_.contains(x, y) || rule_paused_rect_.contains(x, y) ||
             rule_feed_rect_.contains(x, y) || browse_path_btn_.contains(x, y) ||

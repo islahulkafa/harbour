@@ -32,7 +32,10 @@ constexpr std::array<std::string_view, 6> kSettingsTabs{"General",    "Connectio
 } // namespace
 
 void SettingsDialog::Open(const SessionSettings& current, bool associations_registered,
-                          std::size_t ip_filter_rules) {
+                          std::size_t ip_filter_rules, bool auto_start) {
+    auto_start_ = auto_start;
+    auto_start_anim_.Snap(auto_start ? 1.0F : 0.0F);
+    clipboard_anim_.Snap(current.clipboard_magnet_watcher ? 1.0F : 0.0F);
     associations_registered_ = associations_registered;
     ip_filter_rules_ = ip_filter_rules;
     active_tab_ = Tab::General;
@@ -130,6 +133,8 @@ void SettingsDialog::Open(const SessionSettings& current, bool associations_regi
     sched_enabled_anim_.Snap(draft_.alt_speed.schedule_enabled ? 1.0F : 0.0F);
     run_ext_cmd_anim_.Snap(draft_.completion.run_external_command ? 1.0F : 0.0F);
     hovered_tab_.reset();
+    hovered_tooltip_.reset();
+    dropdown_.Close();
     for (auto& a : tab_hover_anims_) {
         a.Snap(0.0F);
     }
@@ -208,12 +213,12 @@ void SettingsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Dial
             SkRect::MakeXYWH(row.left() + 2.0F, ico.bottom() + 4.0F, row.width() - 4.0F, 16.0F),
             TextAlign::Center, true);
         static constexpr std::array<std::string_view, 6> kRailTips{
-            "General — Download folders, theme, and tray",
-            "Connection — Port, speed limits, transport, and discovery",
-            "Speed — Alternative speed limits and schedule",
-            "Automation — Watch folders and completion hook",
-            "Queue — Active download/seed limits and ratio",
-            "Privacy — Encryption, SOCKS5 proxy, and IP blocklist"};
+            "General - Download folders, theme, and tray",
+            "Connection - Port, speed limits, transport, and discovery",
+            "Speed - Alternative speed limits and schedule",
+            "Automation - Watch folders and completion hook",
+            "Queue - Active download/seed limits and ratio",
+            "Privacy - Encryption, SOCKS5 proxy, and IP blocklist"};
         tooltip_zones_.push_back(TooltipZone{
             UiRect{row.left(), row.top(), row.width(), row.height()}, std::string(kRailTips[i])});
     }
@@ -277,6 +282,8 @@ bool SettingsDialog::StepAnimation(float dt_sec, bool animations_enabled) noexce
     active |= append_hb_anim_.Step(dt_sec, animations_enabled);
     active |= default_auto_tmm_anim_.Step(dt_sec, animations_enabled);
     active |= notify_complete_anim_.Step(dt_sec, animations_enabled);
+    active |= auto_start_anim_.Step(dt_sec, animations_enabled);
+    active |= clipboard_anim_.Step(dt_sec, animations_enabled);
     active |= prevent_sleep_anim_.Step(dt_sec, animations_enabled);
     active |= sched_enabled_anim_.Step(dt_sec, animations_enabled);
     active |= run_ext_cmd_anim_.Step(dt_sec, animations_enabled);
@@ -292,6 +299,7 @@ bool SettingsDialog::IsAnimating() const noexcept {
            proxy_leak_anim_.IsActive() || ip_filter_enabled_anim_.IsActive() ||
            ip_filter_trackers_anim_.IsActive() || queue_enabled_anim_.IsActive() ||
            use_inc_dir_anim_.IsActive() || append_hb_anim_.IsActive() ||
+           auto_start_anim_.IsActive() || clipboard_anim_.IsActive() ||
            notify_complete_anim_.IsActive() || prevent_sleep_anim_.IsActive() ||
            default_auto_tmm_anim_.IsActive() || sched_enabled_anim_.IsActive() ||
            run_ext_cmd_anim_.IsActive();

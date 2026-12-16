@@ -47,7 +47,8 @@ public:
         path_input_.mouse_selecting = false;
     }
     bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
-                   const std::function<std::string()>& get_clipboard);
+                   const std::function<std::string()>& get_clipboard,
+                   const std::function<void(std::string_view)>& set_clipboard = {});
     bool OnChar(std::uint32_t codepoint);
     [[nodiscard]] CursorShape CursorForPoint(float x, float y) const noexcept;
 

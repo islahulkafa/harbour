@@ -61,7 +61,8 @@ public:
     }
     bool OnMouseWheel(float delta_y);
     bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
-                   const std::function<std::string()>& get_clipboard);
+                   const std::function<std::string()>& get_clipboard,
+                   const std::function<void(std::string_view)>& set_clipboard = {});
     bool OnChar(std::uint32_t codepoint);
     bool StepAnimation(float dt_sec, bool animations_enabled) noexcept;
     [[nodiscard]] bool IsAnimating() const noexcept;

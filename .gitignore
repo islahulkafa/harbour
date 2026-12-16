@@ -14,4 +14,7 @@ build-release/
 *.exe
 *.dll
 *.lib
+*.zip
+dist/
+Output/
 state/

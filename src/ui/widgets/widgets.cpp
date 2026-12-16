@@ -91,9 +91,9 @@ void DrawToolbarButton(SkCanvas* canvas, SkRect rect, std::string_view label, co
     ColorRgba border = palette.border_strong;
 
     if (destructive) {
-        bg = palette.status_error;
+        bg = palette.bg_destructive;
         fg = palette.text_on_accent;
-        border = palette.status_error;
+        border = palette.bg_destructive;
     } else if (primary) {
         bg = palette.accent_primary;
         fg = palette.text_on_accent;
@@ -105,7 +105,7 @@ void DrawToolbarButton(SkCanvas* canvas, SkRect rect, std::string_view label, co
     }
     if (hovered && enabled) {
         if (destructive) {
-            bg = LerpColor(palette.status_error, palette.text_on_accent, 0.12F);
+            bg = LerpColor(palette.bg_destructive, {0, 0, 0, 255}, 0.14F);
             border = bg;
         } else if (primary) {
             bg = LerpColor(palette.accent_primary, palette.text_on_accent, 0.10F);
@@ -288,13 +288,43 @@ void DrawTooltip(SkCanvas* canvas, SkRect anchor_rect, float window_w, float win
     if (canvas == nullptr || text.empty() || alpha <= 0.01F) {
         return;
     }
-    const bool use_layer = alpha < 0.99F;
-    if (use_layer) {
-        canvas->saveLayerAlpha(nullptr, static_cast<std::uint8_t>(alpha * 255.0F));
-    }
+    const std::uint8_t alpha_u8 = static_cast<std::uint8_t>(alpha * 255.0F);
+    const float max_tip_w = std::min(460.0F, std::max(80.0F, window_w - 16.0F));
+    const float max_text_w = std::max(40.0F, max_tip_w - 18.0F);
     const float text_w = font.measureText(text.data(), text.size(), SkTextEncoding::kUTF8);
-    const float tip_w = std::min(std::max(40.0F, window_w - 16.0F), text_w + 18.0F);
-    const float tip_h = 24.0F;
+
+    std::string line1;
+    std::string line2;
+    if (text_w <= max_text_w) {
+        line1 = std::string(text);
+    } else {
+        std::size_t split = text.size();
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            if (text[i] == ' ' || text[i] == ',') {
+                const std::size_t end = (text[i] == ',') ? i + 1U : i;
+                if (font.measureText(text.data(), end, SkTextEncoding::kUTF8) <= max_text_w) {
+                    split = end;
+                } else {
+                    break;
+                }
+            }
+        }
+        if (split < text.size()) {
+            line1 = std::string(text.substr(0, split));
+            line2 = std::string(text.substr(split));
+            while (!line2.empty() && line2.front() == ' ') {
+                line2.erase(line2.begin());
+            }
+        } else {
+            line1 = std::string(text);
+        }
+    }
+
+    const float w1 = font.measureText(line1.data(), line1.size(), SkTextEncoding::kUTF8);
+    const float w2 =
+        line2.empty() ? 0.0F : font.measureText(line2.data(), line2.size(), SkTextEncoding::kUTF8);
+    const float tip_w = std::min(max_tip_w, std::max(w1, w2) + 18.0F);
+    const float tip_h = line2.empty() ? 24.0F : 40.0F;
     const float raw_x = anchor_rect.centerX() - tip_w * 0.5F;
     const float x = std::clamp(raw_x, 8.0F, std::max(8.0F, window_w - tip_w - 8.0F));
     float y = anchor_rect.bottom() + 6.0F;
@@ -307,22 +337,34 @@ void DrawTooltip(SkCanvas* canvas, SkRect anchor_rect, float window_w, float win
 
     SkPaint bg;
     bg.setAntiAlias(true);
-    bg.setColor(ToSkColor(palette.bg_elevated));
+    bg.setColor(ToSkColor(palette.bg_elevated, alpha_u8));
     canvas->drawRRect(rrect, bg);
 
+    SkRect border_rect = tip_rect;
+    border_rect.inset(0.5F, 0.5F);
     SkPaint stroke;
     stroke.setAntiAlias(true);
     stroke.setStyle(SkPaint::kStroke_Style);
     stroke.setStrokeWidth(1.0F);
-    stroke.setColor(ToSkColor(palette.border_strong));
-    canvas->drawRRect(rrect, stroke);
+    stroke.setColor(ToSkColor(palette.border_strong, alpha_u8));
+    canvas->drawRRect(SkRRect::MakeRectXY(border_rect, 2.0F, 2.0F), stroke);
 
-    DrawTextBox(canvas, text, font, palette.text_primary,
-                SkRect::MakeLTRB(tip_rect.left() + 6.0F, tip_rect.top(), tip_rect.right() - 6.0F,
-                                 tip_rect.bottom()),
-                TextAlign::Center, true);
-    if (use_layer) {
-        canvas->restore();
+    ColorRgba fg = palette.text_primary;
+    fg.a = static_cast<std::uint8_t>((static_cast<unsigned>(fg.a) * alpha_u8) / 255U);
+    if (line2.empty()) {
+        DrawTextBox(canvas, line1, font, fg,
+                    SkRect::MakeLTRB(tip_rect.left() + 6.0F, tip_rect.top(),
+                                     tip_rect.right() - 6.0F, tip_rect.bottom()),
+                    TextAlign::Center, true);
+    } else {
+        DrawTextBox(canvas, line1, font, fg,
+                    SkRect::MakeXYWH(tip_rect.left() + 8.0F, tip_rect.top() + 3.0F,
+                                     tip_rect.width() - 16.0F, 17.0F),
+                    TextAlign::Left, true);
+        DrawTextBox(canvas, line2, font, fg,
+                    SkRect::MakeXYWH(tip_rect.left() + 8.0F, tip_rect.top() + 20.0F,
+                                     tip_rect.width() - 16.0F, 17.0F),
+                    TextAlign::Left, true);
     }
 }
 
@@ -361,7 +403,7 @@ void DrawDropdownTrigger(SkCanvas* canvas, SkRect rect, std::string_view selecte
 }
 
 void DrawDropdownPopup(SkCanvas* canvas, const DropdownState& state, float mouse_x, float mouse_y,
-                       const SkFont& font, const ThemePalette& palette) {
+                       const SkFont& font, const ThemePalette& palette, int highlighted_index) {
     if (canvas == nullptr || !state.open || state.options.empty()) {
         return;
     }
@@ -371,16 +413,23 @@ void DrawDropdownPopup(SkCanvas* canvas, const DropdownState& state, float mouse
     SkRect shadow_r = popup;
     shadow_r.offset(0.0F, 2.0F);
     SkPaint shadow;
-    shadow.setColor(ToSkColor({0, 0, 0, 64}));
+    shadow.setColor(ToSkColor(palette.shadow_scrim));
     canvas->drawRRect(SkRRect::MakeRectXY(shadow_r, 2.0F, 2.0F), shadow);
 
     SkPaint bg;
     bg.setColor(ToSkColor(palette.bg_elevated));
     canvas->drawRRect(frame, bg);
 
+    canvas->save();
+    canvas->clipRRect(frame, true);
     for (std::size_t i = 0; i < state.options.size() && i < state.item_rects.size(); ++i) {
         const SkRect ir = ToSkRect(state.item_rects[i]);
-        const bool hovered = ir.contains(mouse_x, mouse_y);
+        if (ir.bottom() < popup.top() || ir.top() > popup.bottom()) {
+            continue;
+        }
+        const bool hovered =
+            ir.contains(mouse_x, mouse_y) ||
+            (highlighted_index >= 0 && static_cast<std::size_t>(highlighted_index) == i);
         const bool selected = (i == state.selected_index);
         if (hovered) {
             SkPaint hbg;
@@ -392,11 +441,12 @@ void DrawDropdownPopup(SkCanvas* canvas, const DropdownState& state, float mouse
             canvas->drawRect(ir, sbg);
         }
         const ColorRgba fg = hovered ? palette.text_on_accent
-                                     : (selected ? palette.accent_primary : palette.text_primary);
+                                     : (selected ? palette.text_accent : palette.text_primary);
         DrawTextBox(canvas, state.options[i], font, fg,
                     SkRect::MakeLTRB(ir.left() + 8.0F, ir.top(), ir.right() - 8.0F, ir.bottom()),
                     TextAlign::Left, true);
     }
+    canvas->restore();
 
     SkRect br = popup;
     br.inset(0.5F, 0.5F);
@@ -454,7 +504,8 @@ std::size_t HitTestTextInputByte(std::string_view text, const SkFont& font,
 }
 
 bool HandleTextInputMouseDown(TextInputState& input, SkRect rect, const SkFont& font, float x,
-                              float y, bool leading_search_icon, bool enabled, bool shift) noexcept {
+                              float y, bool leading_search_icon, bool enabled,
+                              bool shift) noexcept {
     if (!enabled || !rect.contains(x, y)) {
         return false;
     }
@@ -550,24 +601,45 @@ void DrawSearchInput(SkCanvas* canvas, SkRect rect, TextInputState& input, const
         const auto [sel_lo, sel_hi] = input.SelectionRange();
         const float prefix_w = font.measureText(input.text.data(), sel_lo, SkTextEncoding::kUTF8);
         const float sel_end_w = font.measureText(input.text.data(), sel_hi, SkTextEncoding::kUTF8);
-        const float cursor_w = font.measureText(
-            input.text.data(), std::min(input.cursor, input.text.size()), SkTextEncoding::kUTF8);
-        input.EnsureCursorVisible(cursor_w, inner.width(), 6.0F);
+        if (input.focused && enabled) {
+            const float cursor_w =
+                font.measureText(input.text.data(), std::min(input.cursor, input.text.size()),
+                                 SkTextEncoding::kUTF8);
+            input.EnsureCursorVisible(cursor_w, inner.width(), 6.0F);
+        } else {
+            input.scroll_x = 0.0F;
+        }
         const float draw_x = inner.x() - input.scroll_x;
 
         if (sel_lo != sel_hi && input.focused && enabled) {
+            const SkRect sel_rect = SkRect::MakeLTRB(draw_x + prefix_w, inner.top() + 3.0F,
+                                                     draw_x + sel_end_w, inner.bottom() - 3.0F);
             SkPaint sel_paint;
             sel_paint.setColor(ToSkColor(palette.bg_selected));
-            canvas->drawRect(SkRect::MakeLTRB(draw_x + prefix_w, inner.top() + 3.0F,
-                                              draw_x + sel_end_w, inner.bottom() - 3.0F),
-                             sel_paint);
-        }
+            canvas->drawRect(sel_rect, sel_paint);
 
-        SkPaint text_paint;
-        text_paint.setAntiAlias(true);
-        text_paint.setColor(ToSkColor(enabled ? palette.text_primary : palette.text_muted));
-        canvas->drawSimpleText(input.text.data(), input.text.size(), SkTextEncoding::kUTF8, draw_x,
-                               base_y, font, text_paint);
+            SkPaint text_paint;
+            text_paint.setAntiAlias(true);
+            text_paint.setColor(ToSkColor(palette.text_primary));
+            canvas->save();
+            canvas->clipRect(sel_rect, SkClipOp::kDifference);
+            canvas->drawSimpleText(input.text.data(), input.text.size(), SkTextEncoding::kUTF8,
+                                   draw_x, base_y, font, text_paint);
+            canvas->restore();
+
+            text_paint.setColor(ToSkColor(palette.text_on_accent));
+            canvas->save();
+            canvas->clipRect(sel_rect);
+            canvas->drawSimpleText(input.text.data(), input.text.size(), SkTextEncoding::kUTF8,
+                                   draw_x, base_y, font, text_paint);
+            canvas->restore();
+        } else {
+            SkPaint text_paint;
+            text_paint.setAntiAlias(true);
+            text_paint.setColor(ToSkColor(enabled ? palette.text_primary : palette.text_muted));
+            canvas->drawSimpleText(input.text.data(), input.text.size(), SkTextEncoding::kUTF8,
+                                   draw_x, base_y, font, text_paint);
+        }
     }
 
     if (enabled && input.focused && show_cursor) {
@@ -773,7 +845,7 @@ std::optional<std::size_t> HitTestTabBar(SkRect rect, std::size_t tab_count, flo
 
 void DrawCheckbox(SkCanvas* canvas, SkRect rect, bool checked, std::string_view label,
                   const SkFont& font, const ThemePalette& palette, float check_t,
-                  bool indeterminate) {
+                  bool indeterminate, bool on_selected) {
     if (canvas == nullptr) {
         return;
     }
@@ -785,9 +857,14 @@ void DrawCheckbox(SkCanvas* canvas, SkRect rect, bool checked, std::string_view 
     const SkRect box = SkRect::MakeXYWH(rect.x(), box_y, box_size, box_size);
     const SkRRect rbox = SkRRect::MakeRectXY(box, 2.0F, 2.0F);
 
+    const ColorRgba fill_on = on_selected ? palette.text_on_accent : palette.accent_primary;
+    const ColorRgba fill_off = on_selected ? palette.bg_selected : palette.bg_canvas;
+    const ColorRgba tick_col = on_selected ? palette.bg_selected : palette.text_on_accent;
+    const ColorRgba border_off = on_selected ? palette.text_on_accent : palette.border_strong;
+
     SkPaint box_paint;
     box_paint.setAntiAlias(true);
-    box_paint.setColor(ToSkColor(LerpColor(palette.bg_canvas, palette.accent_primary, t)));
+    box_paint.setColor(ToSkColor(LerpColor(fill_off, fill_on, t)));
     canvas->drawRRect(rbox, box_paint);
 
     if (t < 0.99F) {
@@ -797,15 +874,14 @@ void DrawCheckbox(SkCanvas* canvas, SkRect rect, bool checked, std::string_view 
         border_paint.setAntiAlias(true);
         border_paint.setStyle(SkPaint::kStroke_Style);
         border_paint.setStrokeWidth(1.0F);
-        border_paint.setColor(
-            ToSkColor(LerpColor(palette.border_strong, palette.accent_primary, t)));
+        border_paint.setColor(ToSkColor(LerpColor(border_off, fill_on, t)));
         canvas->drawRRect(SkRRect::MakeRectXY(br, 2.0F, 2.0F), border_paint);
     }
 
     if (indeterminate) {
         SkPaint dash;
         dash.setAntiAlias(true);
-        dash.setColor(ToSkColor(palette.text_on_accent));
+        dash.setColor(ToSkColor(tick_col));
         canvas->drawRect(
             SkRect::MakeXYWH(box.left() + 3.0F, box.centerY() - 1.0F, box.width() - 6.0F, 2.0F),
             dash);
@@ -822,14 +898,16 @@ void DrawCheckbox(SkCanvas* canvas, SkRect rect, bool checked, std::string_view 
         tick.setStrokeWidth(1.5F);
         tick.setStrokeCap(SkPaint::kRound_Cap);
         tick.setStrokeJoin(SkPaint::kRound_Join);
-        tick.setColor(ToSkColor(palette.text_on_accent, static_cast<std::uint8_t>(t * 255.0F)));
+        tick.setColor(ToSkColor(tick_col, static_cast<std::uint8_t>(t * 255.0F)));
         canvas->drawPath(check, tick);
     }
 
     if (!label.empty()) {
         const SkRect text_rect =
             SkRect::MakeLTRB(box.right() + 7.0F, rect.top(), rect.right(), rect.bottom());
-        DrawTextBox(canvas, label, font, palette.text_primary, text_rect, TextAlign::Left, true);
+        DrawTextBox(canvas, label, font,
+                    on_selected ? palette.text_on_accent : palette.text_primary, text_rect,
+                    TextAlign::Left, true);
     }
 }
 
@@ -942,7 +1020,7 @@ void DrawScrollbar(SkCanvas* canvas, SkRect container_rect, const ScrollState& s
 
 void LayoutContextMenu(std::vector<ContextMenuItem>& items, SkRect& out_menu_rect, float anchor_x,
                        float anchor_y, float viewport_w, float viewport_h, const SkFont& font,
-                       float min_width) {
+                       float min_width, float* out_content_h) {
     constexpr float kPadY = 3.0F;
     constexpr float kItemH = 24.0F;
     constexpr float kSepH = 7.0F;
@@ -961,11 +1039,18 @@ void LayoutContextMenu(std::vector<ContextMenuItem>& items, SkRect& out_menu_rec
             max_label_w = std::max(max_label_w, w);
         }
     }
+    if (out_content_h != nullptr) {
+        *out_content_h = total_h;
+    }
 
-    const float menu_w = std::max(min_width, std::ceil(kLeftGutter + max_label_w + kRightPad));
-    const float mx = std::min(anchor_x, std::max(4.0F, viewport_w - menu_w - 8.0F));
-    const float my = std::min(anchor_y, std::max(4.0F, viewport_h - total_h - 8.0F));
-    out_menu_rect = SkRect::MakeXYWH(mx, my, menu_w, total_h);
+    const float max_w = std::max(80.0F, viewport_w - 8.0F);
+    const float menu_w =
+        std::min(max_w, std::max(min_width, std::ceil(kLeftGutter + max_label_w + kRightPad)));
+    const float max_h = std::max(40.0F, viewport_h - 12.0F);
+    const float clamped_h = std::min(total_h, max_h);
+    const float mx = std::max(4.0F, std::min(anchor_x, viewport_w - menu_w - 4.0F));
+    const float my = std::max(4.0F, std::min(anchor_y, viewport_h - clamped_h - 4.0F));
+    out_menu_rect = SkRect::MakeXYWH(mx, my, menu_w, clamped_h);
 
     float y = my + kPadY;
     for (auto& item : items) {
@@ -981,7 +1066,7 @@ void LayoutContextMenu(std::vector<ContextMenuItem>& items, SkRect& out_menu_rec
 
 void DrawContextMenu(SkCanvas* canvas, SkRect menu_rect, std::span<const ContextMenuItem> items,
                      float mouse_x, float mouse_y, const SkFont& font, const ThemePalette& palette,
-                     float reveal_t) {
+                     float reveal_t, float scroll_y, float content_h, int highlighted_index) {
     const float alpha = std::clamp(reveal_t, 0.0F, 1.0F);
     if (canvas == nullptr || items.empty() || alpha <= 0.01F) {
         return;
@@ -989,7 +1074,9 @@ void DrawContextMenu(SkCanvas* canvas, SkRect menu_rect, std::span<const Context
 
     const bool use_layer = alpha < 0.99F;
     if (use_layer) {
-        canvas->saveLayerAlpha(nullptr, static_cast<std::uint8_t>(alpha * 255.0F));
+        SkRect layer_bounds = menu_rect;
+        layer_bounds.outset(6.0F, 8.0F);
+        canvas->saveLayerAlpha(&layer_bounds, static_cast<std::uint8_t>(alpha * 255.0F));
     }
     const float dy = -(1.0F - alpha) * 3.0F;
     canvas->save();
@@ -997,7 +1084,7 @@ void DrawContextMenu(SkCanvas* canvas, SkRect menu_rect, std::span<const Context
 
     SkPaint shadow;
     shadow.setAntiAlias(true);
-    shadow.setColor(SkColorSetARGB(36, 0, 0, 0));
+    shadow.setColor(ToSkColor(palette.shadow_scrim));
     SkRect shadow_rect = menu_rect;
     shadow_rect.offset(1.0F, 2.0F);
     canvas->drawRRect(SkRRect::MakeRectXY(shadow_rect, 2.0F, 2.0F), shadow);
@@ -1008,6 +1095,83 @@ void DrawContextMenu(SkCanvas* canvas, SkRect menu_rect, std::span<const Context
     bg.setColor(ToSkColor(palette.bg_surface));
     canvas->drawRRect(frame, bg);
 
+    canvas->save();
+    canvas->clipRRect(frame, true);
+    const float eff_scroll = std::max(0.0F, scroll_y);
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const auto& item = items[i];
+        SkRect ir = item.rect;
+        ir.offset(0.0F, -eff_scroll);
+        if (ir.bottom() < menu_rect.top() || ir.top() > menu_rect.bottom()) {
+            continue;
+        }
+        if (item.is_separator) {
+            SkPaint sep;
+            sep.setColor(ToSkColor(palette.border_subtle));
+            const float sy = ir.centerY();
+            canvas->drawLine(ir.left() + 6.0F, sy, ir.right() - 6.0F, sy, sep);
+            continue;
+        }
+
+        const bool kbd_hl =
+            (highlighted_index >= 0 && static_cast<std::size_t>(highlighted_index) == i);
+        const bool hovered =
+            item.enabled &&
+            ((menu_rect.contains(mouse_x, mouse_y) && ir.contains(mouse_x, mouse_y)) || kbd_hl);
+        if (hovered) {
+            SkPaint hover;
+            hover.setAntiAlias(true);
+            hover.setColor(item.destructive ? ToSkColor(palette.bg_destructive)
+                                            : ToSkColor(palette.bg_selected));
+            canvas->drawRRect(SkRRect::MakeRectXY(ir, 2.0F, 2.0F), hover);
+        }
+
+        if (item.checkable) {
+            const SkRect check_rect =
+                SkRect::MakeXYWH(ir.left() + 8.0F, ir.top(), ir.width() - 16.0F, ir.height());
+            DrawCheckbox(canvas, check_rect, item.checked, item.label, font, palette,
+                         item.check_anim.current, false, hovered);
+            continue;
+        }
+
+        if (item.icon.has_value()) {
+            const ColorRgba icon_color =
+                !item.enabled
+                    ? palette.text_muted
+                    : (hovered
+                           ? palette.text_on_accent
+                           : (item.destructive ? palette.status_error : palette.text_secondary));
+            const SkRect icon_box =
+                SkRect::MakeXYWH(ir.left() + 8.0F, ir.centerY() - 7.0F, 14.0F, 14.0F);
+            DrawIcon(canvas, *item.icon, icon_box, icon_color, 1.5F);
+        }
+
+        const SkRect text_r =
+            SkRect::MakeLTRB(ir.left() + 30.0F, ir.top(), ir.right() - 10.0F, ir.bottom());
+        const ColorRgba label_color =
+            !item.enabled
+                ? palette.text_muted
+                : (hovered ? palette.text_on_accent
+                           : (item.destructive ? palette.status_error : palette.text_primary));
+        DrawTextBox(canvas, item.label, font, label_color, text_r, TextAlign::Left, true);
+    }
+    if (content_h > menu_rect.height() + 1.0F) {
+        const float max_s = content_h - menu_rect.height();
+        const float ratio = std::clamp(menu_rect.height() / content_h, 0.1F, 1.0F);
+        const float track_h = std::max(12.0F, menu_rect.height() - 6.0F);
+        const float thumb_h = std::max(16.0F, track_h * ratio);
+        const float thumb_y =
+            menu_rect.top() + 3.0F + (eff_scroll / max_s) * std::max(0.0F, track_h - thumb_h);
+        SkPaint sb;
+        sb.setAntiAlias(true);
+        sb.setColor(ToSkColor(palette.text_muted, 180));
+        canvas->drawRRect(
+            SkRRect::MakeRectXY(SkRect::MakeXYWH(menu_rect.right() - 4.0F, thumb_y, 2.5F, thumb_h),
+                                1.25F, 1.25F),
+            sb);
+    }
+    canvas->restore();
+
     SkPaint border;
     border.setAntiAlias(true);
     border.setStyle(SkPaint::kStroke_Style);
@@ -1015,49 +1179,6 @@ void DrawContextMenu(SkCanvas* canvas, SkRect menu_rect, std::span<const Context
     border.setColor(ToSkColor(palette.border_strong));
     canvas->drawRRect(frame, border);
 
-    for (const auto& item : items) {
-        if (item.is_separator) {
-            SkPaint sep;
-            sep.setColor(ToSkColor(palette.border_subtle));
-            const float sy = item.rect.centerY();
-            canvas->drawLine(item.rect.left() + 6.0F, sy, item.rect.right() - 6.0F, sy, sep);
-            continue;
-        }
-
-        const bool hovered = item.rect.contains(mouse_x, mouse_y);
-        if (hovered) {
-            SkPaint hover;
-            hover.setAntiAlias(true);
-            hover.setColor(item.destructive ? ToSkColor(palette.status_error)
-                                            : ToSkColor(palette.bg_selected));
-            canvas->drawRRect(SkRRect::MakeRectXY(item.rect, 2.0F, 2.0F), hover);
-        }
-
-        if (item.checkable) {
-            const SkRect check_rect =
-                SkRect::MakeXYWH(item.rect.left() + 8.0F, item.rect.top(),
-                                 item.rect.width() - 16.0F, item.rect.height());
-            DrawCheckbox(canvas, check_rect, item.checked, item.label, font, palette,
-                         item.check_anim.current);
-            continue;
-        }
-
-        if (item.icon.has_value()) {
-            const ColorRgba icon_color =
-                hovered ? palette.text_on_accent
-                        : (item.destructive ? palette.status_error : palette.text_secondary);
-            const SkRect icon_box =
-                SkRect::MakeXYWH(item.rect.left() + 8.0F, item.rect.centerY() - 7.0F, 14.0F, 14.0F);
-            DrawIcon(canvas, *item.icon, icon_box, icon_color, 1.5F);
-        }
-
-        const SkRect text_r = SkRect::MakeLTRB(item.rect.left() + 30.0F, item.rect.top(),
-                                               item.rect.right() - 10.0F, item.rect.bottom());
-        DrawTextBox(canvas, item.label, font,
-                    hovered ? palette.text_on_accent
-                            : (item.destructive ? palette.status_error : palette.text_primary),
-                    text_r, TextAlign::Left, true);
-    }
     canvas->restore();
     if (use_layer) {
         canvas->restore();

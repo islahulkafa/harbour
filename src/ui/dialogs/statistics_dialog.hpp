@@ -31,6 +31,7 @@ private:
     bool open_{false};
     bool close_hovered_{false};
     bool reset_hovered_{false};
+    bool confirm_reset_{false};
     bool reset_requested_{false};
     SkRect close_btn_{};
     SkRect reset_btn_{};

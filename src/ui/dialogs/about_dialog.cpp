@@ -36,7 +36,7 @@ void AboutDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogF
     DrawTextBox(canvas, "Harbour", fonts.header, palette.text_primary,
                 SkRect::MakeXYWH(hdr_x, body.top() + 2.0F, hdr_w, 22.0F));
     DrawTextBox(canvas, std::string("Version ") + std::string(CoreVersion()), fonts.small,
-                palette.accent_primary, SkRect::MakeXYWH(hdr_x, body.top() + 24.0F, hdr_w, 16.0F));
+                palette.text_accent, SkRect::MakeXYWH(hdr_x, body.top() + 24.0F, hdr_w, 16.0F));
 
     const SkRect info_box =
         SkRect::MakeLTRB(body.left(), badge.bottom() + 12.0F, body.right(), body.bottom());
@@ -58,6 +58,7 @@ void AboutDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogF
     draw_kv("Engine", "C++23 BitTorrent Client (v1 / v2 / Hybrid)");
     draw_kv("Renderer", "Win32, Direct3D 12, Skia, Yoga Flexbox");
     draw_kv("Protocols", "TCP, uTP (BEP 29), DHT, PEX, LSD, MSE/RC4");
+    draw_kv("License", "GNU GPL v3.0+ (GPL-3.0-or-later)");
 
     const auto [_, ok_r] = ComputeDialogFooterButtons(win_w, win_h, 88.0F, 0.0F);
     ok_btn_ = ToSkRect(ok_r);

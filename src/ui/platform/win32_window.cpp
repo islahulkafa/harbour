@@ -379,12 +379,16 @@ private:
 
 } // namespace
 
+Win32Window::Win32Window() = default;
+
 Win32Window::~Win32Window() noexcept { Destroy(); }
 
 bool Win32Window::Create(const std::wstring& title, int width, int height, Win32Callbacks callbacks,
                          Win32WindowOptions options) {
     callbacks_ = std::move(callbacks);
     is_main_window_ = options.is_main_window;
+    min_width_ = options.min_width;
+    min_height_ = options.min_height;
 
     if (is_main_window_) {
         const HRESULT com_hr = OleInitialize(nullptr);
@@ -398,7 +402,7 @@ bool Win32Window::Create(const std::wstring& title, int width, int height, Win32
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW | CS_OWNDC;
+    wc.style = CS_HREDRAW | CS_VREDRAW | CS_OWNDC | CS_DBLCLKS;
     wc.lpfnWndProc = &Win32Window::WindowProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -471,12 +475,19 @@ bool Win32Window::Create(const std::wstring& title, int width, int height, Win32
             dt->Release();
             DragAcceptFiles(hwnd_, TRUE);
         }
+        instance_tag_ = L"Harbour.Instance" + options.instance_key;
+        if (!SetPropW(hwnd_, instance_tag_.c_str(), hwnd_)) {
+            Destroy();
+            return false;
+        }
         AddTrayIcon();
     }
-    SetDarkTitleBar(true);
+    SetDarkTitleBar(options.dark_title_bar);
 
-    ShowWindow(hwnd_, SW_SHOW);
-    UpdateWindow(hwnd_);
+    if (!options.start_hidden || !tray_added_) {
+        ShowWindow(hwnd_, SW_SHOW);
+        UpdateWindow(hwnd_);
+    }
     return true;
 }
 
@@ -489,10 +500,7 @@ void Win32Window::Destroy() noexcept {
         drop_target_->Release();
         drop_target_ = nullptr;
     }
-    if (taskbar_list_ != nullptr) {
-        taskbar_list_->Release();
-        taskbar_list_ = nullptr;
-    }
+    taskbar_list_.Reset();
     if (hwnd_ != nullptr) {
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
@@ -552,7 +560,7 @@ void Win32Window::SetAnimationActive(bool active) noexcept {
     }
     anim_timer_active_ = active;
     if (active) {
-        SetTimer(hwnd_, kAnimTimerId, 8, nullptr);
+        SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
     } else {
         KillTimer(hwnd_, kAnimTimerId);
     }
@@ -633,14 +641,17 @@ void Win32Window::RestorePlacementState(const WindowPlacementState& state) noexc
     if (hwnd_ == nullptr) {
         return;
     }
-    RECT target{state.x, state.y, state.x + std::max(640, state.width),
-                state.y + std::max(420, state.height)};
+    RECT target{state.x, state.y,
+                state.x + std::max(static_cast<int>(640.0F * dpi_scale_), state.width),
+                state.y + std::max(static_cast<int>(420.0F * dpi_scale_), state.height)};
     HMONITOR mon = MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     if (GetMonitorInfoW(mon, &mi)) {
-        const LONG work_w = std::max(640L, mi.rcWork.right - mi.rcWork.left);
-        const LONG work_h = std::max(420L, mi.rcWork.bottom - mi.rcWork.top);
+        const LONG min_w = static_cast<LONG>(640.0F * dpi_scale_);
+        const LONG min_h = static_cast<LONG>(420.0F * dpi_scale_);
+        const LONG work_w = std::max(min_w, mi.rcWork.right - mi.rcWork.left);
+        const LONG work_h = std::max(min_h, mi.rcWork.bottom - mi.rcWork.top);
         const LONG w = std::min(target.right - target.left, work_w);
         const LONG h = std::min(target.bottom - target.top, work_h);
         const LONG x = std::clamp(target.left, mi.rcWork.left, mi.rcWork.right - w);
@@ -827,6 +838,17 @@ std::optional<std::filesystem::path> Win32Window::BrowseFileDialog(HWND owner, c
     return result;
 }
 
+bool Win32Window::SetClipboardWatcherEnabled(bool enabled) noexcept {
+    if (enabled != watching_clipboard_) {
+        if (!hwnd_ ||
+            !(enabled ? AddClipboardFormatListener(hwnd_) : RemoveClipboardFormatListener(hwnd_))) {
+            return false;
+        }
+        watching_clipboard_ = enabled;
+    }
+    return true;
+}
+
 std::string Win32Window::GetClipboardText(HWND owner) {
     if (!OpenClipboard(owner)) {
         return {};
@@ -880,6 +902,26 @@ LRESULT CALLBACK Win32Window::WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPA
 
 LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     switch (msg) {
+    case WM_GETMINMAXINFO: {
+        if (min_width_ > 0 || min_height_ > 0) {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
+            const UINT dpi = hwnd != nullptr ? GetDpiForWindow(hwnd) : 96U;
+            const float scale = static_cast<float>(dpi) / 96.0F;
+            RECT r{0, 0, static_cast<LONG>(static_cast<float>(min_width_) * scale),
+                   static_cast<LONG>(static_cast<float>(min_height_) * scale)};
+            const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
+            const DWORD ex_style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+            AdjustWindowRectExForDpi(&r, style, FALSE, ex_style, dpi);
+            if (min_width_ > 0) {
+                mmi->ptMinTrackSize.x = r.right - r.left;
+            }
+            if (min_height_ > 0) {
+                mmi->ptMinTrackSize.y = r.bottom - r.top;
+            }
+            return 0;
+        }
+        break;
+    }
     case WM_SIZE: {
         client_width_ = static_cast<int>(LOWORD(lparam));
         client_height_ = static_cast<int>(HIWORD(lparam));
@@ -895,22 +937,22 @@ LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
     case WM_EXITSIZEMOVE: {
         if (is_main_window_) {
             (void)GetPlacementState();
-            if (callbacks_.on_resize) {
-                callbacks_.on_resize(client_width_, client_height_, minimized_);
-            }
+        }
+        if (callbacks_.on_exit_size_move) {
+            callbacks_.on_exit_size_move();
         }
         return 0;
     }
     case WM_DPICHANGED: {
         const UINT new_dpi = HIWORD(wparam);
         dpi_scale_ = static_cast<float>(new_dpi) / 96.0F;
-        if (callbacks_.on_dpi_changed) {
-            callbacks_.on_dpi_changed(dpi_scale_);
-        }
         const auto* suggested = reinterpret_cast<const RECT*>(lparam);
         SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
                      suggested->right - suggested->left, suggested->bottom - suggested->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
+        if (callbacks_.on_dpi_changed) {
+            callbacks_.on_dpi_changed(dpi_scale_);
+        }
         return 0;
     }
     case WM_PAINT: {
@@ -963,11 +1005,38 @@ LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         break;
     }
     case WM_MOUSEMOVE: {
+        if (!mouse_tracking_) {
+            TRACKMOUSEEVENT tme{};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hwnd;
+            if (TrackMouseEvent(&tme) != FALSE) {
+                mouse_tracking_ = true;
+            }
+        }
         if (callbacks_.on_mouse_move) {
             callbacks_.on_mouse_move(ExtractX(lparam), ExtractY(lparam));
         }
         return 0;
     }
+    case WM_MOUSELEAVE: {
+        mouse_tracking_ = false;
+        if (callbacks_.on_mouse_leave) {
+            callbacks_.on_mouse_leave();
+        }
+        return 0;
+    }
+    case WM_LBUTTONDBLCLK:
+        if (callbacks_.on_mouse_double_click &&
+            callbacks_.on_mouse_double_click(MouseButton::Left, ExtractX(lparam),
+                                             ExtractY(lparam))) {
+            return 0;
+        }
+        return HandleMessage(hwnd, WM_LBUTTONDOWN, wparam, lparam);
+    case WM_RBUTTONDBLCLK:
+        return HandleMessage(hwnd, WM_RBUTTONDOWN, wparam, lparam);
+    case WM_MBUTTONDBLCLK:
+        return HandleMessage(hwnd, WM_MBUTTONDOWN, wparam, lparam);
     case WM_LBUTTONDOWN:
     case WM_LBUTTONUP:
     case WM_RBUTTONDOWN:
@@ -977,8 +1046,6 @@ LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         const bool down = (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN);
         if (down) {
             SetCapture(hwnd);
-        } else {
-            ReleaseCapture();
         }
         MouseButton btn = MouseButton::Left;
         if (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP) {
@@ -989,6 +1056,9 @@ LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         if (callbacks_.on_mouse_button) {
             callbacks_.on_mouse_button(btn, down, ExtractX(lparam), ExtractY(lparam),
                                        IsKeyDown(VK_CONTROL), IsKeyDown(VK_SHIFT));
+        }
+        if (!down && GetCapture() == hwnd) {
+            ReleaseCapture();
         }
         return 0;
     }
@@ -1092,7 +1162,24 @@ LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
         DestroyWindow(hwnd);
         return 0;
     }
+    case WM_CLIPBOARDUPDATE: {
+        if (watching_clipboard_ && callbacks_.on_clipboard_update &&
+            IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+            DWORD pid = 0;
+            if (const HWND owner = GetClipboardOwner()) {
+                GetWindowThreadProcessId(owner, &pid);
+            }
+            if (pid != GetCurrentProcessId()) {
+                callbacks_.on_clipboard_update();
+            }
+        }
+        return 0;
+    }
     case WM_DESTROY: {
+        (void)SetClipboardWatcherEnabled(false);
+        if (!instance_tag_.empty()) {
+            RemovePropW(hwnd, instance_tag_.c_str());
+        }
         if (is_main_window_) {
             (void)GetPlacementState();
         }
@@ -1109,17 +1196,12 @@ LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
     }
     default:
         if (is_main_window_ && taskbar_btn_created_msg_ != 0U && msg == taskbar_btn_created_msg_) {
-            if (taskbar_list_ == nullptr) {
-                ITaskbarList3* tbl = nullptr;
-                if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
-                                               IID_ITaskbarList3,
-                                               reinterpret_cast<void**>(&tbl))) &&
-                    tbl != nullptr) {
-                    if (SUCCEEDED(tbl->HrInit())) {
-                        taskbar_list_ = tbl;
-                    } else {
-                        tbl->Release();
-                    }
+            if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+                                           IID_ITaskbarList3, taskbar_list_.PutVoid()))) {
+                if (SUCCEEDED(taskbar_list_->HrInit())) {
+                    SetTaskbarProgress(progress_.mode, progress_.completed, progress_.total);
+                } else {
+                    taskbar_list_.Reset();
                 }
             }
             return 0;
@@ -1131,7 +1213,8 @@ LRESULT Win32Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
 
 void Win32Window::SetTaskbarProgress(TaskbarProgressMode mode, std::uint64_t completed,
                                      std::uint64_t total) noexcept {
-    if (taskbar_list_ == nullptr || hwnd_ == nullptr) {
+    progress_ = {mode, completed, total};
+    if (!taskbar_list_ || hwnd_ == nullptr) {
         return;
     }
     TBPFLAG flag = TBPF_NOPROGRESS;

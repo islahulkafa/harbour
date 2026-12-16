@@ -26,10 +26,10 @@ void HarbourApp::OpenMenuDropdown(std::size_t menu_idx) {
         context_menu_items_ = {
             ContextMenuItem::Action("Add Torrent File...", 500, IconId::FilePlus),
             ContextMenuItem::Action("Add Torrent Link...", 501, IconId::Magnet),
-            ContextMenuItem::Action("Create Torrent...", 502, IconId::Plus),
             ContextMenuItem::Separator(),
             ContextMenuItem::Action("Exit", 503, IconId::PauseCircle)};
     } else if (menu_idx == 1) {
+        const bool has_sel = !selected_ids_.empty();
         context_menu_items_ = {
             ContextMenuItem::Action("Resume", 1, IconId::Play),
             ContextMenuItem::Action("Pause", 2, IconId::Pause),
@@ -38,22 +38,25 @@ void HarbourApp::OpenMenuDropdown(std::size_t menu_idx) {
             ContextMenuItem::Separator(),
             ContextMenuItem::Action("Remove...", 10, IconId::Trash),
             ContextMenuItem::Action("Remove + Delete Data...", 11, IconId::Trash, true)};
+        for (auto& item : context_menu_items_) {
+            if (!item.is_separator) {
+                item.enabled = has_sel;
+            }
+        }
     } else if (menu_idx == 2) {
         context_menu_items_ = {
             ContextMenuItem::Check("Show Left Sidebar", 510, sidebar_visible_),
             ContextMenuItem::Check("Show Bottom Inspector", 511, inspector_open_),
             ContextMenuItem::Check("Execution Log", 512,
                                    inspector_open_ && inspector_tab_ == InspectorTab::Log),
-            ContextMenuItem::Action("Statistics... (Ctrl+I)", 513, IconId::BarChart),
-            ContextMenuItem::Separator(),
-            ContextMenuItem::Action("Settings...", 520, IconId::Settings)};
+            ContextMenuItem::Action("Statistics... (Ctrl+I)", 513, IconId::BarChart)};
     } else if (menu_idx == 3) {
         const PostDownloadAction cur_pdl = post_dl_sm_.Action();
         context_menu_items_ = {
-            ContextMenuItem::Action("Create Torrent...", 502, IconId::Plus),
+            ContextMenuItem::Action("Create Torrent... (Ctrl+N)", 502, IconId::Plus),
             ContextMenuItem::Action("Search Torznab... (Ctrl+K)", 536, IconId::Search),
             ContextMenuItem::Action("RSS Downloader... (Ctrl+R)", 535, IconId::Activity),
-            ContextMenuItem::Action("Options...", 520, IconId::Settings),
+            ContextMenuItem::Action("Settings... (Ctrl+,)", 520, IconId::Settings),
             ContextMenuItem::Separator(),
             ContextMenuItem::Check("On Complete: Do Nothing", 580,
                                    cur_pdl == PostDownloadAction::None),
@@ -66,46 +69,43 @@ void HarbourApp::OpenMenuDropdown(std::size_t menu_idx) {
             ContextMenuItem::Check("On Complete: Shutdown System", 584,
                                    cur_pdl == PostDownloadAction::Shutdown)};
     } else {
-        context_menu_items_ = {ContextMenuItem::Action("About Harbour", 530, IconId::Info)};
+        context_menu_items_ = {
+            ContextMenuItem::Action("Open Crash Dumps Folder",
+                                    static_cast<int>(ContextAction::OpenCrashDumpsFolder),
+                                    IconId::Folder),
+            ContextMenuItem::Separator(),
+            ContextMenuItem::Action("About Harbour", 530, IconId::Info)};
     }
 
+    context_menu_scroll_y_ = 0.0F;
     LayoutContextMenu(context_menu_items_, context_menu_rect_, anchor.left(), anchor.bottom(),
-                      logical_w, logical_h, font_body_, 210.0F);
+                      logical_w, logical_h, font_body_, 210.0F, &context_menu_content_h_);
     context_menu_open_ = true;
     context_menu_reveal_.Snap(0.0F);
     context_menu_reveal_.SetTarget(1.0F);
 }
 
 void HarbourApp::OpenHeaderColumnMenu(float x, float y) {
-    struct HeaderColDef {
-        std::string_view label;
-        std::size_t col;
-    };
-    static constexpr std::array<HeaderColDef, 11> kToggleCols{{{"#", 0},
-                                                               {"Size", 2},
-                                                               {"Progress", 3},
-                                                               {"Status", 4},
-                                                               {"Seeds", 5},
-                                                               {"Peers", 6},
-                                                               {"Down Speed", 7},
-                                                               {"Up Speed", 8},
-                                                               {"ETA", 9},
-                                                               {"Ratio", 10},
-                                                               {"Category", 11}}};
     const float dpi = std::max(1.0F, window_.DpiScale());
     const float logical_w = static_cast<float>(backend_.Width()) / dpi;
     const float logical_h = static_cast<float>(backend_.Height()) / dpi;
 
     context_menu_items_.clear();
-    for (const auto& def : kToggleCols) {
-        context_menu_items_.push_back(ContextMenuItem::Check(
-            std::string(def.label), static_cast<int>(100U + def.col), visible_cols_[def.col]));
+    for (std::size_t col = 0; col < kTableHeaders.size(); ++col) {
+        if (col == kTableNameColumn) {
+            continue;
+        }
+        const int action =
+            static_cast<int>(ContextAction::ToggleColumnBase) + static_cast<int>(col);
+        context_menu_items_.push_back(
+            ContextMenuItem::Check(std::string(kTableHeaders[col]), action, visible_cols_[col]));
     }
     context_menu_items_.push_back(ContextMenuItem::Separator());
-    context_menu_items_.push_back(
-        ContextMenuItem::Action("Reset Column Widths", 112, IconId::Refresh));
+    context_menu_items_.push_back(ContextMenuItem::Action(
+        "Reset Columns", static_cast<int>(ContextAction::ResetColumnWidths), IconId::Refresh));
+    context_menu_scroll_y_ = 0.0F;
     LayoutContextMenu(context_menu_items_, context_menu_rect_, x, y, logical_w, logical_h,
-                      font_body_, 196.0F);
+                      font_body_, 196.0F, &context_menu_content_h_);
     context_menu_open_ = true;
     context_menu_reveal_.Snap(0.0F);
     context_menu_reveal_.SetTarget(1.0F);
@@ -147,8 +147,9 @@ void HarbourApp::OpenSpeedLimitMenu(float x, float y, bool upload_focus) {
     context_menu_items_.push_back(ContextMenuItem::Action(
         "Speed Settings...", static_cast<int>(ContextAction::OpenSpeedSettings), IconId::Settings));
 
+    context_menu_scroll_y_ = 0.0F;
     LayoutContextMenu(context_menu_items_, context_menu_rect_, x, y, logical_w, logical_h,
-                      font_body_, 216.0F);
+                      font_body_, 216.0F, &context_menu_content_h_);
     context_menu_open_ = true;
     context_menu_reveal_.Snap(0.0F);
     context_menu_reveal_.SetTarget(1.0F);
@@ -222,8 +223,9 @@ void HarbourApp::OpenRowContextMenu(float x, float y) {
     context_menu_items_.push_back(ContextMenuItem::Action("Remove...", 10, IconId::Trash));
     context_menu_items_.push_back(
         ContextMenuItem::Action("Remove + Delete Data...", 11, IconId::Trash, true));
+    context_menu_scroll_y_ = 0.0F;
     LayoutContextMenu(context_menu_items_, context_menu_rect_, x, y, logical_w, logical_h,
-                      font_body_, 224.0F);
+                      font_body_, 224.0F, &context_menu_content_h_);
     context_menu_open_ = true;
     context_menu_reveal_.Snap(0.0F);
     context_menu_reveal_.SetTarget(1.0F);
@@ -382,6 +384,20 @@ void HarbourApp::ExecuteContextAction(int action) {
             }
         }
         return;
+    case ContextAction::OpenContentFile:
+        if (snapshot_ && context_file_index_.has_value()) {
+            if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
+                OpenContentFile(*sel, *context_file_index_, false);
+            }
+        }
+        return;
+    case ContextAction::RevealContentFile:
+        if (snapshot_ && context_file_index_.has_value()) {
+            if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
+                OpenContentFile(*sel, *context_file_index_, true);
+            }
+        }
+        return;
     case ContextAction::BanPeerIp:
         if (!context_peer_address_.empty()) {
             std::string ip_only = ExtractIpFromEndpointString(context_peer_address_);
@@ -397,6 +413,8 @@ void HarbourApp::ExecuteContextAction(int action) {
         return;
     case ContextAction::ResetColumnWidths:
         custom_col_widths_.fill(0.0F);
+        column_order_ = kDefaultColumnOrder;
+        SaveUiStateNow();
         return;
     case ContextAction::FileAddTorrent:
         if (auto path = Win32Window::OpenTorrentFileDialog(window_.Hwnd())) {
@@ -443,7 +461,7 @@ void HarbourApp::ExecuteContextAction(int action) {
         OpenSettingsWindow();
         return;
     case ContextAction::OpenSpeedSettings:
-        OpenSettingsWindow(1);
+        OpenSettingsWindow(2);
         return;
     case ContextAction::ToggleAltSpeed: {
         const bool cur_alt = snapshot_ && snapshot_->alt_speed_active;
@@ -453,6 +471,14 @@ void HarbourApp::ExecuteContextAction(int action) {
     case ContextAction::OpenAbout:
         OpenAboutWindow();
         return;
+    case ContextAction::OpenCrashDumpsFolder: {
+        const std::filesystem::path crashes_dir = state_dir_ / "crashes";
+        std::error_code ec;
+        std::filesystem::create_directories(crashes_dir, ec);
+        ShellExecuteW(window_.Hwnd(), L"open", crashes_dir.wstring().c_str(), nullptr, nullptr,
+                      SW_SHOWNORMAL);
+        return;
+    }
     case ContextAction::OpenSearch:
         OpenSearchWindow();
         return;
@@ -466,6 +492,30 @@ void HarbourApp::ExecuteContextAction(int action) {
         return;
     default:
         break;
+    }
+
+    if (action == 600) {
+        if (!context_sidebar_label_.empty()) {
+            if (active_filter_ == SidebarFilter::Category &&
+                active_category_ == context_sidebar_label_) {
+                active_filter_ = SidebarFilter::All;
+                active_category_.clear();
+            }
+            session_->RemoveCategory(context_sidebar_label_);
+            context_sidebar_label_.clear();
+        }
+        return;
+    }
+    if (action == 601) {
+        if (!context_sidebar_label_.empty()) {
+            if (active_filter_ == SidebarFilter::Tag && active_tag_ == context_sidebar_label_) {
+                active_filter_ = SidebarFilter::All;
+                active_tag_.clear();
+            }
+            session_->RemoveGlobalTag(context_sidebar_label_);
+            context_sidebar_label_.clear();
+        }
+        return;
     }
 
     if (action >= static_cast<int>(ContextAction::MoveQueueTop) &&

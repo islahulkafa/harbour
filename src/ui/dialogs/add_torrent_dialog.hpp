@@ -63,7 +63,8 @@ public:
     }
     bool OnMouseWheel(float delta_y);
     bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
-                   const std::function<std::string()>& get_clipboard);
+                   const std::function<std::string()>& get_clipboard,
+                   const std::function<void(std::string_view)>& set_clipboard = {});
     bool OnChar(std::uint32_t codepoint);
     bool StepAnimation(float dt_sec, bool animations_enabled) noexcept;
     [[nodiscard]] bool IsAnimating() const noexcept;
@@ -74,6 +75,7 @@ public:
 private:
     void TrySubmit();
     void RebuildFileTree();
+    void RefreshDiskSpace() noexcept;
 
     Mode mode_{Mode::Hidden};
     std::filesystem::path torrent_path_;
@@ -108,6 +110,8 @@ private:
     float win_w_{760.0F};
     float win_h_{440.0F};
     DropdownState dropdown_;
+    std::string cached_disk_space_path_;
+    std::optional<std::uint64_t> cached_free_bytes_;
 };
 
 } // namespace harbour

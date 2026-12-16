@@ -62,3 +62,11 @@ ctest --test-dir build-asan --output-on-failure
 
 - Desktop GUI: `./build-release/src/harbour.exe`
 - CLI: `./build-release/src/harbour_cli.exe` (see [CLI reference](./cli-reference.md))
+
+## Package Windows installer and portable archives
+
+To build Release binaries, run tests, and produce `dist/` release artifacts (standard ZIP, portable ZIP with `portable.flag`, PDB symbols ZIP, Inno Setup 7 installer if installed, `SHA256SUMS.txt`, and extracted changelog release notes):
+
+```powershell
+./scripts/package-release.ps1
+```

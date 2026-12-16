@@ -1,7 +1,7 @@
 #include "ui/layout/file_tree.hpp"
+#include "ui/layout/desktop_helpers.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <unordered_map>
 
 namespace harbour {
@@ -28,20 +28,6 @@ namespace {
     return parts;
 }
 
-[[nodiscard]] bool CaseInsensitiveLess(std::string_view a, std::string_view b) noexcept {
-    const std::size_t n = std::min(a.size(), b.size());
-    for (std::size_t i = 0; i < n; ++i) {
-        const unsigned char ca =
-            static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(a[i])));
-        const unsigned char cb =
-            static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(b[i])));
-        if (ca != cb) {
-            return ca < cb;
-        }
-    }
-    return a.size() < b.size();
-}
-
 [[nodiscard]] FolderPrioritySummary FromFilePriority(FilePriority prio) noexcept {
     switch (prio) {
     case FilePriority::Skip:
@@ -60,10 +46,12 @@ namespace {
 
 void FileTreeModel::ResetCollapsed() noexcept { collapsed_paths_.clear(); }
 
-void FileTreeModel::Rebuild(std::span<const FileTreeEntryInput> files) {
+void FileTreeModel::Rebuild(std::span<const FileTreeEntryInput> files, std::string_view filter) {
     nodes_.clear();
     root_children_.clear();
     visible_rows_.clear();
+    matched_file_indices_.clear();
+    force_expand_ = !filter.empty();
 
     if (files.empty()) {
         return;
@@ -95,10 +83,14 @@ void FileTreeModel::Rebuild(std::span<const FileTreeEntryInput> files) {
     };
 
     for (std::size_t i = 0; i < files.size(); ++i) {
+        if (!filter.empty() && !ContainsAsciiCaseInsensitive(files[i].relative_path, filter)) {
+            continue;
+        }
         const auto parts = SplitPathSegments(files[i].relative_path);
         if (parts.empty()) {
             continue;
         }
+        matched_file_indices_.push_back(i);
         std::optional<std::size_t> parent_idx;
         std::string accum_path;
         for (std::size_t s = 0; s + 1U < parts.size(); ++s) {
@@ -141,7 +133,7 @@ void FileTreeModel::Rebuild(std::span<const FileTreeEntryInput> files) {
             if (na.is_folder != nb.is_folder) {
                 return na.is_folder;
             }
-            return CaseInsensitiveLess(na.name, nb.name);
+            return CompareAsciiCaseInsensitive(na.name, nb.name) < 0;
         });
     };
 
@@ -219,7 +211,8 @@ void FileTreeModel::RefreshVisibleRows() {
 void FileTreeModel::CollectVisible(std::size_t node_idx, std::uint16_t depth,
                                    std::uint32_t branch_mask, bool is_last) {
     const Node& node = nodes_[node_idx];
-    const bool expanded = !node.is_folder || !collapsed_paths_.contains(node.full_path);
+    const bool expanded =
+        !node.is_folder || force_expand_ || !collapsed_paths_.contains(node.full_path);
 
     visible_rows_.push_back(FileTreeVisibleRow{
         .node_id = node.id,

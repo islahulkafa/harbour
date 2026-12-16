@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "bencode/bencode.hpp"
+#include "core/version.hpp"
 #include "crypto/sha1.hpp"
 
 namespace harbour {
@@ -77,7 +78,7 @@ std::vector<std::byte> EncodeExtendedHandshake(std::uint16_t listen_port,
                          BencodeValue{std::string(reinterpret_cast<const char*>(v6.data()), 16U)});
         }
     }
-    root.emplace("v", BencodeValue{std::string("Harbour 0.0.1")});
+    root.emplace("v", BencodeValue{std::string("Harbour ") + std::string(CoreVersion())});
     return EncodeBencode(BencodeValue{std::move(root)});
 }
 

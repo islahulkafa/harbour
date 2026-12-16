@@ -3,8 +3,9 @@
 
 #include "core/version.hpp"
 
-TEST(SmokeTest, CoreVersionNonEmpty) {
-    EXPECT_FALSE(harbour::CoreVersion().empty());
+TEST(SmokeTest, CoreVersionMatchesBuildVersion) {
+    EXPECT_EQ(harbour::CoreVersion(), HARBOUR_VERSION_STRING);
+    EXPECT_EQ(harbour::CoreVersion(), "0.0.1");
 }
 
 TEST(SmokeTest, YogaLayoutComputesNodeWidth) {

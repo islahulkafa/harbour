@@ -144,13 +144,34 @@ struct DropdownState {
     UiRect trigger_rect{};
     UiRect popup_rect{};
     std::vector<UiRect> item_rects;
+    float scroll_y{0.0F};
+    float content_height{0.0F};
+    float item_height{24.0F};
 
     void Close() noexcept;
+    void ScrollBy(float delta_y) noexcept;
     [[nodiscard]] std::optional<std::size_t> HitTestItem(float x, float y) const noexcept;
 };
 
 void LayoutDropdownPopup(DropdownState& state, UiRect trigger, float window_w, float window_h,
                          float item_h = 24.0F, float min_w = 0.0F) noexcept;
+
+struct ToolbarSearchLayout {
+    UiRect search{};
+    UiRect filter_label{};
+    UiRect filter_btn{};
+};
+
+[[nodiscard]] std::vector<bool> ComputeStatusBarVisibility(float total_w, float left_reserved_w,
+                                                           std::span<const float> right_widths,
+                                                           std::size_t sticky_count) noexcept;
+[[nodiscard]] ToolbarSearchLayout ComputeToolbarSearchLayout(float left_end_x, float right_edge_x,
+                                                             float top_y, float ctrl_h) noexcept;
+[[nodiscard]] std::vector<float> ComputeInspectorTabWidths(float avail_w,
+                                                           std::span<const float> ideal_widths,
+                                                           float speed_w) noexcept;
+[[nodiscard]] float ClampSplitBottomHeight(float bottom_h, float content_h, float min_table_h,
+                                           float min_bottom_h = 110.0F) noexcept;
 
 struct DialogMetrics {
     static constexpr float kMargin = 12.0F;

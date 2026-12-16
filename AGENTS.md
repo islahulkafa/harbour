@@ -15,7 +15,7 @@
 | `src/net/`, `src/peer/`, `src/dht/`, `src/tracker/` | Sockets, uTP/TCP, peer wire codec, DHT, HTTP/UDP trackers |
 | `src/swarm/`, `src/session/` | Piece picker, choker, rate limiter, `Session`, `SessionSettings`, RSS and Torznab |
 | `src/ui/` (`layout/`, `platform/`, `widgets/`, `dialogs/`), `src/cli/` | Win32 + D3D12 + Skia + Yoga desktop UI (`harbour`), local CLI (`harbour_cli`) |
-| `tests/unit/`, `tests/integration/` | Unit tests (`156`) and integration tests (`36`) |
+| `tests/unit/`, `tests/integration/` | Unit tests (`177`) and integration tests (`38`) |
 
 ## Key Commands
 - Bootstrap Skia (one-time): `./scripts/bootstrap-skia.ps1`

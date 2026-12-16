@@ -45,9 +45,13 @@ class RssDialog {
 public:
     using FolderPicker = std::function<std::optional<std::filesystem::path>()>;
     using ClipboardGetter = std::function<std::string()>;
+    using ClipboardSetter = std::function<void(std::string_view)>;
 
     void Open(const SessionSnapshot* snap = nullptr);
-    void Close() noexcept { open_ = false; }
+    void Close() noexcept {
+        open_ = false;
+        rule_feed_dropdown_.Close();
+    }
     [[nodiscard]] bool IsOpen() const noexcept { return open_; }
 
     void Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFonts& fonts,
@@ -57,7 +61,8 @@ public:
     bool OnMouseDown(float x, float y, const FolderPicker& pick_folder = {});
     void OnMouseUp() noexcept;
     bool OnMouseWheel(float delta_y);
-    bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift, const ClipboardGetter& get_clip);
+    bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift, const ClipboardGetter& get_clip,
+                   const ClipboardSetter& set_clip = {});
     bool OnChar(std::uint32_t codepoint);
     [[nodiscard]] CursorShape CursorForPoint(float x, float y) const noexcept;
     [[nodiscard]] std::vector<RssDialogAction> TakeActions();

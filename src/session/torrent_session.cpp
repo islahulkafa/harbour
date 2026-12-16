@@ -23,7 +23,25 @@ TorrentSession::TorrentSession(TorrentId id, InfoHash info_hash, std::string dis
       display_name_(std::move(display_name)), save_path_(std::move(save_path)),
       tracker_tiers_(std::move(tracker_tiers)), local_peer_id_(local_peer_id), settings_(&settings),
       disk_(&disk), trackers_(&trackers), poller_(&poller), dl_limiter_(0), ul_limiter_(0) {
+    added_unix_time_ = static_cast<std::int64_t>(std::time(nullptr));
     SyncTrackersFromTiers();
+}
+
+void TorrentSession::EnterSeeding() noexcept {
+    state_ = TorrentState::Seeding;
+    if (completed_unix_time_ == 0) {
+        completed_unix_time_ = static_cast<std::int64_t>(std::time(nullptr));
+    }
+}
+
+void TorrentSession::HandleStorageFailure(const Error& err) {
+    state_ = TorrentState::Error;
+    error_message_ = err.message.empty() ? std::string("Storage write failed") : err.message;
+    ShutdownAllPeers();
+    if (on_log_) {
+        on_log_(LogLevel::Error, LogCategory::Torrent,
+                std::format("{}: {}", display_name_, error_message_));
+    }
 }
 
 void TorrentSession::InitializeWithMeta(TorrentMeta meta, std::vector<FilePriority> priorities,
@@ -69,6 +87,10 @@ void TorrentSession::InitializeWithMeta(TorrentMeta meta, std::vector<FilePriori
         if (resume->queue_position > 0U) {
             queue_position_ = resume->queue_position;
         }
+        if (resume->added_unix_time > 0) {
+            added_unix_time_ = resume->added_unix_time;
+        }
+        completed_unix_time_ = resume->completed_unix_time;
         seeding_seconds_ = resume->seeding_seconds;
         seed_ratio_override_ = resume->seed_ratio_override;
         seed_time_override_minutes_ = resume->seed_time_override_minutes;
@@ -111,8 +133,12 @@ void TorrentSession::InitializeWithMeta(TorrentMeta meta, std::vector<FilePriori
         state_ = TorrentState::Paused;
     } else if (have_valid_resume) {
         user_paused_ = false;
-        state_ = picker_->IsComplete() ? TorrentState::Seeding : TorrentState::Downloading;
         announced_completed_ = picker_->IsComplete();
+        if (announced_completed_) {
+            EnterSeeding();
+        } else {
+            state_ = TorrentState::Downloading;
+        }
         if (super_seeding_ && state_ == TorrentState::Seeding) {
             EnsureSuperSeederInitialized();
         }
@@ -213,7 +239,7 @@ void TorrentSession::Resume() {
     if (!meta_.has_value()) {
         state_ = TorrentState::FetchingMetadata;
     } else if (picker_ && picker_->IsComplete()) {
-        state_ = TorrentState::Seeding;
+        EnterSeeding();
     } else {
         state_ = TorrentState::Downloading;
     }
@@ -235,7 +261,7 @@ void TorrentSession::SetQueued(bool queued) {
         if (!meta_.has_value()) {
             state_ = TorrentState::FetchingMetadata;
         } else if (picker_ && picker_->IsComplete()) {
-            state_ = TorrentState::Seeding;
+            EnterSeeding();
         } else {
             state_ = TorrentState::Downloading;
         }
@@ -351,7 +377,7 @@ void TorrentSession::SetFilePriorities(std::vector<FilePriority> priorities) {
             state_ = TorrentState::Downloading;
             announced_completed_ = false;
         } else if (state_ == TorrentState::Downloading && picker_->IsComplete()) {
-            state_ = TorrentState::Seeding;
+            EnterSeeding();
         }
     }
 }
@@ -816,6 +842,8 @@ ResumeData TorrentSession::BuildResumeData() const {
     res.category = category_;
     res.tags = tags_;
     res.queue_position = queue_position_;
+    res.added_unix_time = added_unix_time_;
+    res.completed_unix_time = completed_unix_time_;
     res.seeding_seconds = seeding_seconds_;
     res.download_limit_bps = dl_limiter_.LimitBytesPerSec();
     res.upload_limit_bps = ul_limiter_.LimitBytesPerSec();
@@ -853,7 +881,11 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
             flat_trackers.push_back(url);
         }
     }
-    snap.magnet_uri = FormatMagnetUri(info_hash_v1_, info_hash_v2_, display_name_, flat_trackers);
+    const std::vector<MagnetFileRange> select_only =
+        meta_.has_value() ? ComputeMagnetSelectOnlyRanges(*meta_, file_priorities_)
+                          : magnet_select_only_;
+    snap.magnet_uri =
+        FormatMagnetUri(info_hash_v1_, info_hash_v2_, display_name_, flat_trackers, select_only);
     snap.name = display_name_;
     snap.save_path = save_path_.string();
     snap.state = state_;
@@ -876,6 +908,8 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
     snap.category = category_;
     snap.tags = tags_;
     snap.queue_position = queue_position_;
+    snap.added_unix_time = added_unix_time_;
+    snap.completed_unix_time = completed_unix_time_;
     snap.seeding_seconds = seeding_seconds_;
     snap.trackers = tracker_statuses_;
     for (const auto& tr : tracker_statuses_) {
@@ -907,8 +941,18 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
             snap.piece_availability = picker_->Availability();
             std::uint64_t wanted = 0;
             std::uint64_t verified = 0;
+            std::uint64_t min_copies = 0;
+            std::uint32_t rarest_count = 0;
             const PieceMapper mapper(*meta_);
-            for (std::uint32_t p = 0; p < meta_->PieceCount(); ++p) {
+            for (std::uint32_t p = 0; p < snap.piece_count; ++p) {
+                const std::uint64_t copies =
+                    snap.piece_availability[p] + (snap.have_pieces[p] ? 1ULL : 0ULL);
+                if (p == 0 || copies < min_copies) {
+                    min_copies = copies;
+                    rarest_count = 1;
+                } else if (copies == min_copies) {
+                    ++rarest_count;
+                }
                 if (mapper.IsPieceWanted(p, file_priorities_)) {
                     const std::uint32_t ps = meta_->PieceSize(p);
                     wanted += ps;
@@ -916,6 +960,11 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
                         verified += ps;
                     }
                 }
+            }
+            if (snap.piece_count > 0) {
+                snap.availability =
+                    static_cast<double>(min_copies) +
+                    static_cast<double>(snap.piece_count - rarest_count) / snap.piece_count;
             }
             snap.wanted_bytes = wanted;
             snap.verified_bytes = verified;

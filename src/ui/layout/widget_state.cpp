@@ -78,7 +78,7 @@ enum class CharClass : std::uint8_t { Space, Word, Punct };
 [[nodiscard]] std::size_t PrevWordBoundary(std::string_view text, std::size_t pos) noexcept {
     std::size_t p = std::min(pos, text.size());
     while (p > 0 && ClassifyByte(static_cast<unsigned char>(text[StepCodepointLeft(text, p)])) ==
-                         CharClass::Space) {
+                        CharClass::Space) {
         p = StepCodepointLeft(text, p);
     }
     if (p == 0) {
@@ -103,8 +103,7 @@ enum class CharClass : std::uint8_t { Space, Word, Punct };
     }
     const CharClass initial = ClassifyByte(static_cast<unsigned char>(text[p]));
     if (initial != CharClass::Space) {
-        while (p < text.size() &&
-               ClassifyByte(static_cast<unsigned char>(text[p])) == initial) {
+        while (p < text.size() && ClassifyByte(static_cast<unsigned char>(text[p])) == initial) {
             p = StepCodepointRight(text, p);
         }
     }
@@ -135,6 +134,7 @@ void TextInputState::Focus(bool select_all) noexcept {
 void TextInputState::Blur() noexcept {
     focused = false;
     mouse_selecting = false;
+    scroll_x = 0.0F;
     anchor = cursor;
     last_edit_group = EditGroup::None;
 }
@@ -613,7 +613,8 @@ UiRect ScrollState::ScrollbarThumbRect(UiRect track) const noexcept {
         return {};
     }
     const float visible_ratio = std::clamp(viewport_height / content_height, 0.05F, 1.0F);
-    const float thumb_h = std::max(24.0F, track.h * visible_ratio);
+    const float thumb_h =
+        std::min(track.h, std::max(std::min(24.0F, track.h), track.h * visible_ratio));
     const float max_s = MaxScroll();
     const float scroll_ratio = max_s > 0.0F ? (offset_y / max_s) : 0.0F;
     const float thumb_y = track.y + scroll_ratio * std::max(0.0F, track.h - thumb_h);
@@ -799,34 +800,39 @@ ComputeBatchTorrentOptionsInit(std::span<const BatchTorrentOptionValues> items) 
 TaskbarProgressSummary
 ComputeTaskbarProgress(std::span<const TaskbarTorrentProgressInput> torrents) noexcept {
     TaskbarProgressSummary out;
-    bool any_downloading = false;
-    bool any_paused = false;
+    const bool active = std::ranges::any_of(
+        torrents, [](const auto& t) { return !t.is_complete && t.is_downloading; });
+    bool all_paused = !torrents.empty();
     bool any_error = false;
+    double total = 0;
+    double completed = 0;
     for (const auto& t : torrents) {
+        any_error |= t.is_error;
         if (t.is_complete) {
             continue;
         }
-        if (t.is_error) {
-            any_error = true;
+        all_paused &= t.is_paused;
+        if (active && t.is_paused) {
+            continue;
         }
-        if (t.is_downloading) {
-            any_downloading = true;
-        } else if (t.is_paused) {
-            any_paused = true;
-        }
-        if (t.wanted_bytes > 0ULL) {
-            out.total += t.wanted_bytes;
-            out.completed += std::min(t.verified_bytes, t.wanted_bytes);
-        }
+        total += static_cast<double>(t.wanted_bytes);
+        completed += static_cast<double>(std::min(t.verified_bytes, t.wanted_bytes));
     }
-    if (out.total == 0ULL) {
-        return TaskbarProgressSummary{};
+    if (total == 0) {
+        return any_error ? TaskbarProgressSummary{TaskbarProgressMode::Error, 1, 1}
+                         : TaskbarProgressSummary{};
     }
+    while (total >= 0x1p64) {
+        total /= 2;
+        completed /= 2;
+    }
+    out.total = static_cast<std::uint64_t>(total);
+    out.completed = static_cast<std::uint64_t>(completed);
     if (any_error) {
         out.mode = TaskbarProgressMode::Error;
-    } else if (any_downloading) {
+    } else if (active) {
         out.mode = TaskbarProgressMode::Normal;
-    } else if (any_paused) {
+    } else if (all_paused) {
         out.mode = TaskbarProgressMode::Paused;
     } else {
         return TaskbarProgressSummary{};
@@ -914,12 +920,27 @@ std::string FormatShareRatio(std::uint64_t uploaded, std::uint64_t downloaded) {
 
 void DropdownState::Close() noexcept {
     open = false;
+    id = 0;
     popup_rect = {};
+    scroll_y = 0.0F;
+    content_height = 0.0F;
     item_rects.clear();
 }
 
+void DropdownState::ScrollBy(float delta_y) noexcept {
+    const float max_s = std::max(0.0F, content_height - popup_rect.h);
+    scroll_y = std::clamp(scroll_y + delta_y, 0.0F, max_s);
+    item_rects.clear();
+    item_rects.reserve(options.size());
+    for (std::size_t i = 0; i < options.size(); ++i) {
+        item_rects.push_back(UiRect{popup_rect.x,
+                                    popup_rect.y + static_cast<float>(i) * item_height - scroll_y,
+                                    popup_rect.w, item_height});
+    }
+}
+
 std::optional<std::size_t> DropdownState::HitTestItem(float x, float y) const noexcept {
-    if (!open) {
+    if (!open || !popup_rect.Contains(x, y)) {
         return std::nullopt;
     }
     for (std::size_t i = 0; i < item_rects.size(); ++i) {
@@ -934,32 +955,121 @@ void LayoutDropdownPopup(DropdownState& state, UiRect trigger, float window_w, f
                          float item_h, float min_w) noexcept {
     state.trigger_rect = trigger;
     state.item_rects.clear();
+    state.scroll_y = 0.0F;
+    state.item_height = std::max(16.0F, item_h);
     if (state.options.empty()) {
         state.open = false;
         state.popup_rect = {};
+        state.content_height = 0.0F;
         return;
     }
-    const float w = std::max(trigger.w, min_w);
-    const float h = static_cast<float>(state.options.size()) * item_h;
+    const float max_w = std::max(40.0F, window_w - 12.0F);
+    const float w = std::min(max_w, std::max(trigger.w, min_w));
+    const float full_h = static_cast<float>(state.options.size()) * state.item_height;
+    const float max_h = std::max(state.item_height, window_h - 12.0F);
+    const float h = std::min(full_h, max_h);
     float x = trigger.x;
     if (x + w > window_w - 6.0F) {
         x = std::max(6.0F, window_w - w - 6.0F);
     }
     float y = trigger.y + trigger.h + 2.0F;
     if (y + h > window_h - 6.0F) {
-        const float above_y = trigger.y - h - 2.0F;
-        if (above_y >= 6.0F) {
-            y = above_y;
+        const float space_below = std::max(0.0F, window_h - 6.0F - (trigger.y + trigger.h + 2.0F));
+        const float space_above = std::max(0.0F, trigger.y - 8.0F);
+        if (space_above > space_below) {
+            y = std::max(6.0F, trigger.y - h - 2.0F);
         } else {
             y = std::max(6.0F, window_h - h - 6.0F);
         }
     }
     state.popup_rect = UiRect{x, y, w, h};
+    state.content_height = full_h;
+    if (full_h > h && state.selected_index < state.options.size()) {
+        const float sel_top = static_cast<float>(state.selected_index) * state.item_height;
+        const float sel_bot = sel_top + state.item_height;
+        if (sel_bot > h) {
+            state.scroll_y = std::min(full_h - h, sel_bot - h);
+        }
+    }
     state.item_rects.reserve(state.options.size());
     for (std::size_t i = 0; i < state.options.size(); ++i) {
-        state.item_rects.push_back(UiRect{x, y + static_cast<float>(i) * item_h, w, item_h});
+        state.item_rects.push_back(
+            UiRect{x, y + static_cast<float>(i) * state.item_height - state.scroll_y, w,
+                   state.item_height});
     }
     state.open = true;
+}
+
+std::vector<bool> ComputeStatusBarVisibility(float total_w, float left_reserved_w,
+                                             std::span<const float> right_widths,
+                                             std::size_t sticky_count) noexcept {
+    std::vector<bool> visible(right_widths.size(), false);
+    float remaining = std::max(0.0F, total_w - left_reserved_w);
+    for (std::size_t i = 0; i < right_widths.size(); ++i) {
+        const float w = std::max(0.0F, right_widths[i]);
+        if (i < sticky_count || w <= remaining) {
+            visible[i] = true;
+            remaining = std::max(0.0F, remaining - w);
+        } else {
+            break;
+        }
+    }
+    return visible;
+}
+
+ToolbarSearchLayout ComputeToolbarSearchLayout(float left_end_x, float right_edge_x, float top_y,
+                                               float ctrl_h) noexcept {
+    ToolbarSearchLayout out;
+    constexpr float kFilterByBtnW = 92.0F;
+    constexpr float kFilterByLabelW = 58.0F;
+    constexpr float kMaxSearchW = 220.0F;
+    constexpr float kMinSearchW = 120.0F;
+    constexpr float kMinGap = 12.0F;
+
+    const float avail = right_edge_x - (left_end_x + kMinGap);
+    if (avail < kMinSearchW + kFilterByBtnW + 8.0F) {
+        return out;
+    }
+
+    out.filter_btn = UiRect{right_edge_x - kFilterByBtnW, top_y, kFilterByBtnW, ctrl_h};
+    const float with_label_needed = kMinSearchW + 8.0F + kFilterByLabelW + 4.0F + kFilterByBtnW;
+    float search_right = out.filter_btn.x - 8.0F;
+    if (avail >= with_label_needed) {
+        out.filter_label =
+            UiRect{out.filter_btn.x - kFilterByLabelW - 4.0F, top_y, kFilterByLabelW, ctrl_h};
+        search_right = out.filter_label.x - 8.0F;
+    }
+    const float search_w =
+        std::clamp(search_right - (left_end_x + kMinGap), kMinSearchW, kMaxSearchW);
+    out.search = UiRect{search_right - search_w, top_y, search_w, ctrl_h};
+    return out;
+}
+
+std::vector<float> ComputeInspectorTabWidths(float avail_w, std::span<const float> ideal_widths,
+                                             float speed_w) noexcept {
+    std::vector<float> widths(ideal_widths.begin(), ideal_widths.end());
+    float total_left = 0.0F;
+    for (float w : widths) {
+        total_left += w;
+    }
+    const float budget = std::max(0.0F, avail_w - speed_w);
+    if (total_left <= budget || total_left <= 0.0F || widths.empty()) {
+        return widths;
+    }
+    const float scale = budget / total_left;
+    for (float& w : widths) {
+        w = std::max(28.0F, std::floor(w * scale));
+    }
+    return widths;
+}
+
+float ClampSplitBottomHeight(float bottom_h, float content_h, float min_table_h,
+                             float min_bottom_h) noexcept {
+    const float max_allowed = std::max(0.0F, content_h - min_table_h);
+    if (max_allowed < min_bottom_h) {
+        return std::clamp(bottom_h, 0.0F, max_allowed);
+    }
+    return std::clamp(bottom_h, min_bottom_h, max_allowed);
 }
 
 UiRect ComputeDialogBodyRect(float win_w, float win_h) noexcept {

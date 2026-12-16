@@ -48,7 +48,7 @@ struct FileTreeVisibleRow {
 
 class FileTreeModel {
 public:
-    void Rebuild(std::span<const FileTreeEntryInput> files);
+    void Rebuild(std::span<const FileTreeEntryInput> files, std::string_view filter = {});
     void ResetCollapsed() noexcept;
     void ToggleExpand(std::uint32_t node_id);
     void ExpandAll();
@@ -57,6 +57,9 @@ public:
     [[nodiscard]] std::vector<std::size_t> DescendantFileIndices(std::uint32_t node_id) const;
     [[nodiscard]] const std::vector<FileTreeVisibleRow>& VisibleRows() const noexcept {
         return visible_rows_;
+    }
+    [[nodiscard]] const std::vector<std::size_t>& MatchedFileIndices() const noexcept {
+        return matched_file_indices_;
     }
 
 private:
@@ -83,6 +86,8 @@ private:
     std::vector<std::size_t> root_children_;
     std::unordered_set<std::string> collapsed_paths_;
     std::vector<FileTreeVisibleRow> visible_rows_;
+    std::vector<std::size_t> matched_file_indices_;
+    bool force_expand_{false};
 };
 
 } // namespace harbour

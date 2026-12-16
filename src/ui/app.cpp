@@ -2,6 +2,7 @@
 #include "ui/app_helpers.hpp"
 
 #include "core/version.hpp"
+#include "platform/crash_handler.hpp"
 #include "platform/file.hpp"
 #include "ui/layout/table_model.hpp"
 #include "ui/widgets/widgets.hpp"
@@ -12,7 +13,10 @@
 
 #include <algorithm>
 #include <array>
+#include <ctime>
+#include <format>
 #include <future>
+#include <shellapi.h>
 
 namespace harbour {
 using namespace ui_detail;
@@ -33,39 +37,68 @@ namespace {
     return std::filesystem::path(buf);
 }
 
-[[nodiscard]] std::filesystem::path DefaultAppStateDir() {
-    if (auto local = GetEnvPath(L"LOCALAPPDATA"); !local.empty()) {
-        return local / "Harbour" / "state";
-    }
-    return std::filesystem::path("state");
-}
-
-[[nodiscard]] std::filesystem::path DefaultAppDownloadDir() {
-    if (auto profile = GetEnvPath(L"USERPROFILE"); !profile.empty()) {
-        return profile / "Downloads";
-    }
-    return std::filesystem::path("downloads");
-}
-
 } // namespace
+
+StartupLaunchConfig HarbourApp::LaunchConfig(std::span<const std::string> args) {
+    std::error_code ec;
+    const std::filesystem::path dir(CurrentExecutableDir());
+    auto canonical = std::filesystem::canonical(dir, ec);
+    if (ec) {
+        canonical = dir;
+    }
+    return ResolveStartupConfig(args, canonical,
+                                std::filesystem::is_regular_file(dir / "portable.flag", ec),
+                                GetEnvPath(L"LOCALAPPDATA"), GetEnvPath(L"USERPROFILE"));
+}
 
 HarbourApp::~HarbourApp() noexcept { Shutdown(); }
 
-bool HarbourApp::Initialize(const std::vector<std::string>& initial_args) {
+bool HarbourApp::Initialize(const StartupLaunchConfig& launch) {
+    portable_ = launch.portable;
+    state_dir_ = launch.state_dir;
+    InstallCrashHandler(state_dir_, CoreVersion());
+    PruneCrashDirectory(state_dir_ / "crashes", 5U);
+    bool secret_decrypt_failed = false;
     SessionSettings initial_settings;
-    initial_settings.state_dir = DefaultAppStateDir();
-    initial_settings.download_dir = DefaultAppDownloadDir();
+    if (auto file = NativeFile::OpenReadOnly(launch.state_dir / "settings.dat")) {
+        if (auto size = file->Size(); size && *size > 0 && *size <= 16U * 1024U * 1024U) {
+            std::vector<std::byte> data(*size);
+            if (auto read = file->ReadAt(0, data); read && *read == data.size()) {
+                if (auto saved = DecodeSettings(data, &secret_decrypt_failed)) {
+                    initial_settings = std::move(*saved);
+                }
+            }
+        }
+    }
+    const bool moved_default =
+        portable_ &&
+        initial_settings.download_dir == initial_settings.state_dir.parent_path() / "downloads";
+    initial_settings.state_dir = launch.state_dir;
+    if (initial_settings.download_dir.empty() || initial_settings.download_dir == "downloads" ||
+        moved_default) {
+        initial_settings.download_dir = launch.download_dir;
+    }
 
     session_ = std::make_unique<Session>(initial_settings);
     if (auto res = session_->Start(); !res) {
         return false;
     }
+    if (secret_decrypt_failed) {
+        session_->AppendLog(LogLevel::Warning, LogCategory::Session,
+                            "Cleared saved proxy password because it could not be decrypted by the "
+                            "current Windows user");
+    }
+    if (auto crash = ConsumeNewCrashNotice(state_dir_); crash.has_value()) {
+        session_->AppendLog(LogLevel::Warning, LogCategory::Session,
+                            std::format("Previous session crashed. Diagnostic files saved to {}",
+                                        crash->dump_path.parent_path().string()));
+    }
 
     SessionSettings active_settings = session_->CurrentSettings();
     std::error_code dir_ec;
-    if (active_settings.download_dir == (initial_settings.download_dir / "Harbour") &&
+    if (active_settings.download_dir == (launch.download_dir / "Harbour") &&
         !std::filesystem::exists(active_settings.download_dir, dir_ec)) {
-        active_settings.download_dir = initial_settings.download_dir;
+        active_settings.download_dir = launch.download_dir;
         session_->UpdateSettings(active_settings);
     }
     theme_mode_ = active_settings.theme_mode;
@@ -87,6 +120,7 @@ bool HarbourApp::Initialize(const std::vector<std::string>& initial_args) {
         custom_col_widths_ = restored_ui.custom_col_widths;
         visible_cols_ = restored_ui.visible_cols;
         visible_cols_[1] = true;
+        column_order_ = restored_ui.column_order;
     }
 
     Win32Callbacks callbacks;
@@ -96,6 +130,8 @@ bool HarbourApp::Initialize(const std::vector<std::string>& initial_args) {
             RebuildLayout();
             window_.RequestRedraw();
         }
+    };
+    callbacks.on_exit_size_move = [this]() {
         if (backend_.IsReady()) {
             SaveUiStateNow();
         }
@@ -107,17 +143,34 @@ bool HarbourApp::Initialize(const std::vector<std::string>& initial_args) {
     callbacks.on_paint = [this]() { RenderFrame(); };
     callbacks.on_wake = [this]() { OnWakeFromSession(); };
     callbacks.on_cursor_tick = [this]() { OnCursorTick(); };
-    callbacks.on_animation_tick = [this]() { RenderFrame(); };
+    callbacks.on_animation_tick = [this]() { window_.RequestRedraw(); };
     callbacks.on_system_settings_changed = [this]() {
         animations_enabled_ = Win32Window::SystemAnimationsEnabled();
         ApplyThemeMode(theme_mode_);
         RenderFrame();
     };
     callbacks.on_mouse_move = [this](float x, float y) { OnMouseMove(x, y); };
+    callbacks.on_mouse_leave = [this]() {
+        mouse_x_ = -1.0F;
+        mouse_y_ = -1.0F;
+        hovered_tooltip_.reset();
+        window_.CancelHoverTimer();
+        tooltip_fade_.Snap(0.0F);
+        window_.SetCursorShape(CursorShape::Arrow);
+        window_.RequestRedraw();
+    };
     callbacks.on_mouse_button = [this](MouseButton btn, bool down, float x, float y, bool ctrl,
                                        bool shift) { OnMouseButton(btn, down, x, y, ctrl, shift); };
+    callbacks.on_mouse_double_click = [this](MouseButton btn, float x, float y) {
+        return OnMouseDoubleClick(btn, x, y);
+    };
     callbacks.on_capture_lost = [this]() {
         resizing_col_.reset();
+        dragging_col_.reset();
+        col_drag_active_ = false;
+        search_input_.mouse_selecting = false;
+        content_filter_input_.mouse_selecting = false;
+        log_filter_input_.mouse_selecting = false;
         split_.EndDrag();
         table_scroll_.EndScrollbarDrag();
         sidebar_scroll_.EndScrollbarDrag();
@@ -146,6 +199,26 @@ bool HarbourApp::Initialize(const std::vector<std::string>& initial_args) {
         window_.RequestRedraw();
     };
     callbacks.on_ipc_args = [this](std::vector<std::string> args) { HandleIncomingArgs(args); };
+    callbacks.on_clipboard_update = [this]() {
+        if (add_dialog_.IsOpen()) {
+            return;
+        }
+        auto uri = ExtractClipboardMagnetUri(Win32Window::GetClipboardText(window_.Hwnd()));
+        if (uri.empty() || uri == last_clipboard_magnet_) {
+            return;
+        }
+        const auto magnet = ParseMagnetUri(uri);
+        const auto hash = ToHex(magnet->info_hash);
+        const auto v2 = magnet->info_hash_v2 ? ToHex(*magnet->info_hash_v2) : std::string{};
+        if (snapshot_ && std::ranges::any_of(snapshot_->torrents, [&](const auto& t) {
+                return t.info_hash_hex == hash || (!v2.empty() && t.info_hash_v2_hex == v2);
+            })) {
+            return;
+        }
+        last_clipboard_magnet_ = uri;
+        window_.ShowAndRestore();
+        OpenMagnetWindow(std::move(uri));
+    };
     callbacks.on_tray_activate = [this]() { window_.RequestRedraw(); };
     callbacks.on_tray_command = [this](std::uint32_t cmd) { OnTrayCommand(cmd); };
     callbacks.on_close_requested = [this]() {
@@ -153,14 +226,24 @@ bool HarbourApp::Initialize(const std::vector<std::string>& initial_args) {
         return close_to_tray_ && !allow_background_quit_;
     };
 
-    if (!window_.Create(L"Harbour", restored_ui.window_w, restored_ui.window_h,
-                        std::move(callbacks))) {
+    const bool hidden = launch.minimized && close_to_tray_ && launch.args.empty();
+    const int init_w = restored_ui.has_window_rect ? 1280 : restored_ui.window_w;
+    const int init_h = restored_ui.has_window_rect ? 760 : restored_ui.window_h;
+    if (!window_.Create(L"Harbour", init_w, init_h, std::move(callbacks),
+                        {.start_hidden = hidden,
+                         .dark_title_bar = dark_theme_,
+                         .min_width = 760,
+                         .min_height = 480,
+                         .instance_key = launch.instance_key})) {
         return false;
+    }
+    if (!window_.SetClipboardWatcherEnabled(active_settings.clipboard_magnet_watcher)) {
+        window_.ShowTrayBalloon(L"Harbour", L"Could not enable clipboard monitoring.");
     }
     if (restored_ui.has_window_rect) {
         window_.RestorePlacementState(
             WindowPlacementState{restored_ui.window_x, restored_ui.window_y, restored_ui.window_w,
-                                 restored_ui.window_h, restored_ui.window_maximized});
+                                 restored_ui.window_h, restored_ui.window_maximized && !hidden});
     }
     window_.SetDarkTitleBar(dark_theme_);
 
@@ -178,7 +261,8 @@ bool HarbourApp::Initialize(const std::vector<std::string>& initial_args) {
     animations_enabled_ = Win32Window::SystemAnimationsEnabled();
     ResetCursorBlink();
 
-    HandleIncomingArgs(initial_args);
+    HandleIncomingArgs(launch.args);
+    window_.PostWake();
 
     RebuildLayout();
     RenderFrame();
@@ -196,6 +280,7 @@ void HarbourApp::Shutdown() noexcept {
         return;
     }
     shutdown_done_ = true;
+    UninstallCrashHandler();
     if (sleep_inhibited_) {
         SetSystemSleepInhibited(false);
         sleep_inhibited_ = false;
@@ -295,6 +380,9 @@ void HarbourApp::RebuildLayout() {
     YogaNode* inspector_ptr = nullptr;
     YogaNode* tab_strip_ptr = nullptr;
     if (inspector_open_) {
+        const float content_avail_h = std::max(0.0F, logical_h - 24.0F - 44.0F - 24.0F - 26.0F);
+        split_.bottom_height = ClampSplitBottomHeight(split_.bottom_height, content_avail_h, 120.0F,
+                                                      split_.min_bottom_height);
         auto split = std::make_unique<YogaNode>();
         split->SetHeight(4.0F);
         split_ptr = content->AddChild(std::move(split));
@@ -350,6 +438,10 @@ void HarbourApp::OnWakeFromSession() {
         }
     }
     if (snapshot_) {
+        if (snapshot_->log_generation != last_crash_log_gen_ && snapshot_->log_entries) {
+            last_crash_log_gen_ = snapshot_->log_generation;
+            UpdateCrashLogSnapshot(FormatRedactedCrashLogTail(*snapshot_->log_entries));
+        }
         window_.SetTrayAltSpeedChecked(snapshot_->alt_speed_active);
         const bool has_dl = HasActiveDownloads();
         const bool want_sleep_inhibit =
@@ -377,14 +469,20 @@ void HarbourApp::OnWakeFromSession() {
                 .is_downloading = (t.state == TorrentState::Downloading ||
                                    t.state == TorrentState::FetchingMetadata ||
                                    t.state == TorrentState::Checking),
-                .is_paused = (t.state == TorrentState::Paused || t.state == TorrentState::Queued),
+                .is_paused = t.state == TorrentState::Paused,
                 .is_error = (t.state == TorrentState::Error),
                 .is_complete = (t.state == TorrentState::Seeding || t.progress >= 1.0),
                 .verified_bytes = t.verified_bytes,
                 .wanted_bytes = t.wanted_bytes,
             });
         }
-        const auto tb_sum = ComputeTaskbarProgress(tb_inputs);
+        auto tb_sum = ComputeTaskbarProgress(tb_inputs);
+        if (tb_sum.total != 0) {
+            const double fraction =
+                static_cast<double>(tb_sum.completed) / static_cast<double>(tb_sum.total);
+            tb_sum.completed = static_cast<std::uint64_t>(fraction * 100.0 + 0.5);
+            tb_sum.total = 100;
+        }
         if (tb_sum != last_taskbar_summary_) {
             last_taskbar_summary_ = tb_sum;
             window_.SetTaskbarProgress(tb_sum.mode, tb_sum.completed, tb_sum.total);
@@ -428,6 +526,9 @@ void HarbourApp::OnWakeFromSession() {
     if (search_host_.active) {
         search_host_.window.RequestRedraw();
     }
+    if (stats_host_.active) {
+        stats_host_.window.RequestRedraw();
+    }
 }
 
 void HarbourApp::AddTooltipZone(SkRect rect, std::string text) {
@@ -444,7 +545,7 @@ void HarbourApp::HandleIncomingArgs(const std::vector<std::string>& args) {
             break;
         }
         const std::filesystem::path p(arg);
-        if (std::filesystem::exists(p) && p.extension() == ".torrent") {
+        if (std::filesystem::exists(p) && HasTorrentExtension(p)) {
             OpenTorrentFromPath(p);
             break;
         }
@@ -533,7 +634,7 @@ void HarbourApp::OnCursorTick() {
         }
         window_.RequestRedraw();
     }
-    if (search_input_.focused) {
+    if (search_input_.focused || content_filter_input_.focused || log_filter_input_.focused) {
         window_.RequestRedraw();
     }
     if (add_host_.active) {
@@ -557,11 +658,11 @@ void HarbourApp::OnCursorTick() {
     if (stats_host_.active) {
         stats_host_.window.RequestRedraw();
     }
-    if (rss_host_.active) {
-        rss_host_.window.RequestRedraw();
-    }
     if (search_host_.active) {
         search_host_.window.RequestRedraw();
+    }
+    if (stats_host_.active) {
+        stats_host_.window.RequestRedraw();
     }
 }
 
@@ -641,6 +742,18 @@ void HarbourApp::ApplyTheme(bool dark) {
         stats_host_.window.SetDarkTitleBar(dark_theme_);
         stats_host_.window.RequestRedraw();
     }
+    if (about_host_.active) {
+        about_host_.window.SetDarkTitleBar(dark_theme_);
+        about_host_.window.RequestRedraw();
+    }
+    if (rss_host_.active) {
+        rss_host_.window.SetDarkTitleBar(dark_theme_);
+        rss_host_.window.RequestRedraw();
+    }
+    if (search_host_.active) {
+        search_host_.window.SetDarkTitleBar(dark_theme_);
+        search_host_.window.RequestRedraw();
+    }
 }
 
 void HarbourApp::ScrollTableRowIntoView(std::size_t row_idx) noexcept {
@@ -674,7 +787,156 @@ void HarbourApp::SaveUiStateNow() const noexcept {
     state.custom_col_widths = custom_col_widths_;
     state.visible_cols = visible_cols_;
     state.visible_cols[1] = true;
+    state.column_order = column_order_;
     (void)SaveUiStateAtomic(ui_state_path_, state);
+}
+
+void HarbourApp::RevealTorrentInExplorer(const TorrentSnapshot& t) noexcept {
+    if (t.save_path.empty()) {
+        return;
+    }
+    std::error_code ec;
+    const std::filesystem::path save(t.save_path);
+    if (t.files.size() == 1U && !t.files[0].relative_path.empty()) {
+        const std::filesystem::path target = save / t.files[0].relative_path;
+        if (std::filesystem::exists(target, ec)) {
+            const std::wstring args = L"/select,\"" + target.wstring() + L"\"";
+            ShellExecuteW(window_.Hwnd(), L"open", L"explorer.exe", args.c_str(), nullptr,
+                          SW_SHOWNORMAL);
+            return;
+        }
+    }
+    ShellExecuteW(window_.Hwnd(), L"open", save.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+void HarbourApp::OpenContentFile(const TorrentSnapshot& t, std::size_t file_index,
+                                 bool reveal_folder) noexcept {
+    if (t.save_path.empty() || file_index >= t.files.size()) {
+        return;
+    }
+    const auto& f = t.files[file_index];
+    const std::filesystem::path target = std::filesystem::path(t.save_path) / f.relative_path;
+    std::error_code ec;
+    if (reveal_folder) {
+        if (std::filesystem::exists(target, ec)) {
+            const std::wstring args = L"/select,\"" + target.wstring() + L"\"";
+            ShellExecuteW(window_.Hwnd(), L"open", L"explorer.exe", args.c_str(), nullptr,
+                          SW_SHOWNORMAL);
+        } else {
+            const std::filesystem::path dir = target.has_parent_path()
+                                                  ? target.parent_path()
+                                                  : std::filesystem::path(t.save_path);
+            ShellExecuteW(window_.Hwnd(), L"open", dir.wstring().c_str(), nullptr, nullptr,
+                          SW_SHOWNORMAL);
+        }
+        return;
+    }
+    if (f.completed_bytes < f.length || !std::filesystem::is_regular_file(target, ec)) {
+        return;
+    }
+    ShellExecuteW(window_.Hwnd(), L"open", target.wstring().c_str(), nullptr, nullptr,
+                  SW_SHOWNORMAL);
+}
+
+void HarbourApp::AutoFitColumnWidth(std::size_t logical_col, const SessionSnapshot& snap) {
+    if (logical_col >= kTableColumnCount || col_widths_[logical_col] <= 0.0F) {
+        return;
+    }
+    const auto hdr = kTableHeaders[logical_col];
+    float max_w = font_header_.measureText(hdr.data(), hdr.size(), SkTextEncoding::kUTF8) + 28.0F;
+    const auto rows = FilteredAndSortedRows(snap);
+    const std::size_t sample_count = std::min<std::size_t>(rows.size(), 150U);
+    auto measure = [&](std::string_view text) {
+        return font_body_.measureText(text.data(), text.size(), SkTextEncoding::kUTF8) + 16.0F;
+    };
+    for (std::size_t i = 0U; i < sample_count; ++i) {
+        const TorrentSnapshot* t = rows[i];
+        std::string buf;
+        switch (logical_col) {
+        case 0:
+            buf = t->queue_position > 0U ? std::to_string(t->queue_position) : "*";
+            break;
+        case 1:
+            buf = t->name;
+            break;
+        case 2:
+            buf = FormatBytes(t->wanted_bytes > 0 ? t->wanted_bytes : t->total_bytes);
+            break;
+        case 3:
+            buf = "100.0%";
+            break;
+        case 4:
+            buf = std::string(TorrentStateText(t->state));
+            break;
+        case 5:
+            buf = t->has_swarm_counts ? std::format("{} ({})", t->connected_seeds, t->total_seeders)
+                                      : std::to_string(t->connected_seeds);
+            break;
+        case 6:
+            buf = t->has_swarm_counts
+                      ? std::format("{} ({})", t->connected_peers, t->total_leechers)
+                      : std::to_string(t->connected_peers);
+            break;
+        case 7:
+            buf = FormatSpeed(static_cast<std::uint64_t>(std::max(0.0, t->download_bps)));
+            break;
+        case 8:
+            buf = FormatSpeed(static_cast<std::uint64_t>(std::max(0.0, t->upload_bps)));
+            break;
+        case 9:
+            buf = FormatEta(t->eta_seconds > 0 ? static_cast<std::uint64_t>(t->eta_seconds) : 0ULL);
+            break;
+        case 10: {
+            const double ratio = t->verified_bytes > 0 ? static_cast<double>(t->uploaded_bytes) /
+                                                             static_cast<double>(t->verified_bytes)
+                                                       : 0.0;
+            buf = std::format("{:.2f}", ratio);
+            break;
+        }
+        case 11:
+            buf = t->category;
+            break;
+        case 12:
+        case 13: {
+            const std::int64_t sec =
+                logical_col == 12 ? t->added_unix_time : t->completed_unix_time;
+            if (sec > 0) {
+                const auto tt = static_cast<std::time_t>(sec);
+                std::tm local{};
+                char txt[24]{};
+                if (localtime_s(&local, &tt) == 0 &&
+                    std::strftime(txt, sizeof(txt), "%Y-%m-%d %H:%M", &local) > 0) {
+                    buf = txt;
+                }
+            } else {
+                buf = "-";
+            }
+            break;
+        }
+        case 14:
+            buf = t->piece_count > 0 ? std::format("{:.3f}", t->availability) : "-";
+            break;
+        case 15:
+            for (const auto& tag : t->tags) {
+                if (!buf.empty()) {
+                    buf += ", ";
+                }
+                buf += tag;
+            }
+            break;
+        case 16:
+            buf = t->save_path;
+            break;
+        }
+        max_w = std::max(max_w, measure(buf));
+    }
+    for (std::size_t i = 0; i < kTableColumnCount; ++i) {
+        if (custom_col_widths_[i] <= 0.0F && col_widths_[i] > 0.0F) {
+            custom_col_widths_[i] = col_widths_[i];
+        }
+    }
+    custom_col_widths_[logical_col] = std::clamp(max_w, kMinTableColumnWidths[logical_col], 520.0F);
+    SaveUiStateNow();
 }
 
 void HarbourApp::PauseSelected() {
@@ -762,10 +1024,8 @@ HarbourApp::FilteredAndSortedRows(const SessionSnapshot& snap) const {
             keep = t.trackers.empty();
             break;
         case SidebarFilter::TrackerError:
-            keep = std::ranges::any_of(t.trackers, [](const auto& tr) {
-                return ContainsCaseInsensitive(tr.status, "error") ||
-                       ContainsCaseInsensitive(tr.status, "fail");
-            });
+            keep = std::ranges::any_of(
+                t.trackers, [](const auto& tr) { return IsTrackerErrorStatus(tr.status); });
             break;
         case SidebarFilter::TrackerHost:
             keep = std::ranges::any_of(t.trackers, [this](const auto& tr) {
@@ -852,10 +1112,28 @@ HarbourApp::FilteredAndSortedRows(const SessionSnapshot& snap) const {
             cmp =
                 (a->eta_seconds < b->eta_seconds) ? -1 : (a->eta_seconds > b->eta_seconds ? 1 : 0);
             break;
-        case 10:
-            cmp = (a->uploaded_bytes < b->uploaded_bytes)
-                      ? -1
-                      : (a->uploaded_bytes > b->uploaded_bytes ? 1 : 0);
+        case 10: {
+            const double ra = ShareRatioSortValue(a->uploaded_bytes, a->verified_bytes);
+            const double rb = ShareRatioSortValue(b->uploaded_bytes, b->verified_bytes);
+            cmp = (ra < rb) ? -1 : (ra > rb ? 1 : 0);
+            break;
+        }
+        case 12:
+            cmp = (a->added_unix_time > b->added_unix_time) -
+                  (a->added_unix_time < b->added_unix_time);
+            break;
+        case 13:
+            cmp = (a->completed_unix_time > b->completed_unix_time) -
+                  (a->completed_unix_time < b->completed_unix_time);
+            break;
+        case 14:
+            cmp = (a->availability > b->availability) - (a->availability < b->availability);
+            break;
+        case 15:
+            cmp = (a->tags > b->tags) - (a->tags < b->tags);
+            break;
+        case 16:
+            cmp = a->save_path.compare(b->save_path);
             break;
         default:
             cmp = a->category.compare(b->category);

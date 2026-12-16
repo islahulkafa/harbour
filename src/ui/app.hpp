@@ -13,6 +13,7 @@
 #include "ui/dialogs/statistics_dialog.hpp"
 #include "ui/dialogs/torrent_options_dialog.hpp"
 #include "ui/layout/animation.hpp"
+#include "ui/layout/desktop_helpers.hpp"
 #include "ui/layout/file_tree.hpp"
 #include "ui/layout/theme.hpp"
 #include "ui/layout/ui_state.hpp"
@@ -50,7 +51,8 @@ public:
     HarbourApp(const HarbourApp&) = delete;
     HarbourApp& operator=(const HarbourApp&) = delete;
 
-    bool Initialize(const std::vector<std::string>& initial_args = {});
+    static StartupLaunchConfig LaunchConfig(std::span<const std::string> args);
+    bool Initialize(const StartupLaunchConfig& launch);
     int Run();
     void Shutdown() noexcept;
 
@@ -92,6 +94,7 @@ private:
         Win32Window window;
         D3D12SkiaBackend backend;
         bool active{false};
+        std::chrono::steady_clock::time_point last_anim_time{};
     };
 
     void InitFonts();
@@ -118,6 +121,7 @@ private:
     void OnMouseMove(float phys_x, float phys_y);
     void OnMouseButton(MouseButton btn, bool down, float phys_x, float phys_y, bool ctrl,
                        bool shift);
+    bool OnMouseDoubleClick(MouseButton btn, float phys_x, float phys_y);
     void OnMouseWheel(float delta_y, float phys_x, float phys_y, bool ctrl);
     void OnKey(std::uint32_t vk, bool down, bool ctrl, bool shift, bool alt);
     void OnChar(std::uint32_t codepoint);
@@ -135,7 +139,8 @@ private:
     void OpenSettingsWindow(int initial_tab = -1);
     void OpenRemoveWindow(bool default_delete_files);
     bool EnsureSecondaryHost(SecondaryHost& host, const std::wstring& title, int width, int height,
-                             Win32Callbacks callbacks, bool resizable);
+                             Win32Callbacks callbacks, bool resizable, int min_width = 0,
+                             int min_height = 0);
     void CloseSecondaryHost(SecondaryHost& host) noexcept;
     template <typename Dialog> void RenderDialogHost(SecondaryHost& host, Dialog& dialog);
     template <typename Dialog>
@@ -148,6 +153,10 @@ private:
     void OpenRowContextMenu(float x, float y);
     void OpenSpeedLimitMenu(float x, float y, bool upload_focus);
     void ScrollTableRowIntoView(std::size_t row_idx) noexcept;
+    void AutoFitColumnWidth(std::size_t logical_col, const SessionSnapshot& snap);
+    void RevealTorrentInExplorer(const TorrentSnapshot& t) noexcept;
+    void OpenContentFile(const TorrentSnapshot& t, std::size_t file_index,
+                         bool reveal_folder) noexcept;
     void SaveUiStateNow() const noexcept;
     void ApplyThemeMode(ThemeMode mode);
     void ApplyTheme(bool dark);
@@ -160,7 +169,7 @@ private:
     void ExecutePostDownloadAction(PostDownloadAction action);
     [[nodiscard]] bool HasActiveDownloads() const noexcept;
     [[nodiscard]] float TableTopOffset() const noexcept {
-        return post_dl_sm_.IsCountdownActive() ? 32.0F : 0.0F;
+        return (post_dl_sm_.IsCountdownActive() && table_rect_.height() > 64.0F) ? 32.0F : 0.0F;
     }
     [[nodiscard]] std::vector<const TorrentSnapshot*>
     FilteredAndSortedRows(const SessionSnapshot& snap) const;
@@ -178,6 +187,10 @@ private:
     ThemeMode pre_settings_theme_mode_{ThemeMode::System};
     bool dark_theme_{true};
     bool close_to_tray_{false};
+    bool portable_{false};
+    std::filesystem::path state_dir_;
+    std::uint64_t last_crash_log_gen_{0};
+    std::string last_clipboard_magnet_;
 
     SkFont font_body_;
     SkFont font_small_;
@@ -246,22 +259,23 @@ private:
 
     ScrollState table_scroll_;
     SkRect table_body_rect_{};
-    std::vector<float> col_widths_{36.0F, 240.0F, 76.0F, 124.0F, 96.0F, 72.0F,
-                                   72.0F, 84.0F,  84.0F, 64.0F,  52.0F, 84.0F};
-    std::array<float, 12> custom_col_widths_{};
-    std::array<bool, 12> visible_cols_{true, true, true, true, true, true,
-                                       true, true, true, true, true, true};
+    std::array<float, kTableColumnCount> col_widths_{};
+    std::array<float, kTableColumnCount> custom_col_widths_{};
+    std::array<bool, kTableColumnCount> visible_cols_{kDefaultVisibleColumns};
+    std::array<std::size_t, kTableColumnCount> column_order_{kDefaultColumnOrder};
     std::optional<std::size_t> resizing_col_;
     float resize_start_x_{0.0F};
     float resize_start_width_{0.0F};
-    std::optional<std::chrono::steady_clock::time_point> last_divider_click_time_;
-    std::optional<std::size_t> last_divider_click_col_;
+    std::optional<std::size_t> dragging_col_;
+    bool col_drag_active_{false};
+    float col_drag_start_x_{0.0F};
+    std::size_t col_drop_slot_{0};
+    float col_drop_indicator_x_{0.0F};
     std::size_t sort_column_{1};
     bool sort_ascending_{true};
     std::unordered_set<TorrentId> selected_ids_;
     std::optional<TorrentId> last_anchor_id_;
-    std::optional<std::chrono::steady_clock::time_point> last_click_time_;
-    TorrentId last_click_id_{0};
+    std::optional<TorrentId> focus_id_;
 
     SplitPaneState split_;
     InspectorTab inspector_tab_{InspectorTab::General};
@@ -274,6 +288,10 @@ private:
     SkRect inspector_scroll_rect_{};
     FileTreeModel content_tree_;
     std::optional<TorrentId> content_tree_torrent_id_;
+    TextInputState content_filter_input_{"", "Filter files..."};
+    SkRect content_filter_rect_{};
+    SkRect content_all_btn_{};
+    SkRect content_none_btn_{};
     std::vector<SkRect> file_chevron_rects_;
     std::vector<SkRect> file_checkbox_rects_;
     std::vector<SkRect> file_priority_rects_;
@@ -281,6 +299,11 @@ private:
     std::optional<std::size_t> context_file_index_;
     std::vector<SidebarLabelItem> peer_row_rects_;
     std::string context_peer_address_;
+    PeerSortColumn peer_sort_col_{PeerSortColumn::DownSpeed};
+    bool peer_sort_asc_{false};
+    std::optional<TrackerSortColumn> tracker_sort_col_;
+    bool tracker_sort_asc_{false};
+    std::vector<SkRect> inspector_col_rects_;
 
     bool log_show_info_{true};
     bool log_show_warn_{true};
@@ -311,7 +334,7 @@ private:
     std::array<AnimatedFloat, 7> tab_hover_anim_{};
     AnimatedFloat sidebar_pill_y_{0.0F, 0.0F, AnimTiming::kGlideLambda, 0.25F, false};
     std::array<AnimatedFloat, 11> sidebar_hover_anim_{};
-    std::array<AnimatedFloat, 9> toolbar_hover_anim_{};
+    std::array<AnimatedFloat, 11> toolbar_hover_anim_{};
     AnimatedFloat tooltip_fade_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
     AnimatedFloat context_menu_reveal_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
     AnimatedFloat seq_checkbox_anim_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
@@ -322,7 +345,12 @@ private:
 
     bool context_menu_open_{false};
     SkRect context_menu_rect_{};
+    float context_menu_scroll_y_{0.0F};
+    float context_menu_content_h_{0.0F};
+    std::optional<std::size_t> context_menu_kbd_idx_;
+    std::optional<std::size_t> dropdown_kbd_idx_;
     std::vector<ContextMenuItem> context_menu_items_;
+    std::string context_sidebar_label_;
     std::vector<std::string> context_categories_;
     std::vector<std::string> context_tags_;
 

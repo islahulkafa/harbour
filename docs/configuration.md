@@ -6,7 +6,30 @@ Harbour persists session settings, fast-resume files, and UI layout state under 
 
 Open **Tools > Search Torznab** (`Ctrl+K`). Add a named Prowlarr or Jackett Torznab endpoint without query parameters. Enter the key separately and click **Test** to load categories. Search categories filter results; download categories organize transfers. Select **Add paused** before downloading to review a transfer first.
 
-Harbour stores indexer keys unencrypted in `search_indexers.bencode` in the state directory. Restrict access to this directory and its backups.
+Use **Filter** to match titles, indexers or categories without another network request. Sort by seeders, size, title or indexer. Double-clicking a result uses the same category and paused setting as **Download**. **Copy Magnet** uses only the hash and title, not private download links.
+
+Select an indexer to edit it, disable it or enable it again. A blank key keeps the stored key, including when you change the URL. Use **New** for a different provider.
+
+Harbour encrypts Torznab indexer API keys (`api_key_dpapi` in `search_indexers.bencode`) and proxy passwords (`proxy_pass_dpapi` in `settings.dat`) using Windows DPAPI scoped to the current user account, migrating legacy plaintext configs on the next save. If a profile is moved to another PC or Windows user where DPAPI decryption fails, Harbour clears only the unreadable secret, logs a warning, and keeps the rest of the configuration intact.
+
+## Windows desktop
+
+Run `harbour.exe --portable`, place an empty `portable.flag` beside the executable, or extract `harbour-<version>-win64-portable.zip`. Harbour uses `state` and defaults to `downloads` beside the executable. Use a writable folder. Each portable folder runs independently of the installed client.
+
+In **Settings > General**, both options are off by default:
+
+- **Start Harbour with Windows** sets the current user's `Harbour` Run entry. Only one copy starts at login. With **Close to system tray** enabled, it launches with `--minimized`.
+- **Watch clipboard for magnet links** opens a prefilled Add Torrent dialog for a valid magnet copied from another application. It does not add the transfer without confirmation.
+
+Right-click the table header to enable **Added On**, **Completed On**, **Availability**, **Tags** or **Save Path**, drag any column header to reorder columns (persisted in `ui_state.dat`), double-click a column divider to auto-fit its width, or choose **Reset Columns** to restore default order and widths. The dates use local time. Availability counts full distributed copies plus the fraction of pieces with another copy, including your own pieces. Narrow windows may hide columns until more space is available.
+
+Double-click a torrent row to reveal its destination in Windows Explorer. In the inspector pane, **Peers** (defaulting to Down Speed descending) and **Trackers** (defaulting to BEP 12 tier order) support clickable column sorting, and **Content** includes a live path filter with **All**/**None** priority buttons for matched files plus **Open File** / **Open Containing Folder** (and double-click to open completed files).
+
+The taskbar shows byte-weighted progress in green, yellow when all incomplete downloads are paused, and red on errors. It clears when only seeds remain.
+
+Harbour writes compact crash minidumps (`.dmp`) and redacted session log reports (`.log`) to `<state_dir>\crashes` (retaining the 5 most recent crashes) and opens that folder via **Help > Open Crash Dumps Folder**. Disk space for the download volume appears in the status bar and in **Add Torrent**, and storage write/flush errors pause transfers cleanly in an `Error` state.
+
+Magnet links support BEP 53 `so=` file-index selection (`so=0,2-4`) in **Add Torrent**, background metadata arrival, and **Copy Magnet Link** when files are skipped.
 
 ## State directory location
 

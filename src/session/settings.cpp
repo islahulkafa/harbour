@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "bencode/bencode.hpp"
+#include "platform/dpapi.hpp"
 
 namespace harbour {
 
@@ -25,7 +26,14 @@ std::vector<std::byte> EncodeSettings(const SessionSettings& settings) {
     dict.emplace("proxy_host", BencodeValue{settings.proxy.host});
     dict.emplace("proxy_port", BencodeValue{static_cast<std::int64_t>(settings.proxy.port)});
     dict.emplace("proxy_user", BencodeValue{settings.proxy.username});
-    dict.emplace("proxy_pass", BencodeValue{settings.proxy.password});
+    if (!settings.proxy.password.empty()) {
+        if (auto enc = ProtectUserSecret(settings.proxy.password, "harbour.proxy_pass");
+            enc.has_value()) {
+            dict.emplace(
+                "proxy_pass_dpapi",
+                BencodeValue{std::string(reinterpret_cast<const char*>(enc->data()), enc->size())});
+        }
+    }
     dict.emplace("proxy_leak_guard",
                  BencodeValue{std::int64_t{settings.proxy.strict_leak_guard ? 1 : 0}});
     dict.emplace("ip_filter_enabled",
@@ -113,6 +121,8 @@ std::vector<std::byte> EncodeSettings(const SessionSettings& settings) {
     dict.emplace("theme_mode", BencodeValue{static_cast<std::int64_t>(settings.theme_mode)});
     dict.emplace("dark_theme", BencodeValue{std::int64_t{settings.dark_theme ? 1 : 0}});
     dict.emplace("close_to_tray", BencodeValue{std::int64_t{settings.close_to_tray ? 1 : 0}});
+    dict.emplace("clipboard_magnet_watcher",
+                 BencodeValue{std::int64_t{settings.clipboard_magnet_watcher}});
     dict.emplace("prevent_sleep_dl",
                  BencodeValue{std::int64_t{settings.prevent_sleep_while_downloading ? 1 : 0}});
     dict.emplace("default_auto_tmm", BencodeValue{std::int64_t{settings.default_auto_tmm ? 1 : 0}});
@@ -122,7 +132,11 @@ std::vector<std::byte> EncodeSettings(const SessionSettings& settings) {
     return EncodeBencode(BencodeValue{std::move(dict)});
 }
 
-Result<SessionSettings> DecodeSettings(std::span<const std::byte> data) {
+Result<SessionSettings> DecodeSettings(std::span<const std::byte> data,
+                                       bool* secret_decrypt_failed) {
+    if (secret_decrypt_failed != nullptr) {
+        *secret_decrypt_failed = false;
+    }
     auto decoded = DecodeBencode(data);
     if (!decoded) {
         return std::unexpected(decoded.error());
@@ -184,8 +198,20 @@ Result<SessionSettings> DecodeSettings(std::span<const std::byte> data) {
     if (const auto it = dict->find("proxy_user"); it != dict->end() && it->second.IsBytes()) {
         s.proxy.username = *it->second.AsBytes();
     }
-    if (const auto it = dict->find("proxy_pass"); it != dict->end() && it->second.IsBytes()) {
-        s.proxy.password = *it->second.AsBytes();
+    if (const auto it = dict->find("proxy_pass_dpapi"); it != dict->end() && it->second.IsBytes()) {
+        const auto& raw = *it->second.AsBytes();
+        const auto bytes = std::as_bytes(std::span<const char>(raw.data(), raw.size()));
+        if (auto dec = UnprotectUserSecret(bytes, "harbour.proxy_pass"); dec.has_value()) {
+            s.proxy.password = std::move(*dec);
+        } else {
+            s.proxy.password.clear();
+            if (secret_decrypt_failed != nullptr) {
+                *secret_decrypt_failed = true;
+            }
+        }
+    } else if (const auto legacy_it = dict->find("proxy_pass");
+               legacy_it != dict->end() && legacy_it->second.IsBytes()) {
+        s.proxy.password = *legacy_it->second.AsBytes();
     }
     if (const auto it = dict->find("proxy_leak_guard"); it != dict->end() && it->second.IsInt()) {
         s.proxy.strict_leak_guard = (*it->second.AsInt() != 0);
@@ -349,6 +375,10 @@ Result<SessionSettings> DecodeSettings(std::span<const std::byte> data) {
     }
     if (const auto it = dict->find("close_to_tray"); it != dict->end() && it->second.IsInt()) {
         s.close_to_tray = (*it->second.AsInt() != 0);
+    }
+    if (const auto it = dict->find("clipboard_magnet_watcher");
+        it != dict->end() && it->second.IsInt()) {
+        s.clipboard_magnet_watcher = *it->second.AsInt() == 1;
     }
     if (const auto it = dict->find("prevent_sleep_dl"); it != dict->end() && it->second.IsInt()) {
         s.prevent_sleep_while_downloading = (*it->second.AsInt() != 0);

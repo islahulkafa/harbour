@@ -184,6 +184,8 @@ bool LabelDialog::OnMouseDown(
         TrySubmit();
         return true;
     }
+    name_input_.Blur();
+    path_input_.Blur();
     return true;
 }
 
@@ -212,7 +214,8 @@ void LabelDialog::TrySubmit() {
 }
 
 bool LabelDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
-                            const std::function<std::string()>& get_clipboard) {
+                            const std::function<std::string()>& get_clipboard,
+                            const std::function<void(std::string_view)>& set_clipboard) {
     if (!open_) {
         return false;
     }
@@ -234,7 +237,12 @@ bool LabelDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
     if (active == nullptr) {
         return true;
     }
-    (void)HandleTextInputKey(*active, vk, ctrl, shift, TextInputKeyCallbacks{get_clipboard, {}});
+    bool modified = false;
+    (void)HandleTextInputKey(*active, vk, ctrl, shift,
+                             TextInputKeyCallbacks{get_clipboard, set_clipboard}, &modified);
+    if (modified) {
+        error_text_.clear();
+    }
     return true;
 }
 
@@ -244,8 +252,10 @@ bool LabelDialog::OnChar(std::uint32_t codepoint) {
     }
     if (name_input_.focused) {
         name_input_.InsertChar(codepoint);
+        error_text_.clear();
     } else if (path_input_.focused) {
         path_input_.InsertChar(codepoint);
+        error_text_.clear();
     }
     return true;
 }

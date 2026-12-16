@@ -1,10 +1,53 @@
 #include "session/search_engine.hpp"
 #include "session/session.hpp"
+#include "ui/layout/search_helpers.hpp"
 
 #include <gtest/gtest.h>
 
 namespace harbour {
 namespace {
+TEST(SearchHelpersTest, FiltersAndStablySortsWithoutChangingSnapshot) {
+    std::vector<TorznabSearchResult> rows(3);
+    rows[0].title = "Zebra";
+    rows[0].indexer_name = "Alpha";
+    rows[0].seeders = 1;
+    rows[1].title = "alpha";
+    rows[1].indexer_name = "Zulu";
+    rows[1].seeders = 4;
+    rows[2].title = "Example";
+    rows[2].category = "Linux";
+    rows[2].seeders = 4;
+    rows[2].size_bytes = 1ULL << 34;
+    using Order = std::vector<std::size_t>;
+    using Sort = SearchSortColumn;
+    EXPECT_EQ(FilterAndSortSearchResults(rows, ""), Order({1, 2, 0}));
+    EXPECT_EQ(FilterAndSortSearchResults(rows, "LiNu"), Order({2}));
+    EXPECT_EQ(FilterAndSortSearchResults(rows, "ALP", Sort::Title, true), Order({1, 0}));
+    EXPECT_EQ(FilterAndSortSearchResults(rows, "alp", Sort::Indexer, true), Order({0, 1}));
+    EXPECT_EQ(FilterAndSortSearchResults(rows, "", Sort::Size, false), Order({2, 0, 1}));
+    EXPECT_EQ(FilterAndSortSearchResults(rows, "", Sort::Seeders, true), Order({0, 1, 2}));
+    EXPECT_TRUE(FilterAndSortSearchResults(rows, "missing").empty());
+    EXPECT_EQ(rows[0].title, "Zebra");
+}
+
+TEST(SearchHelpersTest, ConstructsPublicMagnetOnlyFromValidHashAndEncodedTitle) {
+    TorznabSearchResult row;
+    row.title = "A & B";
+    row.download_url = "https://private/download?apikey=secret";
+    row.magnet_url = "magnet:?xt=private&tr=secret";
+    EXPECT_TRUE(BuildMagnetUriFromSearchResult(row).empty());
+    row.info_hash.assign(40, 'A');
+    EXPECT_EQ(BuildMagnetUriFromSearchResult(row),
+              "magnet:?xt=urn:btih:" + std::string(40, 'a') + "&dn=A%20%26%20B");
+    row.info_hash.assign(64, 'b');
+    EXPECT_EQ(BuildMagnetUriFromSearchResult(row),
+              "magnet:?xt=urn:btmh:1220" + row.info_hash + "&dn=A%20%26%20B");
+    row.info_hash.front() = '&';
+    EXPECT_TRUE(BuildMagnetUriFromSearchResult(row).empty());
+    row.info_hash.assign(41, 'f');
+    EXPECT_TRUE(BuildMagnetUriFromSearchResult(row).empty());
+}
+
 TEST(TorznabTest, ParsesFeedAndDecodesLinks) {
     auto rows = ParseTorznabFeed(R"(<?xml version="1.0"?><rss><channel><!-- <item> -->
     <item><title><![CDATA[A & B]]> &#x26; C</title><pubDate>Today</pubDate>
@@ -115,6 +158,49 @@ TEST(TorznabTest, MasksKeysAndRetainsThemDuringEdits) {
     engine.RemoveSearchIndexer(cfg.id);
     EXPECT_TRUE(engine.Snapshot().indexers.empty());
     engine.Stop();
+}
+
+TEST(TorznabTest, EncryptsApiKeyAtRestAndRecoversOnCorruptedDpapi) {
+    TorznabIndexerConfig cfg;
+    cfg.id = "idx1";
+    cfg.name = "MyIndexer";
+    cfg.url = "https://idx.example/api";
+    cfg.api_key = "super-secret-api-key";
+    cfg.enabled = true;
+
+    const auto encoded = EncodeSearchIndexers(std::vector<TorznabIndexerConfig>{cfg});
+    const std::string_view wire(reinterpret_cast<const char*>(encoded.data()), encoded.size());
+    EXPECT_EQ(wire.find("super-secret-api-key"), std::string_view::npos);
+    EXPECT_NE(wire.find("api_key_dpapi"), std::string_view::npos);
+
+    std::size_t failed = 99U;
+    const auto decoded = DecodeSearchIndexers(encoded, &failed);
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(failed, 0U);
+    ASSERT_EQ(decoded->size(), 1U);
+    EXPECT_EQ(decoded->front().api_key, "super-secret-api-key");
+    EXPECT_TRUE(decoded->front().has_api_key);
+
+    constexpr std::string_view legacy =
+        "ld7:api_key9:legacykey10:categoriesle7:enabledi1e2:id4:idx111:last_status0:4:name4:Test3:"
+        "url18:https://a.test/apiee";
+    std::size_t legacy_failed = 99U;
+    const auto legacy_dec = DecodeSearchIndexers(std::as_bytes(std::span(legacy)), &legacy_failed);
+    ASSERT_TRUE(legacy_dec.has_value());
+    EXPECT_EQ(legacy_failed, 0U);
+    EXPECT_EQ(legacy_dec->front().api_key, "legacykey");
+
+    constexpr std::string_view bad_dpapi = "ld13:api_key_dpapi4:xxxx10:categoriesle7:enabledi1e2:"
+                                           "id4:idx111:last_status0:4:name4:Test3:"
+                                           "url18:https://a.test/apiee";
+    std::size_t bad_failed = 0U;
+    const auto bad_dec = DecodeSearchIndexers(std::as_bytes(std::span(bad_dpapi)), &bad_failed);
+    ASSERT_TRUE(bad_dec.has_value());
+    EXPECT_EQ(bad_failed, 1U);
+    ASSERT_EQ(bad_dec->size(), 1U);
+    EXPECT_EQ(bad_dec->front().name, "Test");
+    EXPECT_TRUE(bad_dec->front().api_key.empty());
+    EXPECT_FALSE(bad_dec->front().has_api_key);
 }
 } // namespace
 } // namespace harbour

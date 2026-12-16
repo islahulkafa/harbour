@@ -40,14 +40,14 @@ namespace {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-    const std::vector<std::string> args = ParseCommandLineArgs();
+    const auto launch = harbour::HarbourApp::LaunchConfig(ParseCommandLineArgs());
     harbour::SingleInstanceGuard instance_guard;
-    if (!instance_guard.AcquireOrForward(args)) {
+    if (!instance_guard.AcquireOrForward(launch.args, launch.instance_key)) {
         return 0;
     }
 
     harbour::HarbourApp app;
-    if (!app.Initialize(args)) {
+    if (!app.Initialize(launch)) {
         return 1;
     }
     return app.Run();

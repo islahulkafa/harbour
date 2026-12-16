@@ -1,11 +1,16 @@
 #include <winver.h>
 #include "resource_ids.hpp"
 
+#define HARBOUR_RC_STR_IMPL(x) #x
+#define HARBOUR_RC_STR(x) HARBOUR_RC_STR_IMPL(x)
+#define HARBOUR_RC_VERSION_STR \
+    HARBOUR_RC_STR(HARBOUR_VERSION_MAJOR) "." HARBOUR_RC_STR(HARBOUR_VERSION_MINOR) "." HARBOUR_RC_STR(HARBOUR_VERSION_PATCH) ".0"
+
 IDI_HARBOUR_APP ICON "../../../assets/harbour.ico"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     0,0,1,0
-PRODUCTVERSION  0,0,1,0
+FILEVERSION     HARBOUR_VERSION_MAJOR,HARBOUR_VERSION_MINOR,HARBOUR_VERSION_PATCH,0
+PRODUCTVERSION  HARBOUR_VERSION_MAJOR,HARBOUR_VERSION_MINOR,HARBOUR_VERSION_PATCH,0
 FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
 FILEFLAGS       0x0L
 FILEOS          VOS_NT_WINDOWS32
@@ -18,11 +23,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Harbour"
             VALUE "FileDescription",  "Harbour"
-            VALUE "FileVersion",      "0.0.1.0"
+            VALUE "FileVersion",      HARBOUR_RC_VERSION_STR
             VALUE "InternalName",     "harbour"
+            VALUE "LegalCopyright",   "Copyright (C) 2026 Harbour Contributors (GPL-3.0-or-later)"
             VALUE "OriginalFilename", "harbour.exe"
             VALUE "ProductName",      "Harbour"
-            VALUE "ProductVersion",   "0.0.1.0"
+            VALUE "ProductVersion",   HARBOUR_RC_VERSION_STR
         END
     END
     BLOCK "VarFileInfo"

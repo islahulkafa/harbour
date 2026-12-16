@@ -29,13 +29,18 @@ public:
     static constexpr float kRailRowH = 56.0F;
 
     void Open(const SessionSettings& current, bool associations_registered = false,
-              std::size_t ip_filter_rules = 0);
+              std::size_t ip_filter_rules = 0, bool auto_start = false);
+    [[nodiscard]] bool AutoStartEnabled() const noexcept { return auto_start_; }
     void SelectTab(int index) noexcept {
-        if (index >= 0 && index <= 6) {
+        if (index >= 0 && index < 6) {
             active_tab_ = static_cast<Tab>(index);
         }
     }
-    void Close() noexcept { open_ = false; }
+    void Close() noexcept {
+        open_ = false;
+        dropdown_.Close();
+        hovered_tooltip_.reset();
+    }
     [[nodiscard]] bool IsOpen() const noexcept { return open_; }
     [[nodiscard]] ThemeMode DraftThemeMode() const noexcept { return draft_.theme_mode; }
 
@@ -45,16 +50,18 @@ public:
     bool OnMouseMove(float x, float y);
     void OnMouseUp() noexcept {
         watch_scroll_.EndScrollbarDrag();
-        for (TextInputState* inp : std::array<TextInputState*, 25>{
-                 &save_dir_input_,       &inc_dir_input_,        &port_input_,
-                 &dl_limit_input_,       &ul_limit_input_,       &alt_dl_input_,
-                 &alt_ul_input_,         &sched_start_input_,    &sched_end_input_,
-                 &watch_dir_input_,      &watch_cat_input_,      &ext_cmd_input_,
-                 &proxy_host_input_,     &proxy_port_input_,     &proxy_user_input_,
-                 &proxy_pass_input_,     &ip_filter_path_input_, &queue_dl_input_,
-                 &queue_ul_input_,       &queue_total_input_,    &seed_ratio_input_,
+        for (TextInputState* inp : std::array<TextInputState*, 22>{
+                 &save_dir_input_,   &inc_dir_input_,        &port_input_,
+                 &dl_limit_input_,   &ul_limit_input_,       &alt_dl_input_,
+                 &alt_ul_input_,     &sched_start_input_,    &sched_end_input_,
+                 &watch_dir_input_,  &watch_cat_input_,      &ext_cmd_input_,
+                 &proxy_host_input_, &proxy_port_input_,     &proxy_user_input_,
+                 &proxy_pass_input_, &ip_filter_path_input_, &queue_dl_input_,
+                 &queue_ul_input_,   &queue_total_input_,    &seed_ratio_input_,
                  &seed_time_input_}) {
-            inp->mouse_selecting = false;
+            if (inp != nullptr) {
+                inp->mouse_selecting = false;
+            }
         }
     }
     bool OnMouseWheel(float delta_y);
@@ -65,12 +72,18 @@ public:
                 const std::function<bool(bool enable)>& set_associations = {},
                 const std::function<void()>& clear_banned_peers = {});
     bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
-                   const std::function<std::string()>& get_clipboard);
+                   const std::function<std::string()>& get_clipboard,
+                   const std::function<void(std::string_view)>& set_clipboard = {});
     bool OnChar(std::uint32_t codepoint);
     bool StepAnimation(float dt_sec, bool animations_enabled) noexcept;
     [[nodiscard]] bool IsAnimating() const noexcept;
     [[nodiscard]] CursorShape CursorForPoint(float x, float y) const noexcept;
     [[nodiscard]] bool HasPendingTooltip() const noexcept { return hovered_tooltip_.has_value(); }
+    [[nodiscard]] bool ConsumeTooltipChanged() noexcept {
+        const bool ch = tooltip_changed_;
+        tooltip_changed_ = false;
+        return ch;
+    }
 
     [[nodiscard]] std::optional<SessionSettings> TakeSavedSettings();
 
@@ -132,6 +145,11 @@ private:
     SkRect default_auto_tmm_box_{};
     SkRect notify_complete_box_{};
     SkRect prevent_sleep_box_{};
+    SkRect auto_start_box_{};
+    SkRect clipboard_box_{};
+    bool auto_start_{false};
+    AnimatedFloat auto_start_anim_{};
+    AnimatedFloat clipboard_anim_{};
     SkRect port_rect_{};
     SkRect dl_rect_{};
     SkRect ul_rect_{};
@@ -185,12 +203,13 @@ private:
     float mouse_x_{0.0F};
     float mouse_y_{0.0F};
     float win_w_{620.0F};
-    float win_h_{520.0F};
+    float win_h_{548.0F};
     std::optional<std::size_t> hovered_tab_;
     DropdownState dropdown_;
     SkFont input_font_{};
     std::vector<TooltipZone> tooltip_zones_;
     std::optional<TooltipZone> hovered_tooltip_;
+    bool tooltip_changed_{false};
     std::chrono::steady_clock::time_point tooltip_hover_since_{};
 
     AnimatedFloat tab_indicator_anim_{0.0F, AnimTiming::kGlideLambda};

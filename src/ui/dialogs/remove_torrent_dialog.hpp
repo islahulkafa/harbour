@@ -45,6 +45,7 @@ private:
     void Confirm();
 
     bool open_{false};
+    int focus_idx_{1};
     std::vector<TorrentId> ids_;
     std::string prompt_text_;
     bool delete_files_{false};

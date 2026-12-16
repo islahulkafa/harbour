@@ -1,6 +1,8 @@
 ﻿#include "ui/dialogs/add_torrent_dialog.hpp"
 
+#include "platform/file.hpp"
 #include "torrent/magnet_uri.hpp"
+#include "ui/layout/desktop_helpers.hpp"
 #include "ui/layout/table_model.hpp"
 #include "ui/widgets/widgets.hpp"
 
@@ -39,11 +41,26 @@ void AddTorrentDialog::OpenTorrent(std::filesystem::path torrent_path, TorrentMe
     save_dir_input_.Blur();
     magnet_input_.SetText({});
     magnet_input_.Blur();
+    dropdown_.Close();
     file_scroll_ = {};
     error_text_.clear();
     submission_.reset();
     file_tree_.ResetCollapsed();
     RebuildFileTree();
+    cached_disk_space_path_.clear();
+    RefreshDiskSpace();
+}
+
+void AddTorrentDialog::RefreshDiskSpace() noexcept {
+    if (cached_disk_space_path_ == save_dir_input_.text) {
+        return;
+    }
+    cached_disk_space_path_ = save_dir_input_.text;
+    const std::filesystem::path target = save_dir_input_.text.empty()
+                                             ? default_save_dir_
+                                             : std::filesystem::path(save_dir_input_.text);
+    const auto info = QueryDiskSpace(target);
+    cached_free_bytes_ = info ? std::optional<std::uint64_t>{info->available_bytes} : std::nullopt;
 }
 
 void AddTorrentDialog::RebuildFileTree() {
@@ -85,11 +102,15 @@ void AddTorrentDialog::OpenMagnet(std::filesystem::path default_save_dir, std::s
     save_dir_input_.Blur();
     magnet_input_.SetText(std::move(initial_text));
     magnet_input_.placeholder = "Paste magnet:?xt=urn:btih:... URI";
+    magnet_input_.Focus(true);
+    dropdown_.Close();
     file_scroll_ = {};
     error_text_.clear();
     submission_.reset();
     file_tree_.ResetCollapsed();
     RebuildFileTree();
+    cached_disk_space_path_.clear();
+    RefreshDiskSpace();
 }
 
 void AddTorrentDialog::ApplyMetadataPreview(TorrentMeta meta) {
@@ -98,10 +119,18 @@ void AddTorrentDialog::ApplyMetadataPreview(TorrentMeta meta) {
     }
     meta_ = std::move(meta);
     selected_files_.assign(meta_.files.size(), true);
+    if (auto parsed = ParseMagnetUri(magnet_input_.text);
+        parsed.has_value() && !parsed->select_only.empty()) {
+        for (std::size_t i = 0; i < meta_.files.size(); ++i) {
+            selected_files_[i] =
+                !meta_.files[i].is_pad && IsFileSelectedByMagnet(i, parsed->select_only);
+        }
+    }
     file_anims_.assign(meta_.files.size(), AnimatedFloat{});
     for (auto& anim : file_anims_) {
         anim.Snap(1.0F);
     }
+    dropdown_.Close();
     file_scroll_ = {};
     file_tree_.ResetCollapsed();
     RebuildFileTree();
@@ -119,6 +148,7 @@ std::string AddTorrentDialog::MagnetInfoHashHex() const {
 
 void AddTorrentDialog::Close() noexcept {
     mode_ = Mode::Hidden;
+    dropdown_.Close();
     error_text_.clear();
 }
 
@@ -243,9 +273,14 @@ void AddTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
             SkRect::MakeXYWH(lx + 72.0F, oy, std::max(100.0F, lw - 72.0F), DialogMetrics::kInputH);
         DrawDropdownTrigger(canvas, category_btn_, cat_label, fonts.body, palette,
                             category_btn_.contains(mouse_x_, mouse_y_), dropdown_.open, true);
+        oy += DialogMetrics::kInputH + 10.0F;
     } else {
         category_btn_ = SkRect::MakeEmpty();
     }
+    const auto disk_status = FormatDiskSpaceStatus(selected_bytes, cached_free_bytes_);
+    DrawTextBox(canvas, disk_status.text, fonts.small,
+                disk_status.low_space ? palette.status_error : palette.text_secondary,
+                SkRect::MakeXYWH(lx, oy, lw, 18.0F), TextAlign::Left, true);
 
     DrawGroupBox(canvas, right_pane, "Torrent Contents", fonts.body, palette);
     const float rx = right_pane.left() + DialogMetrics::kGroupPad;
@@ -282,12 +317,14 @@ void AddTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
     hdr_line.setColor(ToSkColor(palette.border_subtle));
     canvas->drawLine(hdr_rect.left(), hdr_rect.bottom(), hdr_rect.right(), hdr_rect.bottom(),
                      hdr_line);
+    const float hdr_sb_inset = file_scroll_.ScrollbarInset(12.0F);
+    DrawTextBox(canvas, "Name", fonts.small, palette.text_muted,
+                SkRect::MakeXYWH(hdr_rect.left() + 8.0F, hdr_rect.top(),
+                                 std::max(40.0F, hdr_rect.width() - 88.0F - hdr_sb_inset), kHdrH));
     DrawTextBox(
-        canvas, "Name", fonts.small, palette.text_muted,
-        SkRect::MakeXYWH(hdr_rect.left() + 8.0F, hdr_rect.top(), hdr_rect.width() - 88.0F, kHdrH));
-    DrawTextBox(canvas, "Size", fonts.small, palette.text_muted,
-                SkRect::MakeXYWH(hdr_rect.right() - 80.0F, hdr_rect.top(), 72.0F, kHdrH),
-                TextAlign::Right);
+        canvas, "Size", fonts.small, palette.text_muted,
+        SkRect::MakeXYWH(hdr_rect.right() - 80.0F - hdr_sb_inset, hdr_rect.top(), 72.0F, kHdrH),
+        TextAlign::Right);
 
     const bool any_folder = std::any_of(tree_rows.begin(), tree_rows.end(),
                                         [](const FileTreeVisibleRow& r) { return r.is_folder; });
@@ -304,9 +341,10 @@ void AddTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
     if (tree_rows.empty()) {
         std::string_view empty_msg;
         input_font_ = fonts.body;
-    if (mode_ == Mode::MagnetUri) {
-            empty_msg =
-                ParseMagnetUri(magnet_input_.text).has_value() ? "Fetching metadata..." : "";
+        if (mode_ == Mode::MagnetUri) {
+            empty_msg = ParseMagnetUri(magnet_input_.text).has_value()
+                            ? "Fetching metadata..."
+                            : "Paste a magnet link to preview files";
         } else {
             empty_msg = "No files in torrent metadata";
         }
@@ -319,12 +357,16 @@ void AddTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
         const auto& row = tree_rows[v];
         const float row_y =
             file_list_rect_.top() + static_cast<float>(v) * kRowH - file_scroll_.offset_y;
-        if ((v % 2U) == 1U) {
+        const SkRect row_rect =
+            SkRect::MakeXYWH(file_list_rect_.left(), row_y, file_list_rect_.width(), kRowH);
+        if (row_rect.contains(mouse_x_, mouse_y_)) {
+            SkPaint hov;
+            hov.setColor(ToSkColor(palette.bg_elevated));
+            canvas->drawRect(row_rect, hov);
+        } else if ((v % 2U) == 1U) {
             SkPaint alt;
             alt.setColor(ToSkColor(palette.bg_surface, 90));
-            canvas->drawRect(
-                SkRect::MakeXYWH(file_list_rect_.left(), row_y, file_list_rect_.width(), kRowH),
-                alt);
+            canvas->drawRect(row_rect, alt);
         }
         const float tree_base_x = file_list_rect_.left() + 6.0F;
         if (any_folder) {
@@ -358,10 +400,10 @@ void AddTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
                         SkRect::MakeLTRB(text_x, row_y, name_right, row_y + kRowH), TextAlign::Left,
                         true);
         }
-        DrawTextBox(canvas, FormatBytes(row.total_bytes), fonts.small, palette.text_secondary,
-                    SkRect::MakeXYWH(file_list_rect_.right() - 78.0F - sb_inset, row_y, 70.0F,
-                                     kRowH),
-                    TextAlign::Right, true);
+        DrawTextBox(
+            canvas, FormatBytes(row.total_bytes), fonts.small, palette.text_secondary,
+            SkRect::MakeXYWH(file_list_rect_.right() - 78.0F - sb_inset, row_y, 70.0F, kRowH),
+            TextAlign::Right, true);
     }
     canvas->restore();
     DrawScrollbar(canvas, file_list_rect_, file_scroll_, mouse_x_, mouse_y_, palette);
@@ -391,8 +433,8 @@ CursorShape AddTorrentDialog::CursorForPoint(float x, float y) const noexcept {
         return CursorShape::IBeam;
     }
     if (ok_btn_.contains(x, y) || cancel_btn_.contains(x, y) || browse_btn_.contains(x, y) ||
-        (!categories_.empty() && category_btn_.contains(x, y)) ||
-        (mode_ == Mode::TorrentFile &&
+        auto_tmm_box_.contains(x, y) || (!categories_.empty() && category_btn_.contains(x, y)) ||
+        (!file_tree_.VisibleRows().empty() &&
          (select_all_btn_.contains(x, y) || select_none_btn_.contains(x, y) ||
           file_list_rect_.contains(x, y)))) {
         return CursorShape::Hand;
@@ -412,11 +454,10 @@ bool AddTorrentDialog::OnMouseMove(float x, float y) {
         (void)HandleTextInputMouseMove(save_dir_input_, save_rect_, input_font_, x);
     }
     if (file_scroll_.scrollbar_dragging) {
-        file_scroll_.UpdateScrollbarDrag(
-            ScrollState::ScrollbarTrackRect(UiRect{file_list_rect_.left(), file_list_rect_.top(),
-                                                   file_list_rect_.width(),
-                                                   file_list_rect_.height()}),
-            y);
+        file_scroll_.UpdateScrollbarDrag(ScrollState::ScrollbarTrackRect(UiRect{
+                                             file_list_rect_.left(), file_list_rect_.top(),
+                                             file_list_rect_.width(), file_list_rect_.height()}),
+                                         y);
     }
     return true;
 }
@@ -447,6 +488,7 @@ bool AddTorrentDialog::OnMouseDown(
                         save_dir_input_.SetText(default_save_dir_.string());
                     }
                 }
+                RefreshDiskSpace();
             }
             dropdown_.Close();
             return true;
@@ -465,6 +507,7 @@ bool AddTorrentDialog::OnMouseDown(
             } else {
                 save_dir_input_.SetText(default_save_dir_.string());
             }
+            RefreshDiskSpace();
         }
         return true;
     }
@@ -483,6 +526,7 @@ bool AddTorrentDialog::OnMouseDown(
             if (auto chosen = pick_folder()) {
                 save_dir_input_.SetText(chosen->string());
                 auto_tmm_ = false;
+                RefreshDiskSpace();
             }
         }
         return true;
@@ -562,6 +606,8 @@ bool AddTorrentDialog::OnMouseDown(
         TrySubmit();
         return true;
     }
+    magnet_input_.Blur();
+    save_dir_input_.Blur();
     return true;
 }
 
@@ -623,7 +669,8 @@ bool AddTorrentDialog::OnMouseWheel(float delta_y) {
 }
 
 bool AddTorrentDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
-                                 const std::function<std::string()>& get_clipboard) {
+                                 const std::function<std::string()>& get_clipboard,
+                                 const std::function<void(std::string_view)>& set_clipboard) {
     if (!IsOpen()) {
         return false;
     }
@@ -654,7 +701,16 @@ bool AddTorrentDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
     if (active == nullptr) {
         return true;
     }
-    (void)HandleTextInputKey(*active, vk, ctrl, shift, TextInputKeyCallbacks{get_clipboard, {}});
+    bool modified = false;
+    (void)HandleTextInputKey(*active, vk, ctrl, shift,
+                             TextInputKeyCallbacks{get_clipboard, set_clipboard}, &modified);
+    if (modified) {
+        error_text_.clear();
+        if (active == &save_dir_input_) {
+            auto_tmm_ = false;
+        }
+    }
+    RefreshDiskSpace();
     return true;
 }
 
@@ -664,9 +720,12 @@ bool AddTorrentDialog::OnChar(std::uint32_t codepoint) {
     }
     if (magnet_input_.focused) {
         magnet_input_.InsertChar(codepoint);
+        error_text_.clear();
     } else if (save_dir_input_.focused) {
         save_dir_input_.InsertChar(codepoint);
         auto_tmm_ = false;
+        error_text_.clear();
+        RefreshDiskSpace();
     }
     return true;
 }

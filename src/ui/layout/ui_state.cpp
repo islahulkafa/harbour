@@ -39,6 +39,13 @@ std::vector<std::byte> EncodeUiState(const UiState& state) {
     }
     dict.emplace("visible_cols", BencodeValue{std::move(visible)});
 
+    BencodeList order;
+    order.reserve(state.column_order.size());
+    for (std::size_t col : state.column_order) {
+        order.emplace_back(static_cast<std::int64_t>(col));
+    }
+    dict.emplace("column_order", BencodeValue{std::move(order)});
+
     return EncodeBencode(BencodeValue{std::move(dict)});
 }
 
@@ -84,28 +91,38 @@ Result<UiState> DecodeUiState(std::span<const std::byte> data) {
     }
     if (const auto it = dict->find("custom_col_widths"); it != dict->end() && it->second.IsList()) {
         const auto* list = it->second.AsList();
-        if (list->size() == s.custom_col_widths.size()) {
-            for (std::size_t i = 0; i < s.custom_col_widths.size(); ++i) {
-                if ((*list)[i].IsInt()) {
-                    s.custom_col_widths[i] =
-                        static_cast<float>(std::clamp<std::int64_t>(*(*list)[i].AsInt(), 0, 4000));
-                }
+        const auto count = std::min(list->size(), s.custom_col_widths.size());
+        for (std::size_t i = 0; i < count; ++i) {
+            if ((*list)[i].IsInt()) {
+                s.custom_col_widths[i] =
+                    static_cast<float>(std::clamp<std::int64_t>(*(*list)[i].AsInt(), 0, 4000));
             }
         }
     }
     if (const auto it = dict->find("visible_cols"); it != dict->end() && it->second.IsList()) {
         const auto* list = it->second.AsList();
-        if (list->size() == s.visible_cols.size()) {
-            for (std::size_t i = 0; i < s.visible_cols.size(); ++i) {
-                if ((*list)[i].IsInt()) {
-                    s.visible_cols[i] = (*(*list)[i].AsInt() != 0);
-                }
+        const auto count = std::min(list->size(), s.visible_cols.size());
+        for (std::size_t i = 0; i < count; ++i) {
+            if ((*list)[i].IsInt()) {
+                s.visible_cols[i] = (*(*list)[i].AsInt() != 0);
             }
         }
     }
+    if (const auto it = dict->find("column_order"); it != dict->end() && it->second.IsList()) {
+        const auto* list = it->second.AsList();
+        std::vector<std::size_t> raw;
+        raw.reserve(std::min(list->size(), kTableColumnCount));
+        for (const auto& elem : *list) {
+            if (elem.IsInt() && *elem.AsInt() >= 0 &&
+                *elem.AsInt() < static_cast<std::int64_t>(kTableColumnCount)) {
+                raw.push_back(static_cast<std::size_t>(*elem.AsInt()));
+            }
+        }
+        s.column_order = NormalizeColumnOrder(raw);
+    }
     if (const auto it = dict->find("sort_column"); it != dict->end() && it->second.IsInt()) {
-        s.sort_column =
-            static_cast<std::size_t>(std::clamp<std::int64_t>(*it->second.AsInt(), 0, 11));
+        s.sort_column = static_cast<std::size_t>(
+            std::clamp<std::int64_t>(*it->second.AsInt(), 0, kTableColumnCount - 1U));
     }
     if (const auto it = dict->find("sort_ascending"); it != dict->end() && it->second.IsInt()) {
         s.sort_ascending = (*it->second.AsInt() != 0);

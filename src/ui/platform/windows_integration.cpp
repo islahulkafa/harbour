@@ -68,8 +68,44 @@ SingleInstanceGuard::~SingleInstanceGuard() noexcept {
     }
 }
 
-bool SingleInstanceGuard::AcquireOrForward(std::span<const std::string> args) noexcept {
-    mutex_ = CreateMutexW(nullptr, FALSE, kSingleInstanceMutexName);
+std::wstring CurrentExecutableDir() {
+    const auto path = CurrentExecutablePath();
+    return path.substr(0, path.find_last_of(L"\\/") + 1);
+}
+
+namespace {
+constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+std::wstring LoginCommand(bool portable, bool minimized) {
+    const auto exe = CurrentExecutablePath();
+    if (exe.empty()) {
+        return {};
+    }
+    return L"\"" + exe + L"\"" + (portable ? L" --portable" : L"") +
+           (minimized ? L" --minimized" : L"");
+}
+} // namespace
+
+bool IsAutoStartEnabled(bool portable) noexcept {
+    const auto value = ReadHkcuString(kRunKey, L"Harbour");
+    return !value.empty() &&
+           (value == LoginCommand(portable, false) || value == LoginCommand(portable, true));
+}
+
+bool SetAutoStartEnabled(bool enabled, bool minimized, bool portable) noexcept {
+    if (!enabled) {
+        return !IsAutoStartEnabled(portable) ||
+               RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, L"Harbour") == ERROR_SUCCESS;
+    }
+    const auto command = LoginCommand(portable, minimized);
+    return !command.empty() && command.size() <= 260 &&
+           WriteHkcuString(kRunKey, L"Harbour", command);
+}
+
+bool SingleInstanceGuard::AcquireOrForward(std::span<const std::string> args,
+                                           const std::wstring& instance_key) noexcept {
+    const auto name = kSingleInstanceMutexName + instance_key;
+    mutex_ = CreateMutexW(nullptr, FALSE, name.c_str());
     if (mutex_ == nullptr) {
         return true;
     }
@@ -77,9 +113,14 @@ bool SingleInstanceGuard::AcquireOrForward(std::span<const std::string> args) no
         return true;
     }
 
+    const auto tag = L"Harbour.Instance" + instance_key;
     HWND target = nullptr;
-    for (int attempt = 0; attempt < 10; ++attempt) {
-        target = FindWindowW(kHarbourWindowClassName, nullptr);
+    for (int attempt = 0; attempt < 40; ++attempt) {
+        while ((target = FindWindowExW(nullptr, target, kHarbourWindowClassName, nullptr))) {
+            if (GetPropW(target, tag.c_str())) {
+                break;
+            }
+        }
         if (target != nullptr) {
             break;
         }

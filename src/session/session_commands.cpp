@@ -536,6 +536,9 @@ std::unique_ptr<TorrentSession> Session::CreateMagnetTorrentSession(TorrentId id
         id, magnet.info_hash, std::move(name), std::move(save_path), std::move(tiers),
         local_peer_id_, settings_, *disk_, *trackers_, *poller_);
     ts->SetSwarmHashes(magnet.info_hash_v1, magnet.info_hash_v2);
+    if (!magnet.select_only.empty()) {
+        ts->SetMagnetSelectOnly(magnet.select_only);
+    }
     WireTorrentCallbacks(*ts);
     ts->SetCategory(std::move(category));
     if (id != 0U) {

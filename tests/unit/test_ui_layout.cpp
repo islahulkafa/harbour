@@ -6,6 +6,7 @@
 #include "bencode/bencode.hpp"
 #include "session/settings.hpp"
 #include "ui/layout/animation.hpp"
+#include "ui/layout/desktop_helpers.hpp"
 #include "ui/layout/file_tree.hpp"
 #include "ui/layout/ipc_codec.hpp"
 #include "ui/layout/table_model.hpp"
@@ -34,7 +35,20 @@ TEST(UiThemeTest, MeetsWcagContrastForDarkAndLightPalettes) {
         EXPECT_GE(harbour::ContrastRatio(palette.status_seeding, palette.bg_surface), 3.0);
         EXPECT_GE(harbour::ContrastRatio(palette.status_warning, palette.bg_surface), 3.0);
         EXPECT_GE(harbour::ContrastRatio(palette.status_error, palette.bg_surface), 3.0);
+        EXPECT_GE(harbour::ContrastRatio(palette.text_on_accent, palette.bg_destructive), 4.5);
+        EXPECT_GE(harbour::ContrastRatio(palette.text_on_accent, palette.progress_downloading),
+                  4.5);
+        EXPECT_GE(harbour::ContrastRatio(palette.text_on_accent, palette.progress_seeding), 4.5);
+        EXPECT_GE(harbour::ContrastRatio(palette.text_on_accent, palette.progress_warning), 4.5);
+        EXPECT_GE(harbour::ContrastRatio(palette.text_on_accent, palette.progress_paused), 4.5);
+        EXPECT_GE(harbour::ContrastRatio(palette.text_on_accent, palette.progress_error), 4.5);
+        EXPECT_GE(harbour::ContrastRatio(palette.text_muted, palette.bg_elevated), 4.5);
+        EXPECT_GE(harbour::ContrastRatio(palette.text_accent, palette.bg_surface), 4.5);
+        EXPECT_GE(harbour::ContrastRatio(palette.text_warning, palette.bg_surface), 4.5);
     }
+    const auto light = harbour::ThemePalette::Light();
+    EXPECT_NE(light.bg_sidebar.ToArgb(), light.bg_canvas.ToArgb());
+    EXPECT_GE(harbour::ContrastRatio(light.bg_elevated, light.bg_surface), 1.15);
 }
 
 TEST(UiYogaLayoutTest, ComputesClassicFourZoneDesktopLayout) {
@@ -168,9 +182,9 @@ TEST(UiTableModelTest, ComputesResponsiveColumnWidthsWithoutOverflow) {
 }
 
 TEST(UiTableModelTest, ResizesColumnsAndRespectsHiddenColumnMask) {
-    std::array<float, 12> custom{};
-    std::array<bool, 12> visible{false, false, true,  true,  true,  true,
-                                 true,  false, false, false, false, false};
+    std::array<float, harbour::kTableColumnCount> custom{};
+    std::array<bool, harbour::kTableColumnCount> visible{false, false, true, true,
+                                                         true,  true,  true};
     const auto base = harbour::ComputeTableColumnWidths(900.0F, custom, visible);
     EXPECT_GT(base[1], 120.0F);
     EXPECT_FLOAT_EQ(base[0], 0.0F);
@@ -196,6 +210,45 @@ TEST(UiTableModelTest, ResizesColumnsAndRespectsHiddenColumnMask) {
     EXPECT_LE(sum, 900.0F + 0.01F);
 }
 
+TEST(UiTableModelTest, DropsOptionalColumnsBeforeLegacyColumns) {
+    harbour::UiState state;
+    ASSERT_EQ(state.visible_cols.size(), 17U);
+    const auto defaults = state.visible_cols;
+    state.visible_cols.fill(true);
+    const auto wide =
+        harbour::ComputeTableColumnWidths(2200.0F, state.custom_col_widths, state.visible_cols);
+    const auto narrow =
+        harbour::ComputeTableColumnWidths(1080.0F, state.custom_col_widths, state.visible_cols);
+    for (std::size_t i = 0; i < wide.size(); ++i) {
+        EXPECT_EQ(defaults[i], i < 12U);
+        EXPECT_GT(wide[i], 0.0F);
+        EXPECT_EQ(narrow[i] > 0.0F, i < 12U);
+    }
+    EXPECT_EQ(harbour::HitTestColumnHeader(2199.0F, wide), 16U);
+}
+
+TEST(UiStateTest, MigratesLegacyColumnPreferences) {
+    harbour::BencodeList widths;
+    harbour::BencodeList visible;
+    for (std::int64_t i = 0; i < 12; ++i) {
+        widths.emplace_back(100 + i);
+        visible.emplace_back(i % 2);
+    }
+    harbour::BencodeDict legacy;
+    legacy.emplace("custom_col_widths", harbour::BencodeValue{std::move(widths)});
+    legacy.emplace("visible_cols", harbour::BencodeValue{std::move(visible)});
+    legacy.emplace("sort_column", harbour::BencodeValue{std::int64_t{99}});
+    const auto state =
+        harbour::DecodeUiState(harbour::EncodeBencode(harbour::BencodeValue{std::move(legacy)}));
+    ASSERT_TRUE(state.has_value());
+    ASSERT_EQ(state->visible_cols.size(), 17U);
+    EXPECT_EQ(state->sort_column, 16U);
+    for (std::size_t i = 0; i < state->visible_cols.size(); ++i) {
+        EXPECT_EQ(state->visible_cols[i], i < 12U && i % 2U != 0U);
+        EXPECT_FLOAT_EQ(state->custom_col_widths[i], i < 12U ? static_cast<float>(100U + i) : 0.0F);
+    }
+}
+
 TEST(UiStateTest, RoundTripsWindowAndTablePersistence) {
     const auto path = std::filesystem::temp_directory_path() / "harbour_ui_state_test.dat";
     std::filesystem::remove(path);
@@ -216,6 +269,14 @@ TEST(UiStateTest, RoundTripsWindowAndTablePersistence) {
                               0.0F,  0.0F,   0.0F,  0.0F,   0.0F, 96.0F};
     orig.visible_cols = {true, true, true, true, true, true, true, false, true, false, true, true};
 
+    for (std::size_t i = 12; i < orig.visible_cols.size(); ++i) {
+        orig.visible_cols[i] = true;
+        orig.custom_col_widths[i] = 100.0F + static_cast<float>(i);
+    }
+    const auto decoded = harbour::DecodeUiState(harbour::EncodeUiState(orig));
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->visible_cols, orig.visible_cols);
+    EXPECT_EQ(decoded->custom_col_widths, orig.custom_col_widths);
     ASSERT_TRUE(harbour::SaveUiStateAtomic(path, orig).has_value());
     const auto loaded = harbour::LoadUiState(path);
     ASSERT_TRUE(loaded.has_value());
@@ -823,4 +884,203 @@ TEST(UiTextInputTest, HandleTextInputKeyClipboardAndStickyScroll) {
     EXPECT_EQ(inp.RegisterClick(11.0F, 10.0F), 2U);
     EXPECT_EQ(inp.RegisterClick(11.0F, 10.0F), 3U);
     EXPECT_EQ(inp.RegisterClick(11.0F, 10.0F), 1U);
+}
+
+TEST(UiLayoutTest, ReordersAndPersistsColumnOrderWithNormalization) {
+    const std::array<std::size_t, 5> partial{3U, 1U, 3U, 99U, 0U};
+    const auto norm = harbour::NormalizeColumnOrder(partial);
+    EXPECT_EQ(norm[0], 3U);
+    EXPECT_EQ(norm[1], 1U);
+    EXPECT_EQ(norm[2], 0U);
+    EXPECT_EQ(norm[3], 2U);
+    EXPECT_EQ(norm[16], 16U);
+
+    auto order = harbour::kDefaultColumnOrder;
+    std::array<float, harbour::kTableColumnCount> widths{};
+    widths[0] = 40.0F;
+    widths[1] = 200.0F;
+    widths[2] = 80.0F;
+
+    EXPECT_EQ(harbour::HitTestColumnHeaderOrdered(50.0F, widths, order), 1U);
+    EXPECT_EQ(harbour::HitTestColumnDividerOrdered(40.0F, widths, order), 0U);
+
+    const auto drop = harbour::ComputeColumnDropTarget(260.0F, widths, order);
+    EXPECT_EQ(drop.visual_slot, 2U);
+    harbour::ReorderColumn(order, 0U, 2U);
+    EXPECT_EQ(order[0], 1U);
+    EXPECT_EQ(order[1], 0U);
+    EXPECT_EQ(order[2], 2U);
+    EXPECT_EQ(harbour::HitTestColumnHeaderOrdered(10.0F, widths, order), 1U);
+    EXPECT_EQ(harbour::HitTestColumnHeaderOrdered(210.0F, widths, order), 0U);
+
+    harbour::UiState state;
+    state.column_order = order;
+    const auto decoded = harbour::DecodeUiState(harbour::EncodeUiState(state));
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(decoded->column_order, order);
+
+    constexpr std::string_view legacy = "d11:sort_columni2e14:sort_ascendingi0ee";
+    const auto legacy_dec = harbour::DecodeUiState(std::as_bytes(std::span(legacy)));
+    ASSERT_TRUE(legacy_dec.has_value());
+    EXPECT_EQ(legacy_dec->column_order, harbour::kDefaultColumnOrder);
+}
+
+TEST(UiLayoutTest, FiltersFileTreeWhilePreservingIndicesAndCollapseState) {
+    harbour::FileTreeModel tree;
+    const std::array<harbour::FileTreeEntryInput, 3> files{{
+        {"docs/readme.txt", 100U, 100U, harbour::FilePriority::Normal},
+        {"src/main.cpp", 200U, 50U, harbour::FilePriority::High},
+        {"src/util.hpp", 150U, 0U, harbour::FilePriority::Skip},
+    }};
+    tree.Rebuild(files);
+    ASSERT_GE(tree.VisibleRows().size(), 2U);
+    // Collapse "src"
+    for (const auto& r : tree.VisibleRows()) {
+        if (r.is_folder && r.name == "src") {
+            tree.ToggleExpand(r.node_id);
+            break;
+        }
+    }
+    EXPECT_EQ(tree.VisibleRows().size(), 3U); // docs, readme.txt, src (collapsed)
+
+    tree.Rebuild(files, "MAIN");
+    EXPECT_EQ(tree.MatchedFileIndices(), std::vector<std::size_t>{1U});
+    ASSERT_EQ(tree.VisibleRows().size(), 2U); // src (force-expanded), main.cpp
+    EXPECT_EQ(tree.VisibleRows()[1].file_index, 1U);
+
+    // Clearing filter restores collapsed state of "src"
+    tree.Rebuild(files);
+    EXPECT_EQ(tree.VisibleRows().size(), 3U);
+}
+
+TEST(UiLayoutTest, SortsPeerAndTrackerIndicesDeterministically) {
+    const std::array<harbour::PeerSnapshot, 3> peers{{
+        harbour::PeerSnapshot{
+            .address = "10.0.0.2:51413", .client = {}, .download_bps = 100.0, .upload_bps = 50.0},
+        harbour::PeerSnapshot{
+            .address = "10.0.0.1:51413", .client = {}, .download_bps = 100.0, .upload_bps = 200.0},
+        harbour::PeerSnapshot{
+            .address = "10.0.0.3:51413", .client = {}, .download_bps = 500.0, .upload_bps = 10.0},
+    }};
+    const auto by_dl = harbour::SortPeerIndices(peers, harbour::PeerSortColumn::DownSpeed, false);
+    EXPECT_EQ(by_dl, (std::vector<std::size_t>{2U, 1U, 0U}));
+    const auto by_addr = harbour::SortPeerIndices(peers, harbour::PeerSortColumn::Address, true);
+    EXPECT_EQ(by_addr, (std::vector<std::size_t>{1U, 0U, 2U}));
+
+    const std::array<harbour::TrackerSnapshot, 3> trackers{{
+        {.url = "udp://b.test:80", .status = "Working", .seeders = 5U, .completed = 10U},
+        {.url = "udp://a.test:80", .status = "Error", .seeders = 20U, .completed = 2U},
+        {.url = "udp://c.test:80",
+         .status = "Working",
+         .seeders = 5U,
+         .leechers = 9U,
+         .completed = 30U},
+    }};
+    EXPECT_EQ(harbour::SortTrackerIndices(trackers, std::nullopt, false),
+              (std::vector<std::size_t>{0U, 1U, 2U}));
+    EXPECT_EQ(harbour::SortTrackerIndices(trackers, harbour::TrackerSortColumn::Seeds, false),
+              (std::vector<std::size_t>{1U, 2U, 0U}));
+}
+
+TEST(UiLayoutTest, BlurResetsScrollAndHelpersSortRatioAndMatchTorrentExtension) {
+    harbour::TextInputState input;
+    input.SetText("C:/very/long/path/that/scrolled");
+    input.Focus();
+    input.scroll_x = 120.0F;
+    input.Blur();
+    EXPECT_FLOAT_EQ(input.scroll_x, 0.0F);
+
+    EXPECT_LT(harbour::ShareRatioSortValue(100ULL, 200ULL),
+              harbour::ShareRatioSortValue(200ULL, 200ULL));
+    EXPECT_LT(harbour::ShareRatioSortValue(500ULL, 1000ULL),
+              harbour::ShareRatioSortValue(300ULL, 300ULL));
+    EXPECT_DOUBLE_EQ(harbour::ShareRatioSortValue(0ULL, 0ULL), 0.0);
+    EXPECT_GT(harbour::ShareRatioSortValue(500ULL, 0ULL),
+              harbour::ShareRatioSortValue(100ULL, 0ULL));
+
+    EXPECT_TRUE(harbour::HasTorrentExtension(std::filesystem::path("movie.torrent")));
+    EXPECT_TRUE(harbour::HasTorrentExtension(std::filesystem::path("movie.TORRENT")));
+    EXPECT_TRUE(harbour::HasTorrentExtension(std::filesystem::path("movie.Torrent")));
+    EXPECT_FALSE(harbour::HasTorrentExtension(std::filesystem::path("movie.txt")));
+}
+
+TEST(UiLayoutTest, ResponsiveLayoutHelpersPreventOverflowAndClipping) {
+    // 1. Status bar visibility progressively hides secondary metrics (end of span)
+    const std::array<float, 7> metric_widths{110.0F, 110.0F, 34.0F, 80.0F, 95.0F, 90.0F, 100.0F};
+    const auto all_fit = harbour::ComputeStatusBarVisibility(800.0F, 120.0F, metric_widths, 3U);
+    ASSERT_EQ(all_fit.size(), 7U);
+    for (bool v : all_fit) {
+        EXPECT_TRUE(v);
+    }
+    const auto tight = harbour::ComputeStatusBarVisibility(500.0F, 120.0F, metric_widths, 3U);
+    ASSERT_EQ(tight.size(), 7U);
+    EXPECT_TRUE(tight[0]);
+    EXPECT_TRUE(tight[1]);
+    EXPECT_TRUE(tight[2]);
+    EXPECT_FALSE(tight[5]);
+    EXPECT_FALSE(tight[6]);
+
+    // 2. Toolbar search shrinks smoothly before hiding label or disappearing
+    const auto full_tb = harbour::ComputeToolbarSearchLayout(380.0F, 1000.0F, 8.0F, 28.0F);
+    EXPECT_FLOAT_EQ(full_tb.search.w, 220.0F);
+    EXPECT_GT(full_tb.filter_label.w, 0.0F);
+
+    const auto mid_tb = harbour::ComputeToolbarSearchLayout(380.0F, 680.0F, 8.0F, 28.0F);
+    EXPECT_GE(mid_tb.search.w, 120.0F);
+    EXPECT_LT(mid_tb.search.w, 220.0F);
+    EXPECT_GT(mid_tb.filter_btn.w, 0.0F);
+
+    const auto cramped_tb = harbour::ComputeToolbarSearchLayout(380.0F, 430.0F, 8.0F, 28.0F);
+    EXPECT_FLOAT_EQ(cramped_tb.search.w, 0.0F);
+
+    // 3. Inspector tab widths compress so Speed never overlaps Log
+    const std::array<float, 6> ideal_tabs{86.0F, 90.0F, 76.0F, 116.0F, 88.0F, 66.0F};
+    const auto compressed = harbour::ComputeInspectorTabWidths(460.0F, ideal_tabs, 78.0F);
+    ASSERT_EQ(compressed.size(), 6U);
+    float sum_w = 0.0F;
+    for (float w : compressed) {
+        sum_w += w;
+    }
+    EXPECT_LE(sum_w + 78.0F, 460.5F);
+
+    // 4. Split height clamping keeps table visible
+    EXPECT_LE(harbour::ClampSplitBottomHeight(300.0F, 320.0F, 120.0F, 110.0F), 200.0F);
+
+    // 5. Short-track scrollbar thumb never exceeds track height
+    harbour::ScrollState short_scroll;
+    short_scroll.SetBounds(200.0F, 16.0F);
+    const auto thumb = short_scroll.ScrollbarThumbRect(harbour::UiRect{0.0F, 0.0F, 10.0F, 16.0F});
+    EXPECT_LE(thumb.h, 16.0F);
+
+    // 6. Tall dropdown popup clamps within viewport
+    harbour::DropdownState tall_dd;
+    for (int i = 0; i < 30; ++i) {
+        tall_dd.options.push_back("Interface " + std::to_string(i));
+    }
+    harbour::LayoutDropdownPopup(tall_dd, harbour::UiRect{100.0F, 120.0F, 200.0F, 26.0F}, 600.0F,
+                                 400.0F, 24.0F, 200.0F);
+    EXPECT_GE(tall_dd.popup_rect.y, 4.0F);
+    EXPECT_LE(tall_dd.popup_rect.y + tall_dd.popup_rect.h, 396.0F);
+}
+
+TEST(UiLayoutTest, KeyboardSelectionRangeMenuSteppingAndTrackerErrorHelpers) {
+    const auto r1 = harbour::ComputeAnchorSelectionRange(2U, 5U);
+    EXPECT_EQ(r1.first, 2U);
+    EXPECT_EQ(r1.second, 5U);
+    const auto r2 = harbour::ComputeAnchorSelectionRange(5U, 3U);
+    EXPECT_EQ(r2.first, 3U);
+    EXPECT_EQ(r2.second, 5U);
+
+    // Selectable: [true, false (sep), false (disabled), true, true]
+    const std::array<bool, 5> selectable{true, false, false, true, true};
+    EXPECT_EQ(harbour::StepSelectableIndex(selectable, std::nullopt, 1), 0U);
+    EXPECT_EQ(harbour::StepSelectableIndex(selectable, 0U, 1), 3U);
+    EXPECT_EQ(harbour::StepSelectableIndex(selectable, 4U, 1), 0U);
+    EXPECT_EQ(harbour::StepSelectableIndex(selectable, 0U, -1), 4U);
+
+    EXPECT_TRUE(harbour::IsTrackerErrorStatus("Error: timeout"));
+    EXPECT_TRUE(harbour::IsTrackerErrorStatus("Announce FAILED"));
+    EXPECT_FALSE(harbour::IsTrackerErrorStatus("Working"));
+    EXPECT_FALSE(harbour::IsTrackerErrorStatus("Scraped"));
+    EXPECT_FALSE(harbour::IsTrackerErrorStatus("Pending"));
 }

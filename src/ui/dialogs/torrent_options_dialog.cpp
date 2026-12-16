@@ -317,8 +317,9 @@ void TorrentOptionsDialog::Draw(SkCanvas* canvas, float win_w, float win_h,
         add_btn = SkRect::MakeXYWH(in_rect.right() + 8.0F, inner.top(), 76.0F, 26.0F);
         rem_btn = SkRect::MakeXYWH(add_btn.right() + 8.0F, inner.top(), 80.0F, 26.0F);
         DrawSearchInput(canvas, in_rect, input, fonts.body, palette, cursor_visible);
+        const bool can_add = !input.text.empty();
         DrawToolbarButton(canvas, add_btn, "Add", fonts.body, palette,
-                          add_btn.contains(mouse_x_, mouse_y_), false, true);
+                          can_add && add_btn.contains(mouse_x_, mouse_y_), false, can_add);
         DrawToolbarButton(canvas, rem_btn, "Remove", fonts.body, palette,
                           rem_btn.contains(mouse_x_, mouse_y_) && sel.has_value(), false,
                           sel.has_value());
@@ -362,14 +363,18 @@ void TorrentOptionsDialog::Draw(SkCanvas* canvas, float win_w, float win_h,
             const float ry =
                 list_rect_.top() + static_cast<float>(i) * kRowH - list_scroll_.offset_y;
             const SkRect row = SkRect::MakeXYWH(list_rect_.left(), ry, list_rect_.width(), kRowH);
-            if (sel.has_value() && *sel == i) {
+            const bool is_sel = sel.has_value() && *sel == i;
+            if (is_sel) {
                 SkPaint sbg;
                 sbg.setColor(ToSkColor(palette.bg_selected));
                 canvas->drawRect(row, sbg);
+            } else if (row.contains(mouse_x_, mouse_y_)) {
+                SkPaint hbg;
+                hbg.setColor(ToSkColor(palette.bg_elevated));
+                canvas->drawRect(row, hbg);
             }
             DrawTextBox(canvas, items[i], fonts.body,
-                        (sel.has_value() && *sel == i) ? palette.text_on_accent
-                                                       : palette.text_primary,
+                        is_sel ? palette.text_on_accent : palette.text_primary,
                         SkRect::MakeLTRB(row.left() + 8.0F, row.top(),
                                          row.right() - 8.0F - list_scroll_.ScrollbarInset(10.0F),
                                          row.bottom()),
@@ -403,14 +408,14 @@ bool TorrentOptionsDialog::OnMouseMove(float x, float y) {
     }
     mouse_x_ = x;
     mouse_y_ = y;
-    for (const auto& [inp, r] : std::array<std::pair<TextInputState*, SkRect>, 7>{
-             {{&dl_input_, dl_rect_},
-              {&ul_input_, ul_rect_},
-              {&ratio_ovr_input_, ratio_ovr_rect_},
-              {&time_ovr_input_, time_ovr_rect_},
-              {&peer_input_, peer_rect_},
-              {&tracker_input_, tracker_rect_},
-              {&webseed_input_, webseed_rect_}}}) {
+    for (const auto& [inp, r] :
+         std::array<std::pair<TextInputState*, SkRect>, 7>{{{&dl_input_, dl_rect_},
+                                                            {&ul_input_, ul_rect_},
+                                                            {&ratio_ovr_input_, ratio_ovr_rect_},
+                                                            {&time_ovr_input_, time_ovr_rect_},
+                                                            {&peer_input_, peer_rect_},
+                                                            {&tracker_input_, tracker_rect_},
+                                                            {&webseed_input_, webseed_rect_}}}) {
         if (inp->mouse_selecting && HandleTextInputMouseMove(*inp, r, input_font_, x)) {
             return true;
         }
@@ -446,10 +451,17 @@ CursorShape TorrentOptionsDialog::CursorForPoint(float x, float y) const noexcep
             return CursorShape::Hand;
         }
     }
-    if (ok_btn_.contains(x, y) || cancel_btn_.contains(x, y) || add_peer_btn_.contains(x, y) ||
-        add_tracker_btn_.contains(x, y) || remove_tracker_btn_.contains(x, y) ||
-        add_webseed_btn_.contains(x, y) || remove_webseed_btn_.contains(x, y) ||
-        list_rect_.contains(x, y)) {
+    const bool has_list_items = (active_tab_ == Tab::Trackers && !trackers_.empty()) ||
+                                (active_tab_ == Tab::WebSeeds && !web_seeds_.empty());
+    if (ok_btn_.contains(x, y) || cancel_btn_.contains(x, y) ||
+        (!is_batch_ && !peer_input_.text.empty() && add_peer_btn_.contains(x, y)) ||
+        (active_tab_ == Tab::Trackers &&
+         ((!tracker_input_.text.empty() && add_tracker_btn_.contains(x, y)) ||
+          (selected_tracker_.has_value() && remove_tracker_btn_.contains(x, y)))) ||
+        (active_tab_ == Tab::WebSeeds &&
+         ((!webseed_input_.text.empty() && add_webseed_btn_.contains(x, y)) ||
+          (selected_webseed_.has_value() && remove_webseed_btn_.contains(x, y)))) ||
+        (has_list_items && list_rect_.contains(x, y))) {
         return CursorShape::Hand;
     }
     return CursorShape::Arrow;
@@ -470,12 +482,12 @@ bool TorrentOptionsDialog::OnMouseDown(float x, float y) {
             return true;
         }
     }
-    for (const auto& [inp, r] : std::array<std::pair<TextInputState*, SkRect>, 5>{
-             {{&dl_input_, dl_rect_},
-              {&ul_input_, ul_rect_},
-              {&ratio_ovr_input_, ratio_ovr_rect_},
-              {&time_ovr_input_, time_ovr_rect_},
-              {&peer_input_, peer_rect_}}}) {
+    for (const auto& [inp, r] :
+         std::array<std::pair<TextInputState*, SkRect>, 5>{{{&dl_input_, dl_rect_},
+                                                            {&ul_input_, ul_rect_},
+                                                            {&ratio_ovr_input_, ratio_ovr_rect_},
+                                                            {&time_ovr_input_, time_ovr_rect_},
+                                                            {&peer_input_, peer_rect_}}}) {
         if (r.contains(x, y)) {
             if (!inp->focused) {
                 BlurAll();
@@ -565,6 +577,7 @@ bool TorrentOptionsDialog::OnMouseDown(float x, float y) {
         TrySave(true);
         return true;
     }
+    BlurAll();
     return true;
 }
 
@@ -638,7 +651,8 @@ void TorrentOptionsDialog::TrySave(bool close_after) {
 }
 
 bool TorrentOptionsDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
-                                     const std::function<std::string()>& get_clipboard) {
+                                     const std::function<std::string()>& get_clipboard,
+                                     const std::function<void(std::string_view)>& set_clipboard) {
     if (!open_) {
         return false;
     }
@@ -647,20 +661,32 @@ bool TorrentOptionsDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
         return true;
     }
     if (vk == VK_RETURN) {
+        if (peer_input_.focused && !peer_input_.text.empty()) {
+            return OnMouseDown(add_peer_btn_.centerX(), add_peer_btn_.centerY());
+        }
+        if (tracker_input_.focused && !tracker_input_.text.empty()) {
+            return OnMouseDown(add_tracker_btn_.centerX(), add_tracker_btn_.centerY());
+        }
+        if (webseed_input_.focused && !webseed_input_.text.empty()) {
+            return OnMouseDown(add_webseed_btn_.centerX(), add_webseed_btn_.centerY());
+        }
         TrySave(true);
         return true;
     }
     if (vk == VK_TAB) {
         if (active_tab_ == Tab::Limits) {
-            const std::array<TextInputState*, 5> inputs{&dl_input_, &ul_input_, &ratio_ovr_input_,
-                                                        &time_ovr_input_, &peer_input_};
-            CycleTextInputFocus(inputs, !shift);
+            std::vector<TextInputState*> inputs{&dl_input_, &ul_input_, &ratio_ovr_input_,
+                                                &time_ovr_input_};
+            if (!is_batch_) {
+                inputs.push_back(&peer_input_);
+            }
+            CycleTextInputFocus(inputs, shift);
         } else if (active_tab_ == Tab::Trackers) {
             const std::array<TextInputState*, 1> inputs{&tracker_input_};
-            CycleTextInputFocus(inputs, !shift);
+            CycleTextInputFocus(inputs, shift);
         } else {
             const std::array<TextInputState*, 1> inputs{&webseed_input_};
-            CycleTextInputFocus(inputs, !shift);
+            CycleTextInputFocus(inputs, shift);
         }
         return true;
     }
@@ -668,7 +694,8 @@ bool TorrentOptionsDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
     if (active == nullptr) {
         return true;
     }
-    (void)HandleTextInputKey(*active, vk, ctrl, shift, TextInputKeyCallbacks{get_clipboard, {}});
+    (void)HandleTextInputKey(*active, vk, ctrl, shift,
+                             TextInputKeyCallbacks{get_clipboard, set_clipboard});
     return true;
 }
 

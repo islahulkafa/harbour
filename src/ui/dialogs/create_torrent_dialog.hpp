@@ -36,7 +36,7 @@ public:
 
     void Open();
     void Close() noexcept;
-    [[nodiscard]] bool IsOpen() const noexcept { return open_; }
+    [[nodiscard]] bool IsOpen() const noexcept { return open_.load(); }
     [[nodiscard]] bool IsBuilding() const noexcept { return building_.load(); }
 
     void Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFonts& fonts,
@@ -55,7 +55,8 @@ public:
         comment_input_.mouse_selecting = false;
     }
     bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
-                   const std::function<std::string()>& get_clipboard);
+                   const std::function<std::string()>& get_clipboard,
+                   const std::function<void(std::string_view)>& set_clipboard = {});
     bool OnChar(std::uint32_t codepoint);
     bool StepAnimation(float dt_sec, bool animations_enabled) noexcept;
     [[nodiscard]] bool IsAnimating() const noexcept;
@@ -70,7 +71,7 @@ private:
     void BlurAll() noexcept;
     TextInputState* FocusedInput() noexcept;
 
-    bool open_{false};
+    std::atomic<bool> open_{false};
     TextInputState source_input_;
     TextInputState trackers_input_;
     TextInputState webseeds_input_;

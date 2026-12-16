@@ -11,6 +11,7 @@
 
 #include "bencode/bencode.hpp"
 #include "crypto/random.hpp"
+#include "platform/dpapi.hpp"
 #include "session/session.hpp"
 #include "torrent/magnet_uri.hpp"
 #include "tracker/http_client.hpp"
@@ -369,13 +370,21 @@ std::vector<std::byte> EncodeSearchIndexers(const std::vector<TorznabIndexerConf
             categories.emplace_back(
                 BencodeDict{{"id", BencodeValue{cat.id}}, {"name", BencodeValue{cat.name}}});
         }
-        entries.emplace_back(BencodeDict{{"id", BencodeValue{cfg.id}},
-                                         {"name", BencodeValue{cfg.name}},
-                                         {"url", BencodeValue{cfg.url}},
-                                         {"api_key", BencodeValue{cfg.api_key}},
-                                         {"enabled", BencodeValue{cfg.enabled}},
-                                         {"categories", BencodeValue{std::move(categories)}},
-                                         {"last_status", BencodeValue{cfg.last_status}}});
+        BencodeDict entry{{"id", BencodeValue{cfg.id}},
+                          {"name", BencodeValue{cfg.name}},
+                          {"url", BencodeValue{cfg.url}},
+                          {"enabled", BencodeValue{cfg.enabled}},
+                          {"categories", BencodeValue{std::move(categories)}},
+                          {"last_status", BencodeValue{cfg.last_status}}};
+        if (!cfg.api_key.empty()) {
+            if (auto enc = ProtectUserSecret(cfg.api_key, "harbour.torznab_api_key");
+                enc.has_value()) {
+                entry.emplace("api_key_dpapi",
+                              BencodeValue{std::string(reinterpret_cast<const char*>(enc->data()),
+                                                       enc->size())});
+            }
+        }
+        entries.emplace_back(std::move(entry));
     }
     return EncodeBencode(BencodeValue{std::move(entries)});
 }
@@ -404,7 +413,11 @@ template <typename T> const T* Field(const BencodeValue& entry, std::string_view
 }
 } // namespace
 
-Result<std::vector<TorznabIndexerConfig>> DecodeSearchIndexers(std::span<const std::byte> data) {
+Result<std::vector<TorznabIndexerConfig>> DecodeSearchIndexers(std::span<const std::byte> data,
+                                                               std::size_t* failed_secret_count) {
+    if (failed_secret_count != nullptr) {
+        *failed_secret_count = 0U;
+    }
     const auto invalid = MakeError(ErrorCode::ParseError, "Invalid search indexer state");
     if (data.size() > kMaxBytes)
         return invalid;
@@ -417,15 +430,33 @@ Result<std::vector<TorznabIndexerConfig>> DecodeSearchIndexers(std::span<const s
         const auto* id = Field<std::string>(entry, "id");
         const auto* name = Field<std::string>(entry, "name");
         const auto* url = Field<std::string>(entry, "url");
-        const auto* key = Field<std::string>(entry, "api_key");
+        const auto* dpapi_key = Field<std::string>(entry, "api_key_dpapi");
+        const auto* legacy_key = Field<std::string>(entry, "api_key");
         const auto* enabled = Field<BencodeInt>(entry, "enabled");
         const auto* categories = Field<BencodeList>(entry, "categories");
         const auto* status = Field<std::string>(entry, "last_status");
-        if (!id || !name || !url || !key || !enabled || !categories || !status ||
+        if (!id || !name || !url || !enabled || !categories || !status ||
             (*enabled != 0 && *enabled != 1) || categories->size() > 1024 ||
             !ids.insert(*id).second)
             return invalid;
-        TorznabIndexerConfig cfg{*id, *name, *url, *key, *enabled != 0, {}, *status, !key->empty()};
+        std::string resolved_key;
+        if (dpapi_key != nullptr) {
+            if (dpapi_key->size() > 8192U) {
+                return invalid;
+            }
+            const auto bytes =
+                std::as_bytes(std::span<const char>(dpapi_key->data(), dpapi_key->size()));
+            if (auto dec = UnprotectUserSecret(bytes, "harbour.torznab_api_key"); dec.has_value()) {
+                resolved_key = std::move(*dec);
+            } else if (failed_secret_count != nullptr) {
+                ++(*failed_secret_count);
+            }
+        } else if (legacy_key != nullptr) {
+            resolved_key = *legacy_key;
+        }
+        const bool has_key = !resolved_key.empty();
+        TorznabIndexerConfig cfg{*id,           *name, *url,    std::move(resolved_key),
+                                 *enabled != 0, {},    *status, has_key};
         if (!ValidIndexer(cfg))
             return invalid;
         for (const auto& cat : *categories) {
@@ -441,7 +472,11 @@ Result<std::vector<TorznabIndexerConfig>> DecodeSearchIndexers(std::span<const s
 }
 
 namespace {
-Result<std::vector<TorznabIndexerConfig>> Load(const std::filesystem::path& path) {
+Result<std::vector<TorznabIndexerConfig>> Load(const std::filesystem::path& path,
+                                               std::size_t* failed_secret_count) {
+    if (failed_secret_count != nullptr) {
+        *failed_secret_count = 0U;
+    }
     std::error_code ec;
     if (path.empty() || (!std::filesystem::exists(path, ec) && !ec))
         return std::vector<TorznabIndexerConfig>{};
@@ -452,7 +487,7 @@ Result<std::vector<TorznabIndexerConfig>> Load(const std::filesystem::path& path
     std::vector<std::byte> bytes(static_cast<std::size_t>(size));
     if (!input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size)))
         return MakeError(ErrorCode::IoError, "Cannot read indexers");
-    return DecodeSearchIndexers(bytes);
+    return DecodeSearchIndexers(bytes, failed_secret_count);
 }
 
 bool Save(const std::filesystem::path& path, const std::vector<TorznabIndexerConfig>& configs) {
@@ -552,8 +587,8 @@ Result<TorrentId> Download(Session& session, std::stop_token stop, const Torznab
                 return add(body);
             if (body.empty())
                 return MakeError(ErrorCode::ProtocolError, "Server returned an empty response");
-            auto added = session.AddTorrentBytes(response->body, {}, {}, category, std::nullopt,
-                                                 paused);
+            auto added =
+                session.AddTorrentBytes(response->body, {}, {}, category, std::nullopt, paused);
             if (!added)
                 return MakeError(added.error().code, "Server did not return a valid torrent file");
             return added;
@@ -580,7 +615,14 @@ SearchEngine::~SearchEngine() noexcept { Stop(); }
 void SearchEngine::Start(std::filesystem::path state_dir) {
     Stop();
     const auto path = state_dir.empty() ? state_dir : state_dir / "search_indexers.bencode";
-    auto loaded = Load(path);
+    std::size_t failed_secrets = 0U;
+    auto loaded = Load(path, &failed_secrets);
+    if (failed_secrets > 0U) {
+        session_.AppendLog(LogLevel::Warning, LogCategory::Session,
+                           std::format("Cleared {} Torznab API key(s) that could not be decrypted "
+                                       "by the current Windows user",
+                                       failed_secrets));
+    }
     std::scoped_lock lock(mutex_);
     path_ = path;
     state_ = {};
@@ -762,22 +804,22 @@ void SearchEngine::StartTorznabSearch(std::string query, std::string category,
             (!indexer_ids.empty() && std::ranges::find(indexer_ids, cfg.id) == indexer_ids.end()))
             continue;
         ++pending_;
-        jobs_.push_back(
-            {true, [this, generation = generation_, id = cfg.id, name = cfg.name,
-                    url = RequestUrl(cfg, "search") + params](std::stop_token stop) {
-                 auto response = Fetch(session_, url);
-                 if (stop.stop_requested())
-                     return;
-                 auto rows = ParseTorznabFeed(response ? Body(*response) : std::string_view{},
-                                              id, name);
-                 if (rows) {
-                     for (auto& row : *rows) {
-                         if (!row.download_url.empty())
-                             row.download_url = ResolveUrlReference(url, row.download_url);
-                     }
-                 }
-                 FinishSearch(generation, std::move(rows));
-             }});
+        jobs_.push_back({true, [this, generation = generation_, id = cfg.id, name = cfg.name,
+                                url = RequestUrl(cfg, "search") + params](std::stop_token stop) {
+                             auto response = Fetch(session_, url);
+                             if (stop.stop_requested())
+                                 return;
+                             auto rows = ParseTorznabFeed(
+                                 response ? Body(*response) : std::string_view{}, id, name);
+                             if (rows) {
+                                 for (auto& row : *rows) {
+                                     if (!row.download_url.empty())
+                                         row.download_url =
+                                             ResolveUrlReference(url, row.download_url);
+                                 }
+                             }
+                             FinishSearch(generation, std::move(rows));
+                         }});
     }
     state_.searching = pending_ > 0;
     state_.status = pending_ ? "Searching" : "No enabled indexers selected";
@@ -829,8 +871,8 @@ void SearchEngine::DownloadSearchResult(std::string id, std::string category, bo
                          const auto added = Download(session_, stop, row, category, paused);
                          std::scoped_lock guard(mutex_);
                          if (running_ && generation == generation_ && !stop.stop_requested()) {
-                             state_.status = added ? "Torrent added" :
-                                                     "Download failed: " + added.error().message;
+                             state_.status = added ? "Torrent added"
+                                                   : "Download failed: " + added.error().message;
                          }
                      }});
     ready_.notify_one();
