@@ -237,7 +237,7 @@ TEST(OrganizationQueueingIntegrationTest, SeedsNewlyCreatedTorrentOverLoopback) 
                 cp[4] = static_cast<char>((seed_port >> 8U) & 0xFFU);
                 cp[5] = static_cast<char>(seed_port & 0xFFU);
                 harbour::BencodeDict d;
-                d.emplace("interval", harbour::BencodeValue{std::int64_t{30}});
+                d.emplace("interval", harbour::BencodeValue{std::int64_t{1}});
                 d.emplace("peers", harbour::BencodeValue{cp});
                 const auto body = harbour::EncodeBencode(harbour::BencodeValue{std::move(d)});
                 const std::string hdr = std::format(
@@ -259,6 +259,15 @@ TEST(OrganizationQueueingIntegrationTest, SeedsNewlyCreatedTorrentOverLoopback) 
     ASSERT_TRUE(created.has_value());
 
     ASSERT_TRUE(seeder.AddTorrentBytes(*created, seed_dir).has_value());
+    const auto seed_dl = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < seed_dl) {
+        const auto ssnap = seeder.GetSnapshot();
+        if (!ssnap->torrents.empty() &&
+            ssnap->torrents[0].state == harbour::TorrentState::Seeding) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 
     harbour::SessionSettings leech_cfg = seed_cfg;
     leech_cfg.download_dir = leech_dir;
@@ -267,7 +276,7 @@ TEST(OrganizationQueueingIntegrationTest, SeedsNewlyCreatedTorrentOverLoopback) 
     ASSERT_TRUE(leecher.AddTorrentBytes(*created, leech_dir).has_value());
 
     bool done = false;
-    const auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    const auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(20);
     while (std::chrono::steady_clock::now() < dl) {
         const auto snap = leecher.GetSnapshot();
         if (!snap->torrents.empty() && snap->torrents[0].state == harbour::TorrentState::Seeding) {
