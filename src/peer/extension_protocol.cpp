@@ -45,8 +45,8 @@ void ParseCompactV6List(std::string_view raw, std::vector<Endpoint>& out) {
 std::vector<std::byte> EncodeExtendedHandshake(std::uint16_t listen_port,
                                                std::uint32_t metadata_size, bool is_private,
                                                bool enable_pex, bool enable_holepunch,
-                                               std::optional<IpAddress> your_ip,
-                                               std::uint32_t reqq) {
+                                               std::optional<IpAddress> your_ip, std::uint32_t reqq,
+                                               bool upload_only, bool anonymous_mode) {
     BencodeDict m;
     m.emplace("ut_metadata", BencodeValue{static_cast<std::int64_t>(kLocalUtMetadataId)});
     if (!is_private && enable_pex) {
@@ -61,11 +61,14 @@ std::vector<std::byte> EncodeExtendedHandshake(std::uint16_t listen_port,
     if (metadata_size > 0U) {
         root.emplace("metadata_size", BencodeValue{static_cast<std::int64_t>(metadata_size)});
     }
-    if (listen_port > 0U) {
+    if (!anonymous_mode && listen_port > 0U) {
         root.emplace("p", BencodeValue{static_cast<std::int64_t>(listen_port)});
     }
     if (reqq > 0U) {
         root.emplace("reqq", BencodeValue{static_cast<std::int64_t>(reqq)});
+    }
+    if (upload_only) {
+        root.emplace("upload_only", BencodeValue{std::int64_t{1}});
     }
     if (your_ip.has_value()) {
         if (your_ip->IsV4()) {
@@ -78,7 +81,9 @@ std::vector<std::byte> EncodeExtendedHandshake(std::uint16_t listen_port,
                          BencodeValue{std::string(reinterpret_cast<const char*>(v6.data()), 16U)});
         }
     }
-    root.emplace("v", BencodeValue{std::string("Harbour ") + std::string(CoreVersion())});
+    if (!anonymous_mode) {
+        root.emplace("v", BencodeValue{std::string("Harbour ") + std::string(CoreVersion())});
+    }
     return EncodeBencode(BencodeValue{std::move(root)});
 }
 
@@ -131,6 +136,9 @@ Result<ExtendedHandshake> ParseExtendedHandshake(std::span<const std::byte> payl
         if (rq > 0) {
             hs.reqq = static_cast<std::uint32_t>(std::clamp<std::int64_t>(rq, 1, 2000));
         }
+    }
+    if (const auto it = dict->find("upload_only"); it != dict->end() && it->second.IsInt()) {
+        hs.upload_only = (*it->second.AsInt() != 0);
     }
     if (const auto it = dict->find("yourip"); it != dict->end() && it->second.IsBytes()) {
         const auto& raw = *it->second.AsBytes();

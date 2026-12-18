@@ -86,6 +86,8 @@ public:
     bool snubbed{false};
     bool peer_supports_v2{false};
     bool peer_supports_fast{false};
+    bool peer_upload_only{false};
+    std::optional<std::chrono::steady_clock::time_point> seed_close_at;
     InfoHash negotiated_info_hash{};
     std::vector<std::uint32_t> peer_allowed_fast;
     std::vector<std::uint32_t> local_allowed_fast;
@@ -104,6 +106,7 @@ public:
     std::uint16_t peer_listen_port{0};
     std::uint32_t peer_reqq{250U};
     std::optional<std::uint32_t> peer_metadata_size;
+    std::string peer_client_version;
     std::optional<std::vector<std::byte>> deferred_bitfield;
     bool deferred_have_all{false};
     bool deferred_have_none{false};

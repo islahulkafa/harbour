@@ -12,6 +12,7 @@
 #include "ui/dialogs/settings_dialog.hpp"
 #include "ui/dialogs/statistics_dialog.hpp"
 #include "ui/dialogs/torrent_options_dialog.hpp"
+#include "ui/dialogs/update_dialog.hpp"
 #include "ui/layout/animation.hpp"
 #include "ui/layout/desktop_helpers.hpp"
 #include "ui/layout/file_tree.hpp"
@@ -33,10 +34,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -129,13 +133,15 @@ private:
     void OnTrayCommand(std::uint32_t command_id);
 
     void OpenTorrentFromPath(const std::filesystem::path& path);
+    void OpenNextQueuedTorrentDrop();
     void HandleIncomingArgs(const std::vector<std::string>& args);
     void OpenMagnetWindow(std::string initial_text = {});
-    void OpenCreateTorrentWindow();
+    void OpenCreateTorrentWindow(const std::filesystem::path& prefill_source = {});
     void OpenLabelWindow(bool is_category);
     void OpenRenameWindow(TorrentId torrent_id, std::string current_name,
                           std::optional<std::size_t> file_index = std::nullopt);
-    void OpenOptionsWindow();
+    void
+    OpenOptionsWindow(TorrentOptionsDialog::Tab initial_tab = TorrentOptionsDialog::Tab::Limits);
     void OpenSettingsWindow(int initial_tab = -1);
     void OpenRemoveWindow(bool default_delete_files);
     bool EnsureSecondaryHost(SecondaryHost& host, const std::wstring& title, int width, int height,
@@ -146,6 +152,8 @@ private:
     template <typename Dialog>
     Win32Callbacks MakeBaseDialogCallbacks(SecondaryHost& host, Dialog& dialog);
     void OpenAboutWindow();
+    void OpenUpdateWindow(std::optional<GitHubReleaseInfo> preloaded = std::nullopt);
+    void StartStartupUpdateCheck();
     void OpenStatisticsWindow();
     void OpenRssWindow();
     void OpenSearchWindow();
@@ -217,6 +225,7 @@ private:
     std::optional<std::size_t> open_menu_idx_;
     SkRect filter_by_btn_rect_{};
     SkRect status_alt_btn_rect_{};
+    SkRect status_update_btn_rect_{};
     SkRect status_dl_rect_{};
     SkRect status_ul_rect_{};
     SkRect post_dl_exec_btn_{};
@@ -299,10 +308,16 @@ private:
     std::optional<std::size_t> context_file_index_;
     std::vector<SidebarLabelItem> peer_row_rects_;
     std::string context_peer_address_;
+    std::vector<SidebarLabelItem> tracker_row_rects_;
+    std::string context_tracker_url_;
+    std::vector<SidebarLabelItem> webseed_row_rects_;
+    std::string context_webseed_url_;
     PeerSortColumn peer_sort_col_{PeerSortColumn::DownSpeed};
     bool peer_sort_asc_{false};
     std::optional<TrackerSortColumn> tracker_sort_col_;
     bool tracker_sort_asc_{false};
+    WebSeedSortColumn webseed_sort_col_{WebSeedSortColumn::Url};
+    bool webseed_sort_asc_{true};
     std::vector<SkRect> inspector_col_rects_;
 
     bool log_show_info_{true};
@@ -362,19 +377,26 @@ private:
     SettingsDialog settings_dialog_;
     RemoveTorrentDialog remove_dialog_;
     AboutDialog about_dialog_;
+    UpdateDialog update_dialog_;
     StatisticsDialog stats_dialog_;
     RssDialog rss_dialog_;
     SearchDialog search_dialog_;
     SecondaryHost add_host_;
+    std::deque<std::filesystem::path> pending_torrent_drops_;
     SecondaryHost create_host_;
     SecondaryHost label_host_;
     SecondaryHost options_host_;
     SecondaryHost settings_host_;
     SecondaryHost remove_host_;
     SecondaryHost about_host_;
+    SecondaryHost update_host_;
+    std::jthread startup_update_worker_;
+    mutable std::mutex startup_update_mutex_;
+    std::optional<GitHubReleaseInfo> available_update_;
     SecondaryHost stats_host_;
     SecondaryHost rss_host_;
     SecondaryHost search_host_;
+    std::vector<std::string> search_history_;
     std::filesystem::path ui_state_path_;
 
     float mouse_x_{-1.0F};

@@ -117,7 +117,8 @@ public:
     [[nodiscard]] Result<void> RegisterTorrent(TorrentId id, TorrentMeta meta,
                                                std::filesystem::path save_path,
                                                std::vector<FilePriority> priorities,
-                                               bool use_incomplete_ext = false);
+                                               bool use_incomplete_ext = false,
+                                               bool preallocate_files = false);
     void UpdatePriorities(TorrentId id, std::vector<FilePriority> priorities);
     void AsyncUpdatePieceLayers(TorrentId id, std::map<Sha256Hash, std::vector<Sha256Hash>> layers);
     void UnregisterTorrent(TorrentId id);
@@ -147,6 +148,7 @@ private:
         std::filesystem::path save_path;
         std::vector<FilePriority> priorities;
         bool use_incomplete_ext{false};
+        bool preallocate_files{false};
         std::vector<bool> file_finalized;
         BlockCache cache;
         std::vector<std::optional<NativeFile>> files;
@@ -154,9 +156,9 @@ private:
 
         TorrentStorage(TorrentMeta meta, std::filesystem::path path,
                        std::vector<FilePriority> prios, std::size_t cache_limit,
-                       bool incomplete_ext)
+                       bool incomplete_ext, bool preallocate)
             : mapper(std::move(meta)), save_path(std::move(path)), priorities(std::move(prios)),
-              use_incomplete_ext(incomplete_ext),
+              use_incomplete_ext(incomplete_ext), preallocate_files(preallocate),
               file_finalized(mapper.Meta().files.size(), !incomplete_ext), cache(cache_limit),
               files(mapper.Meta().files.size()) {}
     };

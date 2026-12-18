@@ -46,6 +46,20 @@ std::vector<std::byte> EncodeUiState(const UiState& state) {
     }
     dict.emplace("column_order", BencodeValue{std::move(order)});
 
+    if (!state.search_history.empty()) {
+        BencodeList hist;
+        const std::size_t cap = std::min<std::size_t>(state.search_history.size(), 15U);
+        hist.reserve(cap);
+        for (std::size_t i = 0U; i < cap; ++i) {
+            if (!state.search_history[i].empty()) {
+                hist.emplace_back(state.search_history[i]);
+            }
+        }
+        if (!hist.empty()) {
+            dict.emplace("search_history", BencodeValue{std::move(hist)});
+        }
+    }
+
     return EncodeBencode(BencodeValue{std::move(dict)});
 }
 
@@ -126,6 +140,16 @@ Result<UiState> DecodeUiState(std::span<const std::byte> data) {
     }
     if (const auto it = dict->find("sort_ascending"); it != dict->end() && it->second.IsInt()) {
         s.sort_ascending = (*it->second.AsInt() != 0);
+    }
+    if (const auto it = dict->find("search_history"); it != dict->end() && it->second.IsList()) {
+        const auto* list = it->second.AsList();
+        const std::size_t cap = std::min<std::size_t>(list->size(), 15U);
+        s.search_history.reserve(cap);
+        for (std::size_t i = 0U; i < cap; ++i) {
+            if ((*list)[i].IsBytes() && !(*list)[i].AsBytes()->empty()) {
+                s.search_history.push_back(*(*list)[i].AsBytes());
+            }
+        }
     }
     s.visible_cols[1] = true;
     return s;

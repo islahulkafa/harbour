@@ -10,6 +10,7 @@
 
 #include "core/inflate.hpp"
 #include "core/version.hpp"
+#include "net/http_proxy.hpp"
 #include "net/socks5.hpp"
 #include "platform/endpoint.hpp"
 #include "platform/poller.hpp"
@@ -217,9 +218,9 @@ std::optional<std::uint32_t> ParseRetryAfterSeconds(std::string_view value) noex
 Result<HttpResponse> HttpClient::Get(std::string_view url, std::chrono::milliseconds timeout,
                                      int max_redirects, const ProxySettings* proxy,
                                      const IpFilter* ip_filter, const BindConfig* bind_cfg,
-                                     AddressFamilyFilter family_filter) {
+                                     AddressFamilyFilter family_filter, bool omit_user_agent) {
     return Request("GET", url, {}, {}, timeout, max_redirects, proxy, ip_filter, bind_cfg,
-                   family_filter);
+                   family_filter, omit_user_agent);
 }
 
 Result<HttpResponse>
@@ -227,7 +228,8 @@ HttpClient::Request(std::string_view method, std::string_view url,
                     const std::vector<std::pair<std::string, std::string>>& extra_headers,
                     std::span<const std::byte> body, std::chrono::milliseconds timeout,
                     int max_redirects, const ProxySettings* proxy, const IpFilter* ip_filter,
-                    const BindConfig* bind_cfg, AddressFamilyFilter family_filter) {
+                    const BindConfig* bind_cfg, AddressFamilyFilter family_filter,
+                    bool omit_user_agent) {
     if (bind_cfg != nullptr && bind_cfg->IsBlocked()) {
         return MakeError(ErrorCode::NetworkError,
                          "Network traffic halted by interface kill-switch");
@@ -254,9 +256,11 @@ HttpClient::Request(std::string_view method, std::string_view url,
             }
             const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
                 deadline - std::chrono::steady_clock::now());
+            const auto eff_timeout = rem.count() > 0 ? rem : std::chrono::milliseconds(1);
             auto proxied =
-                Socks5ConnectBlocking(*proxy, parsed->host, parsed->port,
-                                      rem.count() > 0 ? rem : std::chrono::milliseconds(1));
+                (proxy->type == ProxyType::Http)
+                    ? HttpProxyConnectBlocking(*proxy, parsed->host, parsed->port, eff_timeout)
+                    : Socks5ConnectBlocking(*proxy, parsed->host, parsed->port, eff_timeout);
             if (!proxied) {
                 return std::unexpected(proxied.error());
             }
@@ -389,12 +393,13 @@ HttpClient::Request(std::string_view method, std::string_view url,
                 break;
             }
         }
-        std::string req_str =
-            std::format("{} {} HTTP/1.1\r\n"
-                        "Host: {}\r\n"
-                        "User-Agent: Harbour/{}\r\n"
-                        "Accept: */*\r\n",
-                        method, parsed->path_and_query, host_header, CoreVersion());
+        std::string req_str = std::format("{} {} HTTP/1.1\r\n"
+                                          "Host: {}\r\n",
+                                          method, parsed->path_and_query, host_header);
+        if (!omit_user_agent) {
+            req_str += std::format("User-Agent: Harbour/{}\r\n", CoreVersion());
+        }
+        req_str += "Accept: */*\r\n";
         if (!has_accept_encoding) {
             req_str += "Accept-Encoding: gzip, deflate\r\n";
         }

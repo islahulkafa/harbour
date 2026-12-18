@@ -51,13 +51,16 @@ add_library(harbour_core STATIC
     dht/dht_node.cpp
     net/ip_filter.cpp
     net/socks5.cpp
+    net/http_proxy.cpp
     net/utp_codec.cpp
     net/utp_manager.cpp
     net/web_seed_manager.cpp
     peer/tcp_transport.cpp
     peer/socks5_transport.cpp
+    peer/http_proxy_transport.cpp
     peer/utp_transport.cpp
     peer/peer_codec.cpp
+    peer/peer_client_id.cpp
     peer/peer_connection.cpp
     peer/peer_priority.cpp
     peer/extension_protocol.cpp
@@ -119,6 +122,7 @@ add_library(harbour_ui_layout STATIC
     ui/layout/yoga_node.cpp
     ui/layout/widget_state.cpp
     ui/layout/file_tree.cpp
+    ui/layout/update_checker.cpp
 )
 target_compile_features(harbour_ui_layout PUBLIC cxx_std_23)
 target_include_directories(harbour_ui_layout PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -152,6 +156,7 @@ if(WIN32 AND HARBOUR_HAS_SKIA)
         ui/dialogs/settings_dialog_tabs.cpp
         ui/dialogs/statistics_dialog.cpp
         ui/dialogs/torrent_options_dialog.cpp
+        ui/dialogs/update_dialog.cpp
         ui/app.cpp
         ui/app_dialogs.cpp
         ui/app_input.cpp

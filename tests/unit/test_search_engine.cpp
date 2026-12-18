@@ -1,3 +1,4 @@
+#include "session/rss_engine.hpp"
 #include "session/search_engine.hpp"
 #include "session/session.hpp"
 #include "ui/layout/search_helpers.hpp"
@@ -201,6 +202,78 @@ TEST(TorznabTest, EncryptsApiKeyAtRestAndRecoversOnCorruptedDpapi) {
     EXPECT_EQ(bad_dec->front().name, "Test");
     EXPECT_TRUE(bad_dec->front().api_key.empty());
     EXPECT_FALSE(bad_dec->front().has_api_key);
+}
+
+TEST(SearchHelpersTest, MaintainsMruHistoryAndBuildsBatchMagnetList) {
+    std::vector<std::string> history;
+    PushSearchHistory(history, "  ubuntu  ", 3U);
+    PushSearchHistory(history, "debian", 3U);
+    PushSearchHistory(history, "arch", 3U);
+    PushSearchHistory(history, "UBUNTU", 3U);
+    ASSERT_EQ(history.size(), 3U);
+    EXPECT_EQ(history[0], "UBUNTU");
+    EXPECT_EQ(history[1], "arch");
+    EXPECT_EQ(history[2], "debian");
+    PushSearchHistory(history, "fedora", 3U);
+    ASSERT_EQ(history.size(), 3U);
+    EXPECT_EQ(history[0], "fedora");
+    EXPECT_EQ(history[2], "arch");
+
+    std::array<TorznabSearchResult, 2> results{};
+    results[0].title = "Alpha ISO";
+    results[0].info_hash = std::string(40, 'a');
+    results[1].title = "Beta ISO";
+    results[1].info_hash = std::string(40, 'b');
+    const std::array<std::size_t, 2> sel{0U, 1U};
+    const std::string joined = BuildMagnetListFromSearchResults(results, sel);
+    EXPECT_NE(joined.find("btih:" + std::string(40, 'a')), std::string::npos);
+    EXPECT_NE(joined.find('\n'), std::string::npos);
+    EXPECT_NE(joined.find("btih:" + std::string(40, 'b')), std::string::npos);
+}
+
+TEST(RssRulePreviewTest, EvaluatesDraftRulesAndReportsRegexErrors) {
+    std::array<RssFeedSnapshot, 2> feeds{};
+    feeds[0].url = "https://a.test/rss";
+    feeds[0].name = "FeedA";
+    RssArticle a1;
+    a1.guid = "1";
+    a1.title = "Ubuntu 24.04 LTS x64";
+    a1.torrent_url = "https://a.test/1.torrent";
+    RssArticle a2;
+    a2.guid = "2";
+    a2.title = "Ubuntu 24.04 Beta";
+    a2.torrent_url = "https://a.test/2.torrent";
+    feeds[0].articles = {a1, a2};
+
+    feeds[1].url = "https://b.test/rss";
+    feeds[1].name = "FeedB";
+    RssArticle a3;
+    a3.guid = "3";
+    a3.title = "Ubuntu Server ARM";
+    a3.torrent_url = "https://b.test/3.torrent";
+    feeds[1].articles = {a3};
+
+    RssRule draft;
+    draft.enabled = false;
+    draft.must_contain = "ubuntu";
+    draft.must_not_contain = "beta";
+    const auto all_res = EvaluateRssRulePreview(draft, feeds);
+    EXPECT_TRUE(all_res.regex_error.empty());
+    EXPECT_EQ(all_res.total_evaluated, 3U);
+    ASSERT_EQ(all_res.matches.size(), 2U);
+    EXPECT_EQ(all_res.matches[0].feed_name, "FeedA");
+    EXPECT_EQ(all_res.matches[1].feed_name, "FeedB");
+
+    draft.feed_url = "https://a.test/rss";
+    const auto scoped = EvaluateRssRulePreview(draft, feeds);
+    EXPECT_EQ(scoped.total_evaluated, 2U);
+    ASSERT_EQ(scoped.matches.size(), 1U);
+
+    draft.use_regex = true;
+    draft.must_contain = "[unclosed";
+    const auto bad_rx = EvaluateRssRulePreview(draft, feeds);
+    EXPECT_FALSE(bad_rx.regex_error.empty());
+    EXPECT_TRUE(bad_rx.matches.empty());
 }
 } // namespace
 } // namespace harbour

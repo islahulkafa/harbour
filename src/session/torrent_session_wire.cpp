@@ -456,6 +456,21 @@ void TorrentSession::HandleWireMessage(PeerConnection& peer, WireMessage& msg) {
             peer.peer_ut_holepunch_id = ehs->ut_holepunch_id;
             peer.peer_listen_port = ehs->listen_port;
             peer.peer_metadata_size = ehs->metadata_size;
+            if (!ehs->client_version.empty()) {
+                peer.peer_client_version = ehs->client_version;
+            }
+            peer.peer_upload_only = ehs->upload_only;
+            const bool local_upload_only =
+                (state_ == TorrentState::Seeding || (picker_ && picker_->IsComplete())) &&
+                (!picker_ || picker_->HaveWantedCount() > 0U);
+            if (peer.peer_upload_only && local_upload_only) {
+                if (!peer.seed_close_at.has_value()) {
+                    peer.seed_close_at =
+                        std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+                }
+            } else {
+                peer.seed_close_at.reset();
+            }
             if (ehs->reqq.has_value()) {
                 peer.peer_reqq = *ehs->reqq;
             }

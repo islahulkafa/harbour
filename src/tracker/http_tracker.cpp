@@ -150,11 +150,12 @@ void MergeTrackerResponses(TrackerResponse& base, TrackerResponse&& extra) {
 Result<TrackerResponse> AnnounceHttpTracker(std::string_view url, const TrackerAnnounceRequest& req,
                                             std::chrono::milliseconds timeout,
                                             const ProxySettings* proxy, const IpFilter* ip_filter,
-                                            const BindConfig* bind_cfg) {
+                                            const BindConfig* bind_cfg, bool anonymous_mode) {
     auto single_announce = [&](const TrackerAnnounceRequest& r,
                                AddressFamilyFilter fam) -> Result<TrackerResponse> {
         const std::string full_url = BuildHttpAnnounceUrl(url, r);
-        auto http_resp = HttpClient::Get(full_url, timeout, 3, proxy, ip_filter, bind_cfg, fam);
+        auto http_resp =
+            HttpClient::Get(full_url, timeout, 3, proxy, ip_filter, bind_cfg, fam, anonymous_mode);
         if (!http_resp) {
             return std::unexpected(http_resp.error());
         }
@@ -303,12 +304,13 @@ Result<TrackerScrapeStats> ScrapeHttpTracker(std::string_view announce_url,
                                              const InfoHash& info_hash,
                                              std::chrono::milliseconds timeout,
                                              const ProxySettings* proxy, const IpFilter* ip_filter,
-                                             const BindConfig* bind_cfg) {
+                                             const BindConfig* bind_cfg, bool anonymous_mode) {
     auto scrape_url = BuildHttpScrapeUrl(announce_url, info_hash);
     if (!scrape_url.has_value()) {
         return MakeError(ErrorCode::InvalidArgument, "Tracker URL does not support BEP 48 scrape");
     }
-    auto http_resp = HttpClient::Get(*scrape_url, timeout, 3, proxy, ip_filter, bind_cfg);
+    auto http_resp = HttpClient::Get(*scrape_url, timeout, 3, proxy, ip_filter, bind_cfg,
+                                     AddressFamilyFilter::Any, anonymous_mode);
     if (!http_resp) {
         return std::unexpected(http_resp.error());
     }

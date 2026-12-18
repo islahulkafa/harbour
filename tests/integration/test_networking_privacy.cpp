@@ -14,10 +14,12 @@
 
 #include "bencode/bencode.hpp"
 #include "crypto/sha1.hpp"
+#include "net/socks5.hpp"
 #include "platform/poller.hpp"
 #include "platform/socket.hpp"
 #include "session/session.hpp"
 #include "torrent/torrent_meta.hpp"
+#include "tracker/udp_tracker.hpp"
 
 namespace {
 
@@ -919,4 +921,134 @@ TEST(NetworkingPrivacyIntegrationTest, PerformsIpv6LoopbackDhtLookupAndAnnounce)
     ASSERT_FALSE(discovered.empty());
     EXPECT_EQ(discovered[0].ip, harbour::IpAddress::LoopbackV6());
     EXPECT_EQ(discovered[0].port, 51413U);
+}
+
+TEST(NetworkingPrivacyIntegrationTest, UdpTrackerThroughSocks5UdpAssociate) {
+    auto tracker_udp = harbour::NativeSocket::CreateUdp(false);
+    ASSERT_TRUE(tracker_udp.has_value());
+    ASSERT_TRUE(
+        tracker_udp->Bind(harbour::Endpoint{harbour::IpAddress::LoopbackV4(), 0}).has_value());
+    const auto tracker_ep = tracker_udp->LocalEndpoint();
+    ASSERT_TRUE(tracker_ep.has_value());
+
+    auto proxy_tcp = harbour::NativeSocket::CreateTcp(false);
+    ASSERT_TRUE(proxy_tcp.has_value());
+    ASSERT_TRUE(
+        proxy_tcp->Bind(harbour::Endpoint{harbour::IpAddress::LoopbackV4(), 0}).has_value());
+    ASSERT_TRUE(proxy_tcp->Listen(2).has_value());
+    const auto proxy_tcp_ep = proxy_tcp->LocalEndpoint();
+    ASSERT_TRUE(proxy_tcp_ep.has_value());
+
+    auto relay_udp = harbour::NativeSocket::CreateUdp(false);
+    ASSERT_TRUE(relay_udp.has_value());
+    ASSERT_TRUE(
+        relay_udp->Bind(harbour::Endpoint{harbour::IpAddress::LoopbackV4(), 0}).has_value());
+    const auto relay_ep = relay_udp->LocalEndpoint();
+    ASSERT_TRUE(relay_ep.has_value());
+
+    std::atomic<bool> stop{false};
+    std::jthread tracker_thread([&](std::stop_token) {
+        (void)tracker_udp->SetNonBlocking(true);
+        while (!stop.load()) {
+            std::array<std::byte, 1024> buf{};
+            auto rec = tracker_udp->RecvFrom(buf);
+            if (!rec || !rec->has_value()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            const std::size_t n = (*rec)->first;
+            const auto from = (*rec)->second;
+            if (n >= 16U && buf[11] == std::byte{0x00}) {
+                std::array<std::byte, 16> resp{};
+                resp[3] = std::byte{0x00};
+                std::memcpy(resp.data() + 4, buf.data() + 12, 4);
+                resp[15] = std::byte{0x42};
+                (void)tracker_udp->SendTo(resp, from);
+            } else if (n >= 98U && buf[11] == std::byte{0x01}) {
+                std::array<std::byte, 26> resp{};
+                resp[3] = std::byte{0x01};
+                std::memcpy(resp.data() + 4, buf.data() + 12, 4);
+                resp[11] = std::byte{60};
+                resp[15] = std::byte{1};
+                resp[19] = std::byte{2};
+                resp[20] = std::byte{127};
+                resp[23] = std::byte{1};
+                resp[24] = std::byte{0x1A};
+                resp[25] = std::byte{0xE1};
+                (void)tracker_udp->SendTo(resp, from);
+            }
+        }
+    });
+
+    std::jthread proxy_thread([&](std::stop_token) {
+        auto acc = proxy_tcp->Accept();
+        if (!acc || !acc->has_value())
+            return;
+        harbour::NativeSocket ctrl = std::move((*acc)->first);
+        std::array<std::byte, 16> g{};
+        if (!ctrl.Recv(g))
+            return;
+        const std::array<std::byte, 2> sel{std::byte{0x05}, std::byte{0x00}};
+        (void)ctrl.Send(sel);
+        std::array<std::byte, 32> req{};
+        if (!ctrl.Recv(req))
+            return;
+        const std::array<std::byte, 10> rep{std::byte{0x05},
+                                            std::byte{0x00},
+                                            std::byte{0x00},
+                                            std::byte{0x01},
+                                            std::byte{127},
+                                            std::byte{0},
+                                            std::byte{0},
+                                            std::byte{1},
+                                            static_cast<std::byte>((relay_ep->port >> 8U) & 0xFFU),
+                                            static_cast<std::byte>(relay_ep->port & 0xFFU)};
+        (void)ctrl.Send(rep);
+
+        (void)relay_udp->SetNonBlocking(true);
+        std::optional<harbour::Endpoint> client_ep;
+        while (!stop.load()) {
+            std::array<std::byte, 2048> buf{};
+            auto rec = relay_udp->RecvFrom(buf);
+            if (!rec || !rec->has_value()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            const std::size_t n = (*rec)->first;
+            const auto from = (*rec)->second;
+            if (from != *tracker_ep) {
+                client_ep = from;
+                auto unwrapped =
+                    harbour::ParseSocks5UdpDatagram(std::span<const std::byte>(buf.data(), n));
+                if (unwrapped.has_value()) {
+                    (void)relay_udp->SendTo(unwrapped->second, unwrapped->first);
+                }
+            } else if (client_ep.has_value()) {
+                auto wrapped = harbour::EncodeSocks5UdpDatagram(
+                    from, std::span<const std::byte>(buf.data(), n));
+                if (wrapped.has_value()) {
+                    (void)relay_udp->SendTo(*wrapped, *client_ep);
+                }
+            }
+        }
+    });
+
+    harbour::ProxySettings proxy{};
+    proxy.enabled = true;
+    proxy.type = harbour::ProxyType::Socks5;
+    proxy.host = "127.0.0.1";
+    proxy.port = proxy_tcp_ep->port;
+    proxy.strict_leak_guard = true;
+
+    harbour::TrackerAnnounceRequest req{};
+    req.port = 51413;
+    const std::string url = std::format("udp://127.0.0.1:{}/announce", tracker_ep->port);
+    auto res =
+        harbour::AnnounceUdpTracker(url, req, std::chrono::milliseconds(3000), nullptr, &proxy);
+    stop.store(true);
+    ASSERT_TRUE(res.has_value()) << (res.has_value() ? "" : res.error().message);
+    EXPECT_EQ(res->interval_sec, 60U);
+    ASSERT_EQ(res->peers.size(), 1U);
+    EXPECT_EQ(res->peers[0].ip, harbour::IpAddress::LoopbackV4());
+    EXPECT_EQ(res->peers[0].port, 6881U);
 }

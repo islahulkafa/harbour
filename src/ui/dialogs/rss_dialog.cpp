@@ -464,10 +464,82 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
                         cursor_visible, false, true, false);
         DrawToolbarButton(canvas, browse_path_btn_, "Browse", fonts.body, palette,
                           browse_path_btn_.contains(mouse_x_, mouse_y_), false, true, false);
-        y += 36.0F;
+        y += 34.0F;
+
+        RssRule draft;
+        draft.enabled = true;
+        if (rule_feed_dropdown_.selected_index > 0U &&
+            rule_feed_dropdown_.selected_index - 1U < feeds_.size()) {
+            draft.feed_url = feeds_[rule_feed_dropdown_.selected_index - 1U].url;
+        }
+        draft.must_contain = must_contain_input_.text;
+        draft.must_not_contain = must_not_contain_input_.text;
+        draft.use_regex = rule_use_regex_;
+        draft.smart_episode_filter = rule_smart_episode_;
+        const auto preview = EvaluateRssRulePreview(draft, feeds_);
 
         save_rule_btn_ = SkRect::MakeXYWH(group_rect.right() - 14.0F - 110.0F,
-                                          group_rect.bottom() - 38.0F, 110.0F, 28.0F);
+                                          group_rect.bottom() - 36.0F, 110.0F, 28.0F);
+
+        const std::string preview_hdr =
+            !preview.regex_error.empty()
+                ? ("Regex error: " + preview.regex_error)
+                : ("Matching Articles (" + std::to_string(preview.matches.size()) + " of " +
+                   std::to_string(preview.total_evaluated) + ")");
+        DrawTextBox(canvas, preview_hdr, fonts.small,
+                    preview.regex_error.empty() ? palette.text_secondary : palette.status_error,
+                    SkRect::MakeLTRB(gx, y, group_rect.right() - 14.0F, y + 18.0F), TextAlign::Left,
+                    true);
+        y += 20.0F;
+
+        const float preview_bottom = save_rule_btn_.top() - 8.0F;
+        if (preview_bottom > y + 28.0F) {
+            preview_list_rect_ =
+                SkRect::MakeLTRB(gx, y, group_rect.right() - 14.0F, preview_bottom);
+            DrawInsetListFrame(canvas, preview_list_rect_, palette);
+            constexpr float kPreviewRowH = 20.0F;
+            preview_scroll_.SetBounds(static_cast<float>(preview.matches.size()) * kPreviewRowH,
+                                      std::max(1.0F, preview_list_rect_.height() - 4.0F));
+            canvas->save();
+            canvas->clipRect(preview_list_rect_.makeInset(2.0F, 2.0F));
+            if (!preview.regex_error.empty()) {
+                DrawTextBox(canvas, "Fix regular expression syntax to preview matches.",
+                            fonts.small, palette.status_error, preview_list_rect_,
+                            TextAlign::Center, true);
+            } else if (preview.matches.empty()) {
+                DrawTextBox(canvas,
+                            preview.total_evaluated == 0U
+                                ? "Refresh RSS feeds to preview matching articles."
+                                : "No loaded articles match this rule.",
+                            fonts.small, palette.text_muted, preview_list_rect_, TextAlign::Center,
+                            true);
+            } else {
+                const float pw = std::max(40.0F, preview_list_rect_.width() - 12.0F -
+                                                     preview_scroll_.ScrollbarInset(10.0F));
+                for (std::size_t i = 0U; i < preview.matches.size(); ++i) {
+                    const float ry = preview_list_rect_.top() + 2.0F +
+                                     static_cast<float>(i) * kPreviewRowH -
+                                     preview_scroll_.offset_y;
+                    if (ry + kPreviewRowH < preview_list_rect_.top() ||
+                        ry > preview_list_rect_.bottom()) {
+                        continue;
+                    }
+                    const auto& m = preview.matches[i];
+                    const std::string line =
+                        m.feed_name.empty() ? m.title : ("[" + m.feed_name + "] " + m.title);
+                    DrawTextBox(
+                        canvas, line, fonts.small,
+                        m.downloaded ? palette.accent_primary : palette.text_primary,
+                        SkRect::MakeXYWH(preview_list_rect_.left() + 6.0F, ry, pw, kPreviewRowH),
+                        TextAlign::Left, true);
+                }
+            }
+            DrawScrollbar(canvas, preview_list_rect_, preview_scroll_, mouse_x_, mouse_y_, palette);
+            canvas->restore();
+        } else {
+            preview_list_rect_ = SkRect::MakeEmpty();
+        }
+
         DrawToolbarButton(canvas, save_rule_btn_, "Save Rule", fonts.body, palette,
                           save_rule_btn_.contains(mouse_x_, mouse_y_), false, true, true);
     }
@@ -516,6 +588,11 @@ bool RssDialog::OnMouseMove(float x, float y) {
                                           y);
         return true;
     }
+    if (preview_scroll_.scrollbar_dragging) {
+        preview_scroll_.UpdateScrollbarDrag(
+            ScrollState::ScrollbarTrackRect(to_ui(preview_list_rect_)), y);
+        return true;
+    }
     hovered_tab_.reset();
     for (std::size_t i = 0; i < tab_rects_.size(); ++i) {
         if (tab_rects_[i].contains(x, y)) {
@@ -530,6 +607,7 @@ void RssDialog::OnMouseUp() noexcept {
     feeds_scroll_.EndScrollbarDrag();
     articles_scroll_.EndScrollbarDrag();
     rules_scroll_.EndScrollbarDrag();
+    preview_scroll_.EndScrollbarDrag();
     for (TextInputState* inp : std::array<TextInputState*, 7>{
              &feed_url_input_, &feed_interval_input_, &rule_name_input_, &must_contain_input_,
              &must_not_contain_input_, &category_input_, &save_path_input_}) {
@@ -552,6 +630,9 @@ bool RssDialog::OnMouseWheel(float delta_y) {
         }
     } else if (rules_list_rect_.contains(mouse_x_, mouse_y_)) {
         rules_scroll_.ScrollBy(-delta_y * 36.0F);
+        return true;
+    } else if (preview_list_rect_.contains(mouse_x_, mouse_y_)) {
+        preview_scroll_.ScrollBy(-delta_y * 36.0F);
         return true;
     }
     return false;
@@ -691,6 +772,13 @@ bool RssDialog::OnMouseDown(float x, float y, const FolderPicker& pick_folder) {
                                              rules_list_rect_.left(), rules_list_rect_.top(),
                                              rules_list_rect_.width(), rules_list_rect_.height()}),
                                          x, y)) {
+        return true;
+    }
+    if (preview_scroll_.BeginScrollbarDrag(
+            ScrollState::ScrollbarTrackRect(
+                UiRect{preview_list_rect_.left(), preview_list_rect_.top(),
+                       preview_list_rect_.width(), preview_list_rect_.height()}),
+            x, y)) {
         return true;
     }
     for (std::size_t i = 0; i < rule_row_rects_.size(); ++i) {

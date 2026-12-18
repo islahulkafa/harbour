@@ -164,8 +164,9 @@ CursorShape SettingsDialog::CursorForPoint(float x, float y) const noexcept {
     if (HitTestSettingsRail(tab_bar_rect_, x, y).has_value() || ok_btn_.contains(x, y) ||
         cancel_btn_.contains(x, y) || browse_btn_.contains(x, y) ||
         (inc_on && inc_browse_btn_.contains(x, y)) || use_inc_dir_box_.contains(x, y) ||
-        append_hb_box_.contains(x, y) || default_auto_tmm_box_.contains(x, y) ||
-        auto_start_box_.contains(x, y) || clipboard_box_.contains(x, y) ||
+        append_hb_box_.contains(x, y) || preallocate_box_.contains(x, y) ||
+        default_auto_tmm_box_.contains(x, y) || auto_start_box_.contains(x, y) ||
+        clipboard_box_.contains(x, y) || check_updates_box_.contains(x, y) ||
         notify_complete_box_.contains(x, y) || prevent_sleep_box_.contains(x, y) ||
         theme_btn_.contains(x, y) || tray_box_.contains(x, y) || assoc_btn_.contains(x, y) ||
         transport_btn_.contains(x, y) || bind_iface_btn_.contains(x, y) ||
@@ -176,8 +177,9 @@ CursorShape SettingsDialog::CursorForPoint(float x, float y) const noexcept {
         (selected_watch_.has_value() && watch_remove_btn_.contains(x, y)) ||
         (!draft_.watch_folders.empty() && watch_list_rect_.contains(x, y)) ||
         run_ext_cmd_box_.contains(x, y) || queue_enabled_box_.contains(x, y) ||
-        enc_btn_.contains(x, y) || proxy_enabled_box_.contains(x, y) ||
-        proxy_leak_box_.contains(x, y) || ip_filter_enabled_box_.contains(x, y) ||
+        enc_btn_.contains(x, y) || anonymous_mode_box_.contains(x, y) ||
+        proxy_enabled_box_.contains(x, y) || proxy_leak_box_.contains(x, y) ||
+        ip_filter_enabled_box_.contains(x, y) ||
         (ip_on &&
          (ip_filter_trackers_box_.contains(x, y) || ip_filter_browse_btn_.contains(x, y))) ||
         (!draft_.banned_ips.empty() && clear_banned_btn_.contains(x, y))) {
@@ -224,6 +226,8 @@ bool SettingsDialog::OnMouseDown(
                 draft_.encryption = static_cast<EncryptionPolicy>(*hit);
             } else if (dropdown_.id == 5 && *hit < iface_names_.size()) {
                 draft_.bind_interface = iface_names_[*hit];
+            } else if (dropdown_.id == 6) {
+                draft_.proxy.type = (*hit == 1) ? ProxyType::Http : ProxyType::Socks5;
             }
             dropdown_.Close();
             return true;
@@ -232,7 +236,7 @@ bool SettingsDialog::OnMouseDown(
             theme_btn_.contains(x, y) ||
             (draft_.alt_speed.schedule_enabled && sched_days_btn_.contains(x, y)) ||
             transport_btn_.contains(x, y) || bind_iface_btn_.contains(x, y) ||
-            enc_btn_.contains(x, y);
+            enc_btn_.contains(x, y) || (draft_.proxy.enabled && proxy_type_btn_.contains(x, y));
         dropdown_.Close();
         if (!on_other_trigger) {
             return true;
@@ -469,6 +473,10 @@ bool SettingsDialog::OnMouseDown(
         draft_.default_auto_tmm = !draft_.default_auto_tmm;
         return true;
     }
+    if (preallocate_box_.contains(x, y)) {
+        draft_.storage_staging.preallocate_files = !draft_.storage_staging.preallocate_files;
+        return true;
+    }
     if (auto_start_box_.contains(x, y)) {
         auto_start_ = !auto_start_;
         return true;
@@ -481,8 +489,27 @@ bool SettingsDialog::OnMouseDown(
         draft_.prevent_sleep_while_downloading = !draft_.prevent_sleep_while_downloading;
         return true;
     }
+    if (check_updates_box_.contains(x, y)) {
+        draft_.check_for_updates_on_startup = !draft_.check_for_updates_on_startup;
+        return true;
+    }
+    if (anonymous_mode_box_.contains(x, y)) {
+        draft_.anonymous_mode = !draft_.anonymous_mode;
+        return true;
+    }
     if (proxy_enabled_box_.contains(x, y)) {
         draft_.proxy.enabled = !draft_.proxy.enabled;
+        return true;
+    }
+    if (proxy_type_btn_.contains(x, y) && draft_.proxy.enabled) {
+        BlurAllInputs();
+        dropdown_.id = 6;
+        dropdown_.selected_index = (draft_.proxy.type == ProxyType::Http) ? 1U : 0U;
+        dropdown_.options = {"SOCKS5", "HTTP"};
+        LayoutDropdownPopup(dropdown_,
+                            UiRect{proxy_type_btn_.left(), proxy_type_btn_.top(),
+                                   proxy_type_btn_.width(), proxy_type_btn_.height()},
+                            win_w_, win_h_, 24.0F, proxy_type_btn_.width());
         return true;
     }
     if (proxy_leak_box_.contains(x, y) && draft_.proxy.enabled) {

@@ -142,14 +142,17 @@ private:
     SkRect inc_dir_rect_{};
     SkRect inc_browse_btn_{};
     SkRect append_hb_box_{};
+    SkRect preallocate_box_{};
     SkRect default_auto_tmm_box_{};
     SkRect notify_complete_box_{};
     SkRect prevent_sleep_box_{};
     SkRect auto_start_box_{};
     SkRect clipboard_box_{};
+    SkRect check_updates_box_{};
     bool auto_start_{false};
     AnimatedFloat auto_start_anim_{};
     AnimatedFloat clipboard_anim_{};
+    AnimatedFloat check_updates_anim_{};
     SkRect port_rect_{};
     SkRect dl_rect_{};
     SkRect ul_rect_{};
@@ -166,6 +169,8 @@ private:
 
     SkRect proxy_enabled_box_{};
     SkRect proxy_leak_box_{};
+    SkRect proxy_type_btn_{};
+    SkRect anonymous_mode_box_{};
     SkRect proxy_host_rect_{};
     SkRect proxy_port_rect_{};
     SkRect proxy_user_rect_{};
@@ -217,6 +222,7 @@ private:
     AnimatedFloat queue_enabled_anim_{};
     AnimatedFloat use_inc_dir_anim_{};
     AnimatedFloat append_hb_anim_{};
+    AnimatedFloat preallocate_anim_{};
     AnimatedFloat default_auto_tmm_anim_{};
     AnimatedFloat notify_complete_anim_{};
     AnimatedFloat prevent_sleep_anim_{};
@@ -229,6 +235,7 @@ private:
     AnimatedFloat tray_anim_{};
     AnimatedFloat proxy_enabled_anim_{};
     AnimatedFloat proxy_leak_anim_{};
+    AnimatedFloat anonymous_mode_anim_{};
     AnimatedFloat ip_filter_enabled_anim_{};
     AnimatedFloat ip_filter_trackers_anim_{};
 };

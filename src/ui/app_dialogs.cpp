@@ -1,11 +1,17 @@
 #include "ui/app.hpp"
 #include "ui/app_helpers.hpp"
 
+#include "core/version.hpp"
 #include "platform/file.hpp"
+#include "platform/network_interface.hpp"
 #include "torrent/torrent_meta.hpp"
+#include "tracker/http_client.hpp"
+#include "ui/layout/search_helpers.hpp"
 #include "ui/widgets/widgets.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <shellapi.h>
 
 namespace harbour {
 using namespace ui_detail;
@@ -55,6 +61,7 @@ void HarbourApp::OpenTorrentFromPath(const std::filesystem::path& path) {
         ApplyPendingDialogSubmissions();
         if (!add_dialog_.IsOpen()) {
             CloseSecondaryHost(add_host_);
+            OpenNextQueuedTorrentDrop();
             window_.RequestRedraw();
         } else {
             ResetCursorBlink();
@@ -78,6 +85,7 @@ void HarbourApp::OpenTorrentFromPath(const std::filesystem::path& path) {
             ApplyPendingDialogSubmissions();
             if (!add_dialog_.IsOpen()) {
                 CloseSecondaryHost(add_host_);
+                OpenNextQueuedTorrentDrop();
                 window_.RequestRedraw();
             } else {
                 ResetCursorBlink();
@@ -85,9 +93,24 @@ void HarbourApp::OpenTorrentFromPath(const std::filesystem::path& path) {
             }
         }
     };
+    cb.on_close_requested = [this]() {
+        add_dialog_.Close();
+        CloseSecondaryHost(add_host_);
+        OpenNextQueuedTorrentDrop();
+        window_.RequestRedraw();
+        return false;
+    };
 
     if (EnsureSecondaryHost(add_host_, L"Add Torrent", 760, 440, std::move(cb), true, 620, 400)) {
         RenderDialogHost(add_host_, add_dialog_);
+    }
+}
+
+void HarbourApp::OpenNextQueuedTorrentDrop() {
+    while (!pending_torrent_drops_.empty() && !add_dialog_.IsOpen()) {
+        std::filesystem::path next = std::move(pending_torrent_drops_.front());
+        pending_torrent_drops_.pop_front();
+        OpenTorrentFromPath(next);
     }
 }
 
@@ -326,11 +349,14 @@ void HarbourApp::OpenSettingsWindow(int initial_tab) {
     }
 }
 
-void HarbourApp::OpenCreateTorrentWindow() {
+void HarbourApp::OpenCreateTorrentWindow(const std::filesystem::path& prefill_source) {
     if (!session_) {
         return;
     }
     if (create_host_.active && create_host_.window.Hwnd() != nullptr) {
+        if (!prefill_source.empty() && !create_dialog_.IsBuilding()) {
+            create_dialog_.Open(prefill_source);
+        }
         create_host_.window.ShowAndRestore();
         SetForegroundWindow(create_host_.window.Hwnd());
         create_host_.window.RequestRedraw();
@@ -341,7 +367,7 @@ void HarbourApp::OpenCreateTorrentWindow() {
             create_host_.window.PostWake();
         }
     });
-    create_dialog_.Open();
+    create_dialog_.Open(prefill_source);
     ResetCursorBlink();
 
     Win32Callbacks cb = MakeBaseDialogCallbacks(create_host_, create_dialog_);
@@ -534,7 +560,7 @@ void HarbourApp::OpenRenameWindow(TorrentId torrent_id, std::string current_name
     }
 }
 
-void HarbourApp::OpenOptionsWindow() {
+void HarbourApp::OpenOptionsWindow(TorrentOptionsDialog::Tab initial_tab) {
     if (!session_ || !snapshot_ || selected_ids_.empty()) {
         return;
     }
@@ -549,7 +575,7 @@ void HarbourApp::OpenOptionsWindow() {
     }
     CloseSecondaryHost(options_host_);
     if (selected_snaps.size() == 1U) {
-        options_dialog_.Open(*selected_snaps[0]);
+        options_dialog_.Open(*selected_snaps[0], initial_tab);
     } else {
         options_dialog_.OpenBatch(selected_snaps);
     }
@@ -607,7 +633,7 @@ void HarbourApp::OpenOptionsWindow() {
         selected_snaps.size() > 1U
             ? (L"Batch Torrent Options (" + std::to_wstring(selected_snaps.size()) + L")")
             : L"Torrent Options";
-    if (EnsureSecondaryHost(options_host_, title, 560, 450, std::move(cb), false)) {
+    if (EnsureSecondaryHost(options_host_, title, 640, 480, std::move(cb), true, 520, 400)) {
         RenderDialogHost(options_host_, options_dialog_);
     }
 }
@@ -851,6 +877,109 @@ void HarbourApp::OpenAboutWindow() {
     }
 }
 
+void HarbourApp::OpenUpdateWindow(std::optional<GitHubReleaseInfo> preloaded) {
+    if (!session_) {
+        return;
+    }
+    if (update_host_.active && update_host_.window.Hwnd() != nullptr) {
+        update_host_.window.ShowAndRestore();
+        SetForegroundWindow(update_host_.window.Hwnd());
+        update_host_.window.RequestRedraw();
+        return;
+    }
+    update_dialog_.SetWakeCallback([this]() {
+        if (update_host_.active && update_host_.window.Hwnd() != nullptr) {
+            update_host_.window.PostWake();
+        }
+    });
+    update_dialog_.Open(session_->CurrentSettings(), std::move(preloaded));
+
+    Win32Callbacks cb = MakeBaseDialogCallbacks(update_host_, update_dialog_);
+    cb.on_wake = [this]() {
+        if (update_host_.active) {
+            update_host_.window.RequestRedraw();
+        }
+    };
+    cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
+        if (btn != MouseButton::Left) {
+            return;
+        }
+        if (!down) {
+            update_dialog_.OnMouseUp();
+            update_host_.window.RequestRedraw();
+            return;
+        }
+        const float dpi = std::max(1.0F, update_host_.window.DpiScale());
+        auto open_url = [this](std::string_view url) {
+            ShellExecuteW(update_host_.window.Hwnd(), L"open", ToWide(url).c_str(), nullptr,
+                          nullptr, SW_SHOWNORMAL);
+        };
+        if (update_dialog_.OnMouseDown(px / dpi, py / dpi, open_url)) {
+            CloseSecondaryHost(update_host_);
+        } else {
+            update_host_.window.RequestRedraw();
+        }
+    };
+    cb.on_mouse_wheel = [this](float delta_y, float, float, bool) {
+        if (update_dialog_.OnMouseWheel(delta_y)) {
+            update_host_.window.RequestRedraw();
+        }
+    };
+    cb.on_key = [this](std::uint32_t vk, bool down, bool, bool, bool) {
+        if (down && update_dialog_.OnKeyDown(vk)) {
+            CloseSecondaryHost(update_host_);
+        }
+    };
+
+    if (EnsureSecondaryHost(update_host_, L"Check for Updates", 520, 380, std::move(cb), true, 460,
+                            320)) {
+        RenderDialogHost(update_host_, update_dialog_);
+    }
+}
+
+void HarbourApp::StartStartupUpdateCheck() {
+    if (!session_) {
+        return;
+    }
+    if (startup_update_worker_.joinable()) {
+        startup_update_worker_.request_stop();
+        startup_update_worker_.join();
+    }
+    const SessionSettings cfg = session_->CurrentSettings();
+    const ProxySettings proxy = cfg.proxy;
+    const std::string bind_iface = cfg.bind_interface;
+    startup_update_worker_ = std::jthread([this, proxy, bind_iface](std::stop_token st) {
+        BindConfig bind_cfg{};
+        const BindConfig* bind_ptr = nullptr;
+        if (!bind_iface.empty()) {
+            const auto resolved = ResolveBoundInterface(bind_iface, EnumerateNetworkInterfaces());
+            bind_cfg = BindConfig{resolved.requested, resolved.ipv4, resolved.ipv6};
+            bind_ptr = &bind_cfg;
+        }
+        const ProxySettings* proxy_ptr = proxy.enabled ? &proxy : nullptr;
+        const std::vector<std::pair<std::string, std::string>> headers{
+            {"Accept", "application/vnd.github+json"}};
+        auto resp =
+            HttpClient::Request("GET", kGitHubLatestReleaseApiUrl, headers, {},
+                                std::chrono::milliseconds(8000), 3, proxy_ptr, nullptr, bind_ptr);
+        if (st.stop_requested() || !resp || resp->status_code != 200) {
+            return;
+        }
+        const std::string_view json(reinterpret_cast<const char*>(resp->body.data()),
+                                    resp->body.size());
+        auto parsed = ParseGitHubReleaseJson(json);
+        if (!parsed || parsed->draft || parsed->prerelease ||
+            !IsUpdateAvailable(CoreVersion(), parsed->tag_name)) {
+            return;
+        }
+        {
+            std::scoped_lock lock(startup_update_mutex_);
+            available_update_ = std::move(*parsed);
+        }
+        window_.PostWake();
+    });
+}
+
 void HarbourApp::OpenStatisticsWindow() {
     if (stats_host_.active && stats_host_.window.Hwnd() != nullptr) {
         stats_host_.window.ShowAndRestore();
@@ -953,8 +1082,8 @@ void HarbourApp::OpenRssWindow() {
         }
     };
 
-    if (EnsureSecondaryHost(rss_host_, L"RSS Downloader", 780, 500, std::move(cb), true, 640,
-                            480)) {
+    if (EnsureSecondaryHost(rss_host_, L"RSS Downloader", 880, 560, std::move(cb), true, 740,
+                            500)) {
         RenderDialogHost(rss_host_, rss_dialog_);
     }
 }
@@ -969,7 +1098,7 @@ void HarbourApp::OpenSearchWindow() {
         search_host_.window.RequestRedraw();
         return;
     }
-    search_dialog_.Open(snapshot_.get());
+    search_dialog_.Open(snapshot_.get(), search_history_);
     ResetCursorBlink();
     auto submit = [this]() {
         ApplyPendingDialogSubmissions();
@@ -981,8 +1110,8 @@ void HarbourApp::OpenSearchWindow() {
         }
     };
     auto cb = MakeBaseDialogCallbacks(search_host_, search_dialog_);
-    cb.on_mouse_button = [this, submit](MouseButton btn, bool down, float px, float py, bool,
-                                        bool) {
+    cb.on_mouse_button = [this, submit](MouseButton btn, bool down, float px, float py, bool ctrl,
+                                        bool shift) {
         if (btn != MouseButton::Left) {
             return;
         }
@@ -992,7 +1121,8 @@ void HarbourApp::OpenSearchWindow() {
             return;
         }
         const float dpi = std::max(1.0F, search_host_.window.DpiScale());
-        search_dialog_.OnMouseDown(px / dpi, py / dpi, snapshot_.get(), search_host_.window.Hwnd());
+        search_dialog_.OnMouseDown(px / dpi, py / dpi, snapshot_.get(), search_host_.window.Hwnd(),
+                                   ctrl, shift);
         submit();
     };
     cb.on_mouse_double_click = [this, submit](MouseButton btn, float px, float py) {
@@ -1156,14 +1286,27 @@ bool HarbourApp::ApplyPendingDialogSubmissions() {
             session_->TestSearchIndexer(std::move(action->id));
             break;
         case SearchDialogAction::Type::Search:
+            PushSearchHistory(search_history_, action->query);
+            SaveUiStateNow();
             session_->StartTorznabSearch(std::move(action->query), std::move(action->category), {});
             break;
         case SearchDialogAction::Type::Clear:
             session_->ClearTorznabSearch();
             break;
+        case SearchDialogAction::Type::ClearHistory:
+            search_history_.clear();
+            SaveUiStateNow();
+            break;
         case SearchDialogAction::Type::Download:
-            session_->DownloadSearchResult(std::move(action->id), std::move(action->category),
-                                           action->paused);
+            if (!action->ids.empty()) {
+                for (auto& rid : action->ids) {
+                    session_->DownloadSearchResult(std::move(rid), action->category,
+                                                   action->paused);
+                }
+            } else if (!action->id.empty()) {
+                session_->DownloadSearchResult(std::move(action->id), std::move(action->category),
+                                               action->paused);
+            }
             break;
         }
     }

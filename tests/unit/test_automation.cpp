@@ -48,10 +48,16 @@ TEST(DesktopTest, ClipboardAcceptsOnlySingleValidMagnets) {
     EXPECT_TRUE(harbour::ExtractClipboardMagnetUri("magnet:?xt=invalid").empty());
     harbour::SessionSettings settings;
     EXPECT_FALSE(settings.clipboard_magnet_watcher);
+    EXPECT_FALSE(settings.check_for_updates_on_startup);
+    EXPECT_FALSE(settings.anonymous_mode);
     settings.clipboard_magnet_watcher = true;
+    settings.check_for_updates_on_startup = true;
+    settings.anonymous_mode = true;
     auto loaded = harbour::DecodeSettings(harbour::EncodeSettings(settings));
     ASSERT_TRUE(loaded);
     EXPECT_TRUE(loaded->clipboard_magnet_watcher);
+    EXPECT_TRUE(loaded->check_for_updates_on_startup);
+    EXPECT_TRUE(loaded->anonymous_mode);
 }
 
 TEST(SecurityHardeningTest, DpapiProtectsAndRejectsWrongPurposeOrCorruptedBlob) {
@@ -263,6 +269,7 @@ TEST(AutomationUnitTest, RoundTripsAutomationSettingsAndResumeOverrides) {
     s.storage_staging.use_incomplete_dir = true;
     s.storage_staging.incomplete_dir = "C:\\Incomplete";
     s.storage_staging.append_incomplete_ext = true;
+    s.storage_staging.preallocate_files = true;
     s.completion.notify_on_complete = false;
     s.completion.run_external_command = true;
     s.completion.command_template = "cmd /c echo %N";
@@ -341,6 +348,82 @@ TEST(AutomationUnitTest, DiskManagerWritesHbExtensionAndFinalizesAtomically) {
         EXPECT_TRUE(std::filesystem::exists(dl_dir / "sample.bin"));
         EXPECT_EQ(std::filesystem::file_size(dl_dir / "sample.bin"), payload.size());
         dm.UnregisterTorrent(1U);
+    }
+
+    std::filesystem::remove_all(root);
+}
+
+TEST(AutomationUnitTest, DiskManagerPreallocatesNonSkippedNonPadFiles) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_prealloc_unit";
+    const auto dl_dir = root / "dl";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(dl_dir);
+
+    {
+        auto direct = harbour::NativeFile::OpenReadWrite(root / "direct.bin", true);
+        ASSERT_TRUE(direct.has_value());
+        ASSERT_TRUE(direct->Preallocate(32768U).has_value());
+        auto sz = direct->Size();
+        ASSERT_TRUE(sz.has_value());
+        EXPECT_EQ(*sz, 32768U);
+    }
+
+    harbour::TorrentMeta meta{};
+    meta.name = "multi";
+    meta.piece_length = 16384U;
+    meta.total_length = 24576U;
+    {
+        harbour::TorrentFileEntry f{};
+        f.relative_path = "keep.bin";
+        f.length = 16384U;
+        f.offset = 0U;
+        f.is_pad = false;
+        meta.files.push_back(std::move(f));
+    }
+    {
+        harbour::TorrentFileEntry f{};
+        f.relative_path = ".pad/4096";
+        f.length = 4096U;
+        f.offset = 16384U;
+        f.is_pad = true;
+        meta.files.push_back(std::move(f));
+    }
+    {
+        harbour::TorrentFileEntry f{};
+        f.relative_path = "skip.bin";
+        f.length = 4096U;
+        f.offset = 20480U;
+        f.is_pad = false;
+        meta.files.push_back(std::move(f));
+    }
+    meta.piece_hashes.resize(2U);
+
+    {
+        harbour::DiskManager dm(1U, 1024U * 1024U, {});
+        const std::vector<harbour::FilePriority> prios{
+            harbour::FilePriority::Normal,
+            harbour::FilePriority::Normal,
+            harbour::FilePriority::Skip,
+        };
+        ASSERT_TRUE(dm.RegisterTorrent(7U, meta, dl_dir, prios, false, true).has_value());
+        dm.AsyncFlushTorrent(7U);
+
+        bool flushed = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!flushed && std::chrono::steady_clock::now() < deadline) {
+            for (const auto& c : dm.PopCompletions()) {
+                if (std::holds_alternative<harbour::DiskFlushResult>(c)) {
+                    flushed = true;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_TRUE(flushed);
+        ASSERT_TRUE(std::filesystem::exists(dl_dir / "keep.bin"));
+        EXPECT_EQ(std::filesystem::file_size(dl_dir / "keep.bin"), 16384U);
+        EXPECT_FALSE(std::filesystem::exists(dl_dir / ".pad/4096"));
+        EXPECT_FALSE(std::filesystem::exists(dl_dir / "skip.bin"));
+        dm.UnregisterTorrent(7U);
     }
 
     std::filesystem::remove_all(root);

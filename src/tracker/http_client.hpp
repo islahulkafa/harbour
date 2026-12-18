@@ -33,7 +33,7 @@ public:
     Get(std::string_view url, std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
         int max_redirects = 3, const ProxySettings* proxy = nullptr,
         const IpFilter* ip_filter = nullptr, const BindConfig* bind_cfg = nullptr,
-        AddressFamilyFilter family_filter = AddressFamilyFilter::Any);
+        AddressFamilyFilter family_filter = AddressFamilyFilter::Any, bool omit_user_agent = false);
 
     [[nodiscard]] static Result<HttpResponse>
     Request(std::string_view method, std::string_view url,
@@ -42,7 +42,8 @@ public:
             std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
             int max_redirects = 3, const ProxySettings* proxy = nullptr,
             const IpFilter* ip_filter = nullptr, const BindConfig* bind_cfg = nullptr,
-            AddressFamilyFilter family_filter = AddressFamilyFilter::Any);
+            AddressFamilyFilter family_filter = AddressFamilyFilter::Any,
+            bool omit_user_agent = false);
 };
 
 } // namespace harbour

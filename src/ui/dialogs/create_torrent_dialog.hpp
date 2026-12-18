@@ -34,7 +34,7 @@ class CreateTorrentDialog {
 public:
     ~CreateTorrentDialog();
 
-    void Open();
+    void Open(const std::filesystem::path& prefill_source = {});
     void Close() noexcept;
     [[nodiscard]] bool IsOpen() const noexcept { return open_.load(); }
     [[nodiscard]] bool IsBuilding() const noexcept { return building_.load(); }

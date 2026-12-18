@@ -121,6 +121,7 @@ bool HarbourApp::Initialize(const StartupLaunchConfig& launch) {
         visible_cols_ = restored_ui.visible_cols;
         visible_cols_[1] = true;
         column_order_ = restored_ui.column_order;
+        search_history_ = restored_ui.search_history;
     }
 
     Win32Callbacks callbacks;
@@ -262,6 +263,9 @@ bool HarbourApp::Initialize(const StartupLaunchConfig& launch) {
     ResetCursorBlink();
 
     HandleIncomingArgs(launch.args);
+    if (active_settings.check_for_updates_on_startup) {
+        StartStartupUpdateCheck();
+    }
     window_.PostWake();
 
     RebuildLayout();
@@ -285,6 +289,10 @@ void HarbourApp::Shutdown() noexcept {
         SetSystemSleepInhibited(false);
         sleep_inhibited_ = false;
     }
+    if (startup_update_worker_.joinable()) {
+        startup_update_worker_.request_stop();
+        startup_update_worker_.join();
+    }
     SaveUiStateNow();
     CloseSecondaryHost(add_host_);
     CloseSecondaryHost(create_host_);
@@ -293,6 +301,7 @@ void HarbourApp::Shutdown() noexcept {
     CloseSecondaryHost(settings_host_);
     CloseSecondaryHost(remove_host_);
     CloseSecondaryHost(about_host_);
+    CloseSecondaryHost(update_host_);
     CloseSecondaryHost(stats_host_);
     CloseSecondaryHost(rss_host_);
     CloseSecondaryHost(search_host_);
@@ -746,6 +755,10 @@ void HarbourApp::ApplyTheme(bool dark) {
         about_host_.window.SetDarkTitleBar(dark_theme_);
         about_host_.window.RequestRedraw();
     }
+    if (update_host_.active) {
+        update_host_.window.SetDarkTitleBar(dark_theme_);
+        update_host_.window.RequestRedraw();
+    }
     if (rss_host_.active) {
         rss_host_.window.SetDarkTitleBar(dark_theme_);
         rss_host_.window.RequestRedraw();
@@ -788,6 +801,7 @@ void HarbourApp::SaveUiStateNow() const noexcept {
     state.visible_cols = visible_cols_;
     state.visible_cols[1] = true;
     state.column_order = column_order_;
+    state.search_history = search_history_;
     (void)SaveUiStateAtomic(ui_state_path_, state);
 }
 

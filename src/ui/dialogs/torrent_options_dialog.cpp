@@ -58,11 +58,11 @@ constexpr std::array<std::string_view, 3> kOptionTabs{"Limits & Peer", "Trackers
 
 } // namespace
 
-void TorrentOptionsDialog::Open(const TorrentSnapshot& snap) {
+void TorrentOptionsDialog::Open(const TorrentSnapshot& snap, Tab initial_tab) {
     is_batch_ = false;
     batch_ids_.clear();
     torrent_id_ = snap.id;
-    active_tab_ = Tab::Limits;
+    active_tab_ = initial_tab;
 
     dl_input_.SetText(std::to_string(snap.download_limit_bps / 1024ULL));
     dl_input_.placeholder = "0";
@@ -106,7 +106,8 @@ void TorrentOptionsDialog::Open(const TorrentSnapshot& snap) {
         a.Snap(0.0F);
     }
     tab_indicator_anim_.Snap(TabBarActiveIndicatorX(SkRect::MakeXYWH(20.0F, 12.0F, 520.0F, 34.0F),
-                                                    kOptionTabs.size(), 0U));
+                                                    kOptionTabs.size(),
+                                                    static_cast<std::size_t>(active_tab_)));
     open_ = true;
 }
 
@@ -172,7 +173,8 @@ void TorrentOptionsDialog::OpenBatch(std::span<const TorrentSnapshot* const> sna
         a.Snap(0.0F);
     }
     tab_indicator_anim_.Snap(TabBarActiveIndicatorX(SkRect::MakeXYWH(20.0F, 12.0F, 520.0F, 34.0F),
-                                                    kOptionTabs.size(), 0U));
+                                                    kOptionTabs.size(),
+                                                    static_cast<std::size_t>(active_tab_)));
     open_ = true;
 }
 
@@ -193,31 +195,28 @@ void TorrentOptionsDialog::Draw(SkCanvas* canvas, float win_w, float win_h,
         return;
     }
     canvas->clear(ToSkColor(palette.bg_surface));
-    const SkRect body = ToSkRect(ComputeDialogBodyRect(win_w, win_h));
 
-    constexpr float kTabH = 26.0F;
-    constexpr std::array<float, 3> kTabWidths{132.0F, 98.0F, 102.0F};
+    constexpr float kTabH = 34.0F;
+    const SkRect tab_bar = SkRect::MakeXYWH(0.0F, 0.0F, win_w, kTabH);
+    SkPaint tab_bg;
+    tab_bg.setColor(ToSkColor(palette.bg_canvas));
+    canvas->drawRect(tab_bar, tab_bg);
+    SkPaint tab_sep;
+    tab_sep.setColor(ToSkColor(palette.border_subtle));
+    canvas->drawLine(0.0F, kTabH - 0.5F, win_w, kTabH - 0.5F, tab_sep);
+
+    constexpr std::array<float, 3> kTabWidths{144.0F, 118.0F, 122.0F};
     constexpr std::array<IconId, 3> kTabIcons{IconId::SpeedLimit, IconId::Globe, IconId::Network};
     const std::size_t visible_tabs = is_batch_ ? 1U : 3U;
-    float tx = body.left();
+    float tx = 0.0F;
     for (std::size_t i = 0; i < 3; ++i) {
         if (i < visible_tabs) {
-            tab_rects_[i] = SkRect::MakeXYWH(tx, body.top(), kTabWidths[i], kTabH);
-            tx += kTabWidths[i] + 3.0F;
+            tab_rects_[i] = SkRect::MakeXYWH(tx, 0.0F, kTabWidths[i], kTabH);
+            tx += kTabWidths[i];
         } else {
             tab_rects_[i] = SkRect::MakeEmpty();
         }
     }
-
-    const SkRect panel_rect =
-        SkRect::MakeLTRB(body.left(), body.top() + kTabH, body.right(), body.bottom());
-    SkPaint panel_border;
-    panel_border.setStyle(SkPaint::kStroke_Style);
-    panel_border.setStrokeWidth(1.0F);
-    panel_border.setColor(ToSkColor(palette.border_subtle));
-    canvas->drawRect(SkRect::MakeLTRB(panel_rect.left() + 0.5F, panel_rect.top() + 0.5F,
-                                      panel_rect.right() - 0.5F, panel_rect.bottom() - 0.5F),
-                     panel_border);
 
     const std::size_t tab_idx = static_cast<std::size_t>(active_tab_);
     for (std::size_t i = 0; i < visible_tabs; ++i) {
@@ -242,8 +241,9 @@ void TorrentOptionsDialog::Draw(SkCanvas* canvas, float win_w, float win_h,
     remove_webseed_btn_ = SkRect::MakeEmpty();
     list_rect_ = SkRect::MakeEmpty();
 
-    const SkRect inner = SkRect::MakeLTRB(panel_rect.left() + 12.0F, panel_rect.top() + 12.0F,
-                                          panel_rect.right() - 12.0F, panel_rect.bottom() - 12.0F);
+    const float pad = DialogMetrics::kMargin;
+    const SkRect inner =
+        SkRect::MakeLTRB(pad, kTabH + pad, win_w - pad, win_h - DialogMetrics::kFooterH - pad);
     input_font_ = fonts.body;
 
     if (active_tab_ == Tab::Limits) {
@@ -517,7 +517,23 @@ bool TorrentOptionsDialog::OnMouseDown(float x, float y) {
         return true;
     }
     if (add_tracker_btn_.contains(x, y) && !tracker_input_.text.empty()) {
-        trackers_.push_back(tracker_input_.text);
+        std::string_view sv = tracker_input_.text;
+        while (!sv.empty()) {
+            const auto pos = sv.find_first_not_of(" \t\r\n,;");
+            if (pos == std::string_view::npos) {
+                break;
+            }
+            sv.remove_prefix(pos);
+            const auto end = sv.find_first_of(" \t\r\n,;");
+            const std::string_view tok = (end == std::string_view::npos) ? sv : sv.substr(0U, end);
+            if (!tok.empty() && std::ranges::find(trackers_, tok) == trackers_.end()) {
+                trackers_.emplace_back(tok);
+            }
+            if (end == std::string_view::npos) {
+                break;
+            }
+            sv.remove_prefix(end);
+        }
         tracker_input_.SetText({});
         error_text_.clear();
         return true;

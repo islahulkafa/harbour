@@ -94,6 +94,23 @@ struct RssPersistedState {
 [[nodiscard]] std::optional<std::string> ExtractEpisodeId(std::string_view title);
 [[nodiscard]] bool MatchesRssRule(const RssRule& rule, std::string_view feed_url,
                                   const RssArticle& article);
+
+struct RssRulePreviewMatch {
+    std::string feed_name;
+    std::string title;
+    bool downloaded{false};
+
+    [[nodiscard]] bool operator==(const RssRulePreviewMatch&) const = default;
+};
+
+struct RssRulePreviewResult {
+    std::vector<RssRulePreviewMatch> matches;
+    std::size_t total_evaluated{0};
+    std::string regex_error;
+};
+
+[[nodiscard]] RssRulePreviewResult EvaluateRssRulePreview(const RssRule& draft,
+                                                          std::span<const RssFeedSnapshot> feeds);
 [[nodiscard]] std::vector<std::byte> EncodeRssState(const RssPersistedState& state);
 [[nodiscard]] Result<RssPersistedState> DecodeRssState(std::span<const std::byte> data);
 

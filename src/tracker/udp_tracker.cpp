@@ -6,6 +6,7 @@
 #include <functional>
 
 #include "crypto/random.hpp"
+#include "net/socks5.hpp"
 #include "platform/endpoint.hpp"
 #include "platform/poller.hpp"
 #include "platform/socket.hpp"
@@ -221,9 +222,11 @@ namespace {
 
 template <typename Fn>
 auto ExecuteUdpExchange(std::string_view url, std::chrono::milliseconds timeout,
-                        const BindConfig* bind_cfg, AddressFamilyFilter family_filter, Fn&& fn)
+                        const BindConfig* bind_cfg, const ProxySettings* proxy,
+                        AddressFamilyFilter family_filter, Fn&& fn)
     -> decltype(fn(
-        std::uint64_t{}, Endpoint{}, std::declval<NativeSocket&>(),
+        std::uint64_t{}, Endpoint{},
+        std::declval<const std::function<Result<void>(std::span<const std::byte>)>&>(),
         std::declval<const std::function<Result<std::size_t>(std::span<std::byte>)>&>())) {
     if (bind_cfg != nullptr && bind_cfg->IsBlocked()) {
         return MakeError(ErrorCode::NetworkError, "UDP tracker halted by interface kill-switch");
@@ -231,6 +234,16 @@ auto ExecuteUdpExchange(std::string_view url, std::chrono::milliseconds timeout,
     auto parsed = ParseUrl(url);
     if (!parsed || parsed->scheme != "udp") {
         return MakeError(ErrorCode::InvalidArgument, "Invalid UDP tracker URL");
+    }
+
+    const bool use_socks5 = proxy != nullptr && proxy->enabled && proxy->type == ProxyType::Socks5;
+    std::optional<Socks5UdpAssociation> assoc;
+    if (use_socks5) {
+        auto a = Socks5UdpAssociateBlocking(*proxy, timeout);
+        if (!a) {
+            return std::unexpected(a.error());
+        }
+        assoc = std::move(*a);
     }
 
     auto endpoints = ResolveHost(parsed->host, parsed->port);
@@ -246,7 +259,7 @@ auto ExecuteUdpExchange(std::string_view url, std::chrono::milliseconds timeout,
         if (family_filter == AddressFamilyFilter::Ipv6Only && ep.ip.IsV4()) {
             continue;
         }
-        if (bind_cfg != nullptr && bind_cfg->restricted &&
+        if (!use_socks5 && bind_cfg != nullptr && bind_cfg->restricted &&
             !bind_cfg->ForFamily(ep.ip.IsV6()).has_value()) {
             continue;
         }
@@ -263,14 +276,15 @@ auto ExecuteUdpExchange(std::string_view url, std::chrono::milliseconds timeout,
                          "No UDP tracker endpoint matches bound interface IP family");
     }
 
-    auto sock = NativeSocket::CreateUdp(target->ip.IsV6());
+    const bool use_v6_sock = use_socks5 ? assoc->relay_endpoint.ip.IsV6() : target->ip.IsV6();
+    auto sock = NativeSocket::CreateUdp(use_v6_sock);
     if (!sock) {
         return std::unexpected(sock.error());
     }
     if (auto r = sock->SetNonBlocking(true); !r) {
         return std::unexpected(r.error());
     }
-    if (bind_cfg != nullptr && bind_cfg->restricted) {
+    if (!use_socks5 && bind_cfg != nullptr && bind_cfg->restricted) {
         const auto bind_ip = bind_cfg->ForFamily(target->ip.IsV6());
         if (!bind_ip.has_value()) {
             return MakeError(ErrorCode::NetworkError,
@@ -286,6 +300,26 @@ auto ExecuteUdpExchange(std::string_view url, std::chrono::milliseconds timeout,
     }
 
     const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const std::function<Result<void>(std::span<const std::byte>)> send_packet =
+        [&](std::span<const std::byte> payload) -> Result<void> {
+        if (use_socks5) {
+            auto wrapped = EncodeSocks5UdpDatagram(*target, payload);
+            if (!wrapped) {
+                return std::unexpected(wrapped.error());
+            }
+            auto s = sock->SendTo(*wrapped, assoc->relay_endpoint);
+            if (!s) {
+                return std::unexpected(s.error());
+            }
+            return {};
+        }
+        auto s = sock->SendTo(payload, *target);
+        if (!s) {
+            return std::unexpected(s.error());
+        }
+        return {};
+    };
+
     const std::function<Result<std::size_t>(std::span<std::byte>)> wait_recv =
         [&](std::span<std::byte> buf) -> Result<std::size_t> {
         const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -296,6 +330,24 @@ auto ExecuteUdpExchange(std::string_view url, std::chrono::milliseconds timeout,
         auto ev = poller->Poll(rem);
         if (!ev || ev->empty()) {
             return MakeError(ErrorCode::Timeout, "UDP tracker poll timed out");
+        }
+        if (use_socks5) {
+            std::array<std::byte, 4608> raw_buf{};
+            auto rec = sock->RecvFrom(raw_buf);
+            if (!rec) {
+                return std::unexpected(rec.error());
+            }
+            if (!rec->has_value()) {
+                return MakeError(ErrorCode::Timeout, "UDP tracker no datagram");
+            }
+            auto unwrapped =
+                ParseSocks5UdpDatagram(std::span<const std::byte>(raw_buf.data(), (*rec)->first));
+            if (!unwrapped) {
+                return std::unexpected(unwrapped.error());
+            }
+            const std::size_t copy_len = std::min(buf.size(), unwrapped->second.size());
+            std::memcpy(buf.data(), unwrapped->second.data(), copy_len);
+            return copy_len;
         }
         auto rec = sock->RecvFrom(buf);
         if (!rec) {
@@ -309,7 +361,7 @@ auto ExecuteUdpExchange(std::string_view url, std::chrono::milliseconds timeout,
 
     const std::uint32_t conn_tx = RandomTxId();
     const auto conn_req = UdpTrackerCodec::BuildConnectRequest(conn_tx);
-    if (auto s = sock->SendTo(conn_req, *target); !s) {
+    if (auto s = send_packet(conn_req); !s) {
         return std::unexpected(s.error());
     }
 
@@ -323,23 +375,24 @@ auto ExecuteUdpExchange(std::string_view url, std::chrono::milliseconds timeout,
     if (!conn_id) {
         return std::unexpected(conn_id.error());
     }
-    return fn(*conn_id, *target, *sock, wait_recv);
+    return fn(*conn_id, *target, send_packet, wait_recv);
 }
 
 } // namespace
 
 Result<TrackerResponse> AnnounceUdpTracker(std::string_view url, const TrackerAnnounceRequest& req,
                                            std::chrono::milliseconds timeout,
-                                           const BindConfig* bind_cfg) {
+                                           const BindConfig* bind_cfg, const ProxySettings* proxy) {
     auto single_udp = [&](AddressFamilyFilter fam) -> Result<TrackerResponse> {
         return ExecuteUdpExchange(
-            url, timeout, bind_cfg, fam,
-            [&](std::uint64_t conn_id, const Endpoint& target, NativeSocket& sock,
+            url, timeout, bind_cfg, proxy, fam,
+            [&](std::uint64_t conn_id, const Endpoint& target,
+                const std::function<Result<void>(std::span<const std::byte>)>& send_packet,
                 const std::function<Result<std::size_t>(std::span<std::byte>)>& wait_recv)
                 -> Result<TrackerResponse> {
                 const std::uint32_t ann_tx = RandomTxId();
                 const auto ann_req = UdpTrackerCodec::BuildAnnounceRequest(conn_id, ann_tx, req);
-                if (auto s = sock.SendTo(ann_req, target); !s) {
+                if (auto s = send_packet(ann_req); !s) {
                     return std::unexpected(s.error());
                 }
                 std::array<std::byte, 4096> recv_buf{};
@@ -391,16 +444,18 @@ Result<TrackerResponse> AnnounceUdpTracker(std::string_view url, const TrackerAn
 
 Result<TrackerScrapeStats> ScrapeUdpTracker(std::string_view url, const InfoHash& info_hash,
                                             std::chrono::milliseconds timeout,
-                                            const BindConfig* bind_cfg) {
+                                            const BindConfig* bind_cfg,
+                                            const ProxySettings* proxy) {
     return ExecuteUdpExchange(
-        url, timeout, bind_cfg, AddressFamilyFilter::Any,
-        [&](std::uint64_t conn_id, const Endpoint& target, NativeSocket& sock,
+        url, timeout, bind_cfg, proxy, AddressFamilyFilter::Any,
+        [&](std::uint64_t conn_id, const Endpoint&,
+            const std::function<Result<void>(std::span<const std::byte>)>& send_packet,
             const std::function<Result<std::size_t>(std::span<std::byte>)>& wait_recv)
             -> Result<TrackerScrapeStats> {
             const std::uint32_t scrape_tx = RandomTxId();
             const std::array<InfoHash, 1> hashes{info_hash};
             const auto scrape_req = UdpTrackerCodec::BuildScrapeRequest(conn_id, scrape_tx, hashes);
-            if (auto s = sock.SendTo(scrape_req, target); !s) {
+            if (auto s = send_packet(scrape_req); !s) {
                 return std::unexpected(s.error());
             }
             std::array<std::byte, 4096> recv_buf{};

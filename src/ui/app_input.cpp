@@ -199,6 +199,7 @@ void HarbourApp::UpdateMainCursor() {
     }
     if (filter_by_btn_rect_.contains(mouse_x_, mouse_y_) ||
         status_alt_btn_rect_.contains(mouse_x_, mouse_y_) ||
+        status_update_btn_rect_.contains(mouse_x_, mouse_y_) ||
         (post_dl_sm_.IsCountdownActive() && (post_dl_exec_btn_.contains(mouse_x_, mouse_y_) ||
                                              post_dl_cancel_btn_.contains(mouse_x_, mouse_y_)))) {
         window_.SetCursorShape(CursorShape::Hand);
@@ -298,7 +299,8 @@ void HarbourApp::UpdateMainCursor() {
             window_.SetCursorShape(CursorShape::Hand);
             return;
         }
-        if (inspector_tab_ == InspectorTab::Peers || inspector_tab_ == InspectorTab::Trackers) {
+        if (inspector_tab_ == InspectorTab::Peers || inspector_tab_ == InspectorTab::Trackers ||
+            inspector_tab_ == InspectorTab::HttpSources) {
             for (const auto& r : inspector_col_rects_) {
                 if (r.contains(mouse_x_, mouse_y_)) {
                     window_.SetCursorShape(CursorShape::Hand);
@@ -591,6 +593,16 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
         if (status_alt_btn_rect_.contains(x, y) && session_) {
             const bool cur_alt = snapshot_ && snapshot_->alt_speed_active;
             session_->SetAltSpeedEnabled(!cur_alt);
+            window_.RequestRedraw();
+            return;
+        }
+        if (status_update_btn_rect_.contains(x, y)) {
+            std::optional<GitHubReleaseInfo> cached;
+            {
+                std::scoped_lock lock(startup_update_mutex_);
+                cached = available_update_;
+            }
+            OpenUpdateWindow(std::move(cached));
             window_.RequestRedraw();
             return;
         }
@@ -913,6 +925,102 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
     }
 
     if (btn == MouseButton::Right && inspector_scroll_rect_.contains(x, y) &&
+        inspector_tab_ == InspectorTab::Trackers && snapshot_ &&
+        PrimarySelectedTorrent(*snapshot_) != nullptr) {
+        const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_);
+        context_tracker_url_.clear();
+        for (const auto& tr : tracker_row_rects_) {
+            if (tr.rect.contains(x, y)) {
+                context_tracker_url_ = tr.name;
+                break;
+            }
+        }
+        const float dpi = std::max(1.0F, window_.DpiScale());
+        const float logical_w = static_cast<float>(backend_.Width()) / dpi;
+        const float logical_h = static_cast<float>(backend_.Height()) / dpi;
+        context_menu_items_.clear();
+        if (!context_tracker_url_.empty()) {
+            context_menu_items_.push_back(ContextMenuItem::Action(
+                "Copy Tracker URL", static_cast<int>(ContextAction::CopyTrackerUrl), IconId::Copy));
+        }
+        if (!sel->trackers.empty()) {
+            context_menu_items_.push_back(ContextMenuItem::Action(
+                "Copy All Tracker URLs", static_cast<int>(ContextAction::CopyAllTrackerUrls),
+                IconId::Copy));
+        }
+        if (!context_menu_items_.empty()) {
+            context_menu_items_.push_back(ContextMenuItem::Separator());
+        }
+        context_menu_items_.push_back(ContextMenuItem::Action(
+            "Force Reannounce", static_cast<int>(ContextAction::ForceReannounce),
+            IconId::Activity));
+        context_menu_items_.push_back(ContextMenuItem::Action(
+            "Scrape Trackers", static_cast<int>(ContextAction::ForceScrape), IconId::Globe));
+        context_menu_items_.push_back(ContextMenuItem::Separator());
+        context_menu_items_.push_back(ContextMenuItem::Action(
+            "Add / Edit Trackers...", static_cast<int>(ContextAction::EditTrackers),
+            IconId::Settings));
+        if (!context_tracker_url_.empty()) {
+            context_menu_items_.push_back(ContextMenuItem::Action(
+                "Remove Tracker", static_cast<int>(ContextAction::RemoveTracker), IconId::Trash,
+                true));
+        }
+        context_menu_scroll_y_ = 0.0F;
+        LayoutContextMenu(context_menu_items_, context_menu_rect_, x, y, logical_w, logical_h,
+                          font_body_, 210.0F, &context_menu_content_h_);
+        context_menu_open_ = true;
+        context_menu_reveal_.Snap(0.0F);
+        context_menu_reveal_.SetTarget(1.0F);
+        window_.RequestRedraw();
+        return;
+    }
+
+    if (btn == MouseButton::Right && inspector_scroll_rect_.contains(x, y) &&
+        inspector_tab_ == InspectorTab::HttpSources && snapshot_ &&
+        PrimarySelectedTorrent(*snapshot_) != nullptr) {
+        const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_);
+        context_webseed_url_.clear();
+        for (const auto& ws : webseed_row_rects_) {
+            if (ws.rect.contains(x, y)) {
+                context_webseed_url_ = ws.name;
+                break;
+            }
+        }
+        const float dpi = std::max(1.0F, window_.DpiScale());
+        const float logical_w = static_cast<float>(backend_.Width()) / dpi;
+        const float logical_h = static_cast<float>(backend_.Height()) / dpi;
+        context_menu_items_.clear();
+        if (!context_webseed_url_.empty()) {
+            context_menu_items_.push_back(ContextMenuItem::Action(
+                "Copy URL", static_cast<int>(ContextAction::CopyWebSeedUrl), IconId::Copy));
+        }
+        if (!sel->web_seeds.empty()) {
+            context_menu_items_.push_back(ContextMenuItem::Action(
+                "Copy All URLs", static_cast<int>(ContextAction::CopyAllWebSeedUrls),
+                IconId::Copy));
+        }
+        if (!context_menu_items_.empty()) {
+            context_menu_items_.push_back(ContextMenuItem::Separator());
+        }
+        context_menu_items_.push_back(ContextMenuItem::Action(
+            "Add / Edit HTTP Sources...", static_cast<int>(ContextAction::EditWebSeeds),
+            IconId::Settings));
+        if (!context_webseed_url_.empty()) {
+            context_menu_items_.push_back(ContextMenuItem::Action(
+                "Remove HTTP Source", static_cast<int>(ContextAction::RemoveWebSeed), IconId::Trash,
+                true));
+        }
+        context_menu_scroll_y_ = 0.0F;
+        LayoutContextMenu(context_menu_items_, context_menu_rect_, x, y, logical_w, logical_h,
+                          font_body_, 210.0F, &context_menu_content_h_);
+        context_menu_open_ = true;
+        context_menu_reveal_.Snap(0.0F);
+        context_menu_reveal_.SetTarget(1.0F);
+        window_.RequestRedraw();
+        return;
+    }
+
+    if (btn == MouseButton::Right && inspector_scroll_rect_.contains(x, y) &&
         inspector_tab_ == InspectorTab::Peers) {
         for (const auto& pr : peer_row_rects_) {
             if (pr.rect.contains(x, y)) {
@@ -1114,6 +1222,22 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
                             tracker_sort_col_ = col;
                             tracker_sort_asc_ = (col != TrackerSortColumn::Seeds &&
                                                  col != TrackerSortColumn::Completed);
+                        }
+                        inspector_scroll_.offset_y = 0.0F;
+                        window_.RequestRedraw();
+                        return;
+                    }
+                }
+            }
+            if (inspector_tab_ == InspectorTab::HttpSources) {
+                for (std::size_t c = 0U; c < inspector_col_rects_.size() && c < 3U; ++c) {
+                    if (inspector_col_rects_[c].contains(x, y)) {
+                        const auto col = static_cast<WebSeedSortColumn>(c);
+                        if (webseed_sort_col_ == col) {
+                            webseed_sort_asc_ = !webseed_sort_asc_;
+                        } else {
+                            webseed_sort_col_ = col;
+                            webseed_sort_asc_ = (col != WebSeedSortColumn::DownSpeed);
                         }
                         inspector_scroll_.offset_y = 0.0F;
                         window_.RequestRedraw();
@@ -1637,10 +1761,16 @@ void HarbourApp::OnChar(std::uint32_t codepoint) {
 
 void HarbourApp::OnDropFiles(std::vector<std::filesystem::path> paths) {
     window_.ShowAndRestore();
-    for (const auto& p : paths) {
-        if (HasTorrentExtension(p)) {
-            OpenTorrentFromPath(p);
+    const auto classified = ClassifyDroppedPaths(paths);
+    if (!classified.torrent_files.empty()) {
+        for (const auto& p : classified.torrent_files) {
+            pending_torrent_drops_.push_back(p);
         }
+        if (!add_dialog_.IsOpen()) {
+            OpenNextQueuedTorrentDrop();
+        }
+    } else if (classified.create_source.has_value()) {
+        OpenCreateTorrentWindow(*classified.create_source);
     }
     window_.RequestRedraw();
 }

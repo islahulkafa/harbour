@@ -48,7 +48,8 @@ public:
     void UnregisterTorrent(TorrentId id);
     void UpdateNetworkConfig(ProxySettings proxy, std::shared_ptr<const IpFilter> ip_filter,
                              bool filter_trackers, BindConfig bind_cfg = {},
-                             std::optional<std::string> ipv6_hint = std::nullopt);
+                             std::optional<std::string> ipv6_hint = std::nullopt,
+                             bool anonymous_mode = false);
     void RequestAnnounce(TorrentId id, TrackerAnnounceRequest req,
                          std::chrono::milliseconds timeout = std::chrono::milliseconds(5000));
     void RequestAnnounceUrl(TorrentId id, std::string url, TrackerAnnounceRequest req,
@@ -75,18 +76,19 @@ private:
     AnnounceSingleUrl(const std::string& url, const TrackerAnnounceRequest& req,
                       std::chrono::milliseconds timeout, const ProxySettings& proxy,
                       const std::shared_ptr<const IpFilter>& ip_filter, bool filter_trackers,
-                      const BindConfig& bind_cfg);
+                      const BindConfig& bind_cfg, bool anonymous_mode);
     [[nodiscard]] Result<TrackerScrapeStats>
     ScrapeSingleUrl(const std::string& url, const InfoHash& info_hash,
                     std::chrono::milliseconds timeout, const ProxySettings& proxy,
                     const std::shared_ptr<const IpFilter>& ip_filter, bool filter_trackers,
-                    const BindConfig& bind_cfg);
+                    const BindConfig& bind_cfg, bool anonymous_mode);
 
     WakeCallback wake_callback_;
     std::mutex config_mutex_;
     ProxySettings proxy_{};
     std::shared_ptr<const IpFilter> ip_filter_;
     bool filter_trackers_{false};
+    bool anonymous_mode_{false};
     BindConfig bind_cfg_{};
     std::optional<std::string> ipv6_hint_;
     std::mutex tiers_mutex_;

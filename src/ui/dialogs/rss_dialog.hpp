@@ -101,6 +101,7 @@ private:
     ScrollState feeds_scroll_;
     ScrollState articles_scroll_;
     ScrollState rules_scroll_;
+    ScrollState preview_scroll_;
 
     TextInputState rule_name_input_;
     TextInputState must_contain_input_;
@@ -140,6 +141,7 @@ private:
     SkRect save_path_rect_{};
     SkRect browse_path_btn_{};
     SkRect save_rule_btn_{};
+    SkRect preview_list_rect_{};
 
     std::vector<SkRect> feed_row_rects_;
     std::vector<std::string> feed_row_urls_;

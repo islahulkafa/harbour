@@ -328,11 +328,19 @@ void Session::ProcessCommands() {
                 SaveTorrentFiles(*it->second);
             }
         } else if (auto* c = std::get_if<CmdUpdateSettings>(&cmd)) {
+            bool anon_changed = false;
             {
                 std::scoped_lock lock(settings_mutex_);
+                anon_changed = (settings_.anonymous_mode != c->settings.anonymous_mode);
                 settings_ = std::move(c->settings);
             }
+            if (anon_changed) {
+                RegeneratePeerId();
+            }
             for (auto& [_, ts] : torrents_) {
+                if (anon_changed) {
+                    ts->SetLocalPeerId(local_peer_id_);
+                }
                 if (ts->IsAutoTmm()) {
                     RelocateAutoTmmTorrent(*ts);
                 }

@@ -36,6 +36,7 @@ void SettingsDialog::Open(const SessionSettings& current, bool associations_regi
     auto_start_ = auto_start;
     auto_start_anim_.Snap(auto_start ? 1.0F : 0.0F);
     clipboard_anim_.Snap(current.clipboard_magnet_watcher ? 1.0F : 0.0F);
+    check_updates_anim_.Snap(current.check_for_updates_on_startup ? 1.0F : 0.0F);
     associations_registered_ = associations_registered;
     ip_filter_rules_ = ip_filter_rules;
     active_tab_ = Tab::General;
@@ -122,6 +123,7 @@ void SettingsDialog::Open(const SessionSettings& current, bool associations_regi
     upnp_anim_.Snap(draft_.enable_port_mapping ? 1.0F : 0.0F);
     proxy_enabled_anim_.Snap(draft_.proxy.enabled ? 1.0F : 0.0F);
     proxy_leak_anim_.Snap(draft_.proxy.strict_leak_guard ? 1.0F : 0.0F);
+    anonymous_mode_anim_.Snap(draft_.anonymous_mode ? 1.0F : 0.0F);
     ip_filter_enabled_anim_.Snap(draft_.ip_filter.enabled ? 1.0F : 0.0F);
     ip_filter_trackers_anim_.Snap(draft_.ip_filter.filter_trackers ? 1.0F : 0.0F);
     queue_enabled_anim_.Snap(draft_.queue.enabled ? 1.0F : 0.0F);
@@ -284,9 +286,11 @@ bool SettingsDialog::StepAnimation(float dt_sec, bool animations_enabled) noexce
     active |= notify_complete_anim_.Step(dt_sec, animations_enabled);
     active |= auto_start_anim_.Step(dt_sec, animations_enabled);
     active |= clipboard_anim_.Step(dt_sec, animations_enabled);
+    active |= check_updates_anim_.Step(dt_sec, animations_enabled);
     active |= prevent_sleep_anim_.Step(dt_sec, animations_enabled);
     active |= sched_enabled_anim_.Step(dt_sec, animations_enabled);
     active |= run_ext_cmd_anim_.Step(dt_sec, animations_enabled);
+    active |= anonymous_mode_anim_.Step(dt_sec, animations_enabled);
     return active;
 }
 
@@ -300,9 +304,10 @@ bool SettingsDialog::IsAnimating() const noexcept {
            ip_filter_trackers_anim_.IsActive() || queue_enabled_anim_.IsActive() ||
            use_inc_dir_anim_.IsActive() || append_hb_anim_.IsActive() ||
            auto_start_anim_.IsActive() || clipboard_anim_.IsActive() ||
-           notify_complete_anim_.IsActive() || prevent_sleep_anim_.IsActive() ||
-           default_auto_tmm_anim_.IsActive() || sched_enabled_anim_.IsActive() ||
-           run_ext_cmd_anim_.IsActive();
+           check_updates_anim_.IsActive() || notify_complete_anim_.IsActive() ||
+           prevent_sleep_anim_.IsActive() || default_auto_tmm_anim_.IsActive() ||
+           sched_enabled_anim_.IsActive() || run_ext_cmd_anim_.IsActive() ||
+           anonymous_mode_anim_.IsActive();
 }
 
 } // namespace harbour

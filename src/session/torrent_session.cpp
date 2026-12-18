@@ -32,6 +32,22 @@ void TorrentSession::EnterSeeding() noexcept {
     if (completed_unix_time_ == 0) {
         completed_unix_time_ = static_cast<std::int64_t>(std::time(nullptr));
     }
+    const bool local_upload_only = !picker_ || picker_->HaveWantedCount() > 0U;
+    if (!local_upload_only) {
+        return;
+    }
+    const auto close_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    for (const auto& [_, peer] : peers_) {
+        if (!peer || peer->State() != PeerState::Active) {
+            continue;
+        }
+        if (peer->RemoteHandshake().SupportsExtensions()) {
+            SendExtendedHandshake(*peer, 0U);
+        }
+        if (peer->peer_upload_only && !peer->seed_close_at.has_value()) {
+            peer->seed_close_at = close_at;
+        }
+    }
 }
 
 void TorrentSession::HandleStorageFailure(const Error& err) {
@@ -122,7 +138,8 @@ void TorrentSession::InitializeWithMeta(TorrentMeta meta, std::vector<FilePriori
     InitMissingPieceLayers();
     picker_ = std::make_unique<PiecePicker>(*meta_, initial_have, file_priorities_, sequential_,
                                             first_last_piece_priority_);
-    (void)disk_->RegisterTorrent(id_, *meta_, save_path_, file_priorities_, uses_incomplete_ext_);
+    (void)disk_->RegisterTorrent(id_, *meta_, save_path_, file_priorities_, uses_incomplete_ext_,
+                                 settings_->storage_staging.preallocate_files);
 
     if (web_seeds_.empty() && !meta_->web_seeds.empty()) {
         SetWebSeeds(meta_->web_seeds);
@@ -637,6 +654,12 @@ void TorrentSession::OnTick(std::chrono::steady_clock::time_point now, std::uint
             picker_->MarkPieceFailed(piece);
         }
     }
+    for (auto& [_, peer] : peers_) {
+        if (peer && peer->State() == PeerState::Active && peer->seed_close_at.has_value() &&
+            now >= *peer->seed_close_at) {
+            peer->SetState(PeerState::Closing);
+        }
+    }
 
     if (state_ != TorrentState::Checking) {
         if (!announced_started_) {
@@ -1019,23 +1042,23 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
         if (p_total > 0U && p->PeerHaveCount() == p_total) {
             ++snap.connected_seeds;
         }
-        snap.peers.push_back(
-            PeerSnapshot{.address = p->RemoteEndpoint().ToString(),
-                         .client = p->ClientName(),
-                         .download_bps = p->DownloadRateBps(),
-                         .upload_bps = p->UploadRateBps(),
-                         .progress = p_prog,
-                         .encrypted = p->IsEncrypted(),
-                         .is_ipv6 = p->RemoteEndpoint().ip.IsV6(),
-                         .transport = p->Transport(),
-                         .choked_by_peer = p->peer_choking,
-                         .choking_peer = p->am_choking,
-                         .am_interested = p->am_interested,
-                         .peer_interested = p->peer_interested,
-                         .incoming = p->IsIncoming(),
-                         .snubbed = p->snubbed,
-                         .supports_v2 = p->peer_supports_v2,
-                         .supports_holepunch = p->peer_ut_holepunch_id.has_value()});
+        snap.peers.push_back(PeerSnapshot{.address = p->RemoteEndpoint().ToString(),
+                                          .client = p->ClientName(),
+                                          .download_bps = p->DownloadRateBps(),
+                                          .upload_bps = p->UploadRateBps(),
+                                          .progress = p_prog,
+                                          .encrypted = p->IsEncrypted(),
+                                          .is_ipv6 = p->RemoteEndpoint().ip.IsV6(),
+                                          .transport = p->Transport(),
+                                          .choked_by_peer = p->peer_choking,
+                                          .choking_peer = p->am_choking,
+                                          .am_interested = p->am_interested,
+                                          .peer_interested = p->peer_interested,
+                                          .incoming = p->IsIncoming(),
+                                          .snubbed = p->snubbed,
+                                          .supports_v2 = p->peer_supports_v2,
+                                          .supports_holepunch = p->peer_ut_holepunch_id.has_value(),
+                                          .upload_only = p->peer_upload_only});
     }
 
     return snap;

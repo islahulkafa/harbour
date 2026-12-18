@@ -68,9 +68,8 @@ struct PieceVerifySpec {
     if (spec.kind == PieceVerifySpec::Kind::V2) {
         const auto real_span = piece_bytes.subspan(0, std::min(spec.real_len, piece_bytes.size()));
         auto blocks = ComputeBlockHashes(real_span);
-        const bool ok =
-            ComputePieceRootFromBlocks(blocks, spec.piece_length, spec.pad_to_piece_length) ==
-            spec.expected_v2;
+        const bool ok = ComputePieceRootFromBlocks(blocks, spec.piece_length,
+                                                   spec.pad_to_piece_length) == spec.expected_v2;
         if (!ok && out_block_hashes != nullptr) {
             *out_block_hashes = std::move(blocks);
         }
@@ -97,15 +96,41 @@ DiskManager::~DiskManager() noexcept {
 Result<void> DiskManager::RegisterTorrent(TorrentId id, TorrentMeta meta,
                                           std::filesystem::path save_path,
                                           std::vector<FilePriority> priorities,
-                                          bool use_incomplete_ext) {
+                                          bool use_incomplete_ext, bool preallocate_files) {
     if (priorities.empty()) {
         priorities.assign(meta.files.size(), FilePriority::Normal);
     }
     auto st = std::make_shared<TorrentStorage>(std::move(meta), std::move(save_path),
                                                std::move(priorities), cache_bytes_per_torrent_,
-                                               use_incomplete_ext);
-    std::scoped_lock lock(registry_mutex_);
-    torrents_.insert_or_assign(id, std::move(st));
+                                               use_incomplete_ext, preallocate_files);
+    {
+        std::scoped_lock lock(registry_mutex_);
+        torrents_.insert_or_assign(id, st);
+    }
+    if (preallocate_files) {
+        pool_.Enqueue([this, st = std::move(st)]() mutable {
+            const auto& files = st->mapper.Meta().files;
+            for (std::size_t i = 0; i < files.size(); ++i) {
+                const auto& f_entry = files[i];
+                if (f_entry.is_pad || f_entry.length == 0U) {
+                    continue;
+                }
+                if (i < st->priorities.size() && st->priorities[i] == FilePriority::Skip) {
+                    continue;
+                }
+                const auto full_path = ResolvePhysicalPath(*st, i, true);
+                auto f = NativeFile::OpenReadWrite(full_path, true);
+                if (!f) {
+                    continue;
+                }
+                const auto cur_sz = f->Size();
+                if (!cur_sz || *cur_sz < f_entry.length) {
+                    (void)f->Preallocate(f_entry.length);
+                }
+                st->files[i] = std::move(*f);
+            }
+        });
+    }
     return {};
 }
 
@@ -269,9 +294,16 @@ Result<void> DiskManager::WriteRangeToStorage(TorrentStorage& st, std::uint32_t 
                 if (!f) {
                     return std::unexpected(f.error());
                 }
-                (void)f->EnableSparse();
-                if (auto sl = f->SetLength(st.mapper.Meta().files[s.file_index].length); !sl) {
-                    return std::unexpected(sl.error());
+                if (st.preallocate_files) {
+                    if (auto pr = f->Preallocate(st.mapper.Meta().files[s.file_index].length);
+                        !pr) {
+                        return std::unexpected(pr.error());
+                    }
+                } else {
+                    (void)f->EnableSparse();
+                    if (auto sl = f->SetLength(st.mapper.Meta().files[s.file_index].length); !sl) {
+                        return std::unexpected(sl.error());
+                    }
                 }
                 st.files[s.file_index] = std::move(*f);
             }
@@ -388,8 +420,7 @@ Result<std::vector<std::byte>> DiskManager::AssemblePiece(TorrentStorage& st, st
             if (blk.offset > cursor || !blk.data || blk.data->empty()) {
                 break;
             }
-            const std::uint64_t blk_end =
-                static_cast<std::uint64_t>(blk.offset) + blk.data->size();
+            const std::uint64_t blk_end = static_cast<std::uint64_t>(blk.offset) + blk.data->size();
             if (blk_end <= cursor) {
                 continue;
             }
@@ -570,11 +601,9 @@ void DiskManager::AsyncComputePieceBlockHashes(TorrentId id, std::uint32_t piece
                 DiskBlockHashesResult{id, piece, request_tag, std::unexpected(bytes.error())});
             return;
         }
-        const PieceVerifySpec spec =
-            BuildPieceVerifySpec(st->mapper.Meta(), piece, bytes->size());
+        const PieceVerifySpec spec = BuildPieceVerifySpec(st->mapper.Meta(), piece, bytes->size());
         hash_pool_.Enqueue(
-            [this, id, piece, request_tag, real_len = spec.real_len,
-             raw = std::move(*bytes)]() {
+            [this, id, piece, request_tag, real_len = spec.real_len, raw = std::move(*bytes)]() {
                 const std::size_t len = std::min(real_len, raw.size());
                 PushCompletion(DiskBlockHashesResult{
                     id, piece, request_tag,
@@ -610,8 +639,7 @@ void DiskManager::AsyncCheckExistingData(TorrentId id) {
             if (!bytes.has_value()) {
                 continue;
             }
-            const PieceVerifySpec spec =
-                BuildPieceVerifySpec(st->mapper.Meta(), p, bytes->size());
+            const PieceVerifySpec spec = BuildPieceVerifySpec(st->mapper.Meta(), p, bytes->size());
             {
                 std::unique_lock lk(check_mu);
                 check_cv.wait(lk, [&]() { return in_flight < kMaxInFlightHashes; });
@@ -859,8 +887,7 @@ void DiskManager::AsyncRenameFile(TorrentId id, std::size_t file_index,
         }
 
         if (auto wr = FlushBlocksCoalesced(*st, st->cache.DrainDirty()); !wr) {
-            PushCompletion(
-                DiskRenameFileResult{id, file_index, std::move(dst_rel), wr.error()});
+            PushCompletion(DiskRenameFileResult{id, file_index, std::move(dst_rel), wr.error()});
             return;
         }
 

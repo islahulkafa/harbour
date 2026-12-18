@@ -334,6 +334,7 @@ private:
     [[nodiscard]] std::vector<NetworkInterfaceInfo> EnumerateCurrentInterfaces() const;
     bool EvaluateBindInterface();
     [[nodiscard]] Result<void> RebuildTcpListeners();
+    void RegeneratePeerId();
     void ApplyNetworkSettings(bool force_rebind_sockets = false);
     void ApplyEffectiveRateLimits();
     void WireTorrentCallbacks(TorrentSession& ts);

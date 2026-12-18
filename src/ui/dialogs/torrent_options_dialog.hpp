@@ -41,7 +41,9 @@ struct TorrentOptionsSubmission {
 
 class TorrentOptionsDialog {
 public:
-    void Open(const TorrentSnapshot& snap);
+    enum class Tab : std::size_t { Limits = 0, Trackers = 1, WebSeeds = 2 };
+
+    void Open(const TorrentSnapshot& snap, Tab initial_tab = Tab::Limits);
     void OpenBatch(std::span<const TorrentSnapshot* const> snaps);
     void Close() noexcept { open_ = false; }
     [[nodiscard]] bool IsOpen() const noexcept { return open_; }
@@ -71,8 +73,6 @@ public:
     [[nodiscard]] std::optional<TorrentOptionsSubmission> TakeSubmission();
 
 private:
-    enum class Tab : std::size_t { Limits = 0, Trackers = 1, WebSeeds = 2 };
-
     void BlurAll() noexcept;
     void TrySave(bool close_after);
     TextInputState* FocusedInput() noexcept;

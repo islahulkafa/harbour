@@ -866,6 +866,9 @@ std::string FormatPeerFlags(const PeerFlagsInput& p) {
     if (p.supports_holepunch) {
         flags.push_back('H');
     }
+    if (p.upload_only) {
+        flags.push_back('O');
+    }
     return flags.empty() ? std::string("-") : flags;
 }
 
@@ -894,6 +897,9 @@ std::string DescribePeerFlags(const PeerFlagsInput& p) {
     }
     if (p.supports_holepunch) {
         parts.push_back("H: Holepunch (BEP 55)");
+    }
+    if (p.upload_only) {
+        parts.push_back("O: Upload only (BEP 21)");
     }
     if (parts.empty()) {
         return "Idle peer connection";

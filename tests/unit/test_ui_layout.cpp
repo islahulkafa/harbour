@@ -12,6 +12,7 @@
 #include "ui/layout/table_model.hpp"
 #include "ui/layout/theme.hpp"
 #include "ui/layout/ui_state.hpp"
+#include "ui/layout/update_checker.hpp"
 #include "ui/layout/widget_state.hpp"
 #include "ui/layout/yoga_node.hpp"
 
@@ -654,13 +655,15 @@ TEST(UiLayoutTest, FormatsPeerFlagsTooltipAndShareRatio) {
         .snubbed = false,
         .supports_v2 = true,
         .supports_holepunch = true,
+        .upload_only = true,
     };
-    EXPECT_EQ(harbour::FormatPeerFlags(full), "DuEPI2H");
+    EXPECT_EQ(harbour::FormatPeerFlags(full), "DuEPI2HO");
     const std::string tip = harbour::DescribePeerFlags(full);
     EXPECT_NE(tip.find("D: Downloading"), std::string::npos);
     EXPECT_NE(tip.find("u: Peer interested (choked)"), std::string::npos);
     EXPECT_NE(tip.find("P: uTP"), std::string::npos);
     EXPECT_NE(tip.find("H: Holepunch"), std::string::npos);
+    EXPECT_NE(tip.find("O: Upload only"), std::string::npos);
 
     EXPECT_EQ(harbour::FormatShareRatio(0ULL, 0ULL), "0.00");
     EXPECT_EQ(harbour::FormatShareRatio(1024ULL, 0ULL), "inf");
@@ -980,6 +983,18 @@ TEST(UiLayoutTest, SortsPeerAndTrackerIndicesDeterministically) {
               (std::vector<std::size_t>{0U, 1U, 2U}));
     EXPECT_EQ(harbour::SortTrackerIndices(trackers, harbour::TrackerSortColumn::Seeds, false),
               (std::vector<std::size_t>{1U, 2U, 0U}));
+
+    const std::array<harbour::WebSeedSnapshot, 3> web_seeds{{
+        {.url = "https://b.cdn.test/file", .status = "Idle", .download_bps = 50.0},
+        {.url = "https://a.cdn.test/file", .status = "Active", .download_bps = 400.0},
+        {.url = "https://c.cdn.test/file", .status = "Backoff", .download_bps = 150.0},
+    }};
+    EXPECT_EQ(harbour::SortWebSeedIndices(web_seeds, harbour::WebSeedSortColumn::Url, true),
+              (std::vector<std::size_t>{1U, 0U, 2U}));
+    EXPECT_EQ(harbour::SortWebSeedIndices(web_seeds, harbour::WebSeedSortColumn::Status, true),
+              (std::vector<std::size_t>{1U, 2U, 0U}));
+    EXPECT_EQ(harbour::SortWebSeedIndices(web_seeds, harbour::WebSeedSortColumn::DownSpeed, false),
+              (std::vector<std::size_t>{1U, 2U, 0U}));
 }
 
 TEST(UiLayoutTest, BlurResetsScrollAndHelpersSortRatioAndMatchTorrentExtension) {
@@ -997,6 +1012,22 @@ TEST(UiLayoutTest, BlurResetsScrollAndHelpersSortRatioAndMatchTorrentExtension) 
     EXPECT_DOUBLE_EQ(harbour::ShareRatioSortValue(0ULL, 0ULL), 0.0);
     EXPECT_GT(harbour::ShareRatioSortValue(500ULL, 0ULL),
               harbour::ShareRatioSortValue(100ULL, 0ULL));
+
+    const std::array<std::filesystem::path, 3> mixed_drop{"C:/tmp/a.torrent", "C:/tmp/folder",
+                                                          "C:/tmp/b.TORRENT"};
+    const auto mixed = harbour::ClassifyDroppedPaths(mixed_drop);
+    EXPECT_EQ(mixed.torrent_files.size(), 2U);
+    EXPECT_FALSE(mixed.create_source.has_value());
+
+    const std::array<std::filesystem::path, 2> folder_drop{"C:/tmp/my_release", "C:/tmp/extra.bin"};
+    const auto folder = harbour::ClassifyDroppedPaths(folder_drop);
+    EXPECT_TRUE(folder.torrent_files.empty());
+    ASSERT_TRUE(folder.create_source.has_value());
+    EXPECT_EQ(*folder.create_source, std::filesystem::path("C:/tmp/my_release"));
+
+    const auto empty_drop = harbour::ClassifyDroppedPaths({});
+    EXPECT_TRUE(empty_drop.torrent_files.empty());
+    EXPECT_FALSE(empty_drop.create_source.has_value());
 
     EXPECT_TRUE(harbour::HasTorrentExtension(std::filesystem::path("movie.torrent")));
     EXPECT_TRUE(harbour::HasTorrentExtension(std::filesystem::path("movie.TORRENT")));
@@ -1083,4 +1114,69 @@ TEST(UiLayoutTest, KeyboardSelectionRangeMenuSteppingAndTrackerErrorHelpers) {
     EXPECT_FALSE(harbour::IsTrackerErrorStatus("Working"));
     EXPECT_FALSE(harbour::IsTrackerErrorStatus("Scraped"));
     EXPECT_FALSE(harbour::IsTrackerErrorStatus("Pending"));
+}
+
+TEST(UpdateCheckerTest, ParsesSemVerComparesAndParsesGitHubReleaseJson) {
+    const auto v1 = harbour::ParseSemVer("0.0.1");
+    const auto v2 = harbour::ParseSemVer("v0.0.2");
+    const auto v2_rc = harbour::ParseSemVer("v0.0.2-rc1");
+    ASSERT_TRUE(v1.has_value());
+    ASSERT_TRUE(v2.has_value());
+    ASSERT_TRUE(v2_rc.has_value());
+    EXPECT_LT(harbour::CompareSemVer(*v1, *v2), 0);
+    EXPECT_LT(harbour::CompareSemVer(*v2_rc, *v2), 0);
+    EXPECT_TRUE(harbour::IsUpdateAvailable("0.0.1", "v0.0.2"));
+    EXPECT_FALSE(harbour::IsUpdateAvailable("0.0.1", "v0.0.1"));
+    EXPECT_FALSE(harbour::IsUpdateAvailable("0.0.2", "v0.0.1"));
+    EXPECT_FALSE(harbour::ParseSemVer("invalid").has_value());
+
+    constexpr std::string_view kJson = R"json({
+        "tag_name": "v0.0.2",
+        "name": "Harbour v0.0.2",
+        "html_url": "https://github.com/islahulkafa/harbour/releases/tag/v0.0.2",
+        "draft": false,
+        "prerelease": false,
+        "body": "## [0.0.2]\r\n- Added \"quoted\" feature\n- Fixed \\path",
+        "assets": [
+            {"name": "harbour-0.0.2-win64-portable.zip", "browser_download_url": "https://example.test/portable.zip"},
+            {"name": "harbour-0.0.2-win64-setup.exe", "browser_download_url": "https://example.test/setup.exe"}
+        ]
+    })json";
+    const auto parsed = harbour::ParseGitHubReleaseJson(kJson);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->tag_name, "v0.0.2");
+    EXPECT_EQ(parsed->version, "0.0.2");
+    EXPECT_FALSE(parsed->draft);
+    EXPECT_FALSE(parsed->prerelease);
+    EXPECT_EQ(parsed->installer_url, "https://example.test/setup.exe");
+    EXPECT_EQ(parsed->portable_url, "https://example.test/portable.zip");
+    EXPECT_NE(parsed->body.find("Added \"quoted\" feature"), std::string::npos);
+    EXPECT_NE(parsed->body.find("Fixed \\path"), std::string::npos);
+
+    EXPECT_FALSE(harbour::ParseGitHubReleaseJson("{}").has_value());
+    EXPECT_FALSE(harbour::ParseGitHubReleaseJson("not json").has_value());
+
+    harbour::UiState ui_st;
+    ui_st.search_history = {"linux iso", "ubuntu 24.04"};
+    const auto ui_dec = harbour::DecodeUiState(harbour::EncodeUiState(ui_st));
+    ASSERT_TRUE(ui_dec.has_value());
+    EXPECT_EQ(ui_dec->search_history, ui_st.search_history);
+
+    constexpr std::string_view kMd =
+        "## [0.0.1] - 2026-12-16\n\n"
+        "### Added\n"
+        "- **Engine**: Supports `BEP 52` and [Docs](https://example.test).\n";
+    const auto md = harbour::ParseReleaseNotesMarkdown(kMd);
+    ASSERT_EQ(md.size(), 4U);
+    EXPECT_EQ(md[0].kind, harbour::MarkdownBlockKind::Heading2);
+    EXPECT_EQ(md[1].kind, harbour::MarkdownBlockKind::Blank);
+    EXPECT_EQ(md[2].kind, harbour::MarkdownBlockKind::Heading3);
+    EXPECT_EQ(md[3].kind, harbour::MarkdownBlockKind::Bullet);
+    ASSERT_EQ(md[3].spans.size(), 4U);
+    EXPECT_EQ(md[3].spans[0], (harbour::MarkdownSpan{"Engine", harbour::MarkdownSpanStyle::Bold}));
+    EXPECT_EQ(md[3].spans[1],
+              (harbour::MarkdownSpan{": Supports ", harbour::MarkdownSpanStyle::Normal}));
+    EXPECT_EQ(md[3].spans[2], (harbour::MarkdownSpan{"BEP 52", harbour::MarkdownSpanStyle::Code}));
+    EXPECT_EQ(md[3].spans[3],
+              (harbour::MarkdownSpan{" and Docs.", harbour::MarkdownSpanStyle::Normal}));
 }

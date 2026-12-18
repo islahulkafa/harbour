@@ -70,6 +70,9 @@ void HarbourApp::OpenMenuDropdown(std::size_t menu_idx) {
                                    cur_pdl == PostDownloadAction::Shutdown)};
     } else {
         context_menu_items_ = {
+            ContextMenuItem::Action("Check for Updates...",
+                                    static_cast<int>(ContextAction::CheckForUpdates),
+                                    IconId::Refresh),
             ContextMenuItem::Action("Open Crash Dumps Folder",
                                     static_cast<int>(ContextAction::OpenCrashDumpsFolder),
                                     IconId::Folder),
@@ -411,6 +414,82 @@ void HarbourApp::ExecuteContextAction(int action) {
             Win32Window::SetClipboardText(window_.Hwnd(), context_peer_address_);
         }
         return;
+    case ContextAction::CopyTrackerUrl:
+        if (!context_tracker_url_.empty()) {
+            Win32Window::SetClipboardText(window_.Hwnd(), context_tracker_url_);
+        }
+        return;
+    case ContextAction::CopyAllTrackerUrls:
+        if (snapshot_) {
+            if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
+                std::vector<std::string_view> urls;
+                urls.reserve(sel->trackers.size());
+                for (const auto& tr : sel->trackers) {
+                    if (!tr.url.empty()) {
+                        urls.push_back(tr.url);
+                    }
+                }
+                const std::string joined = JoinSelectedStrings(urls);
+                if (!joined.empty()) {
+                    Win32Window::SetClipboardText(window_.Hwnd(), joined);
+                }
+            }
+        }
+        return;
+    case ContextAction::RemoveTracker:
+        if (snapshot_ && !context_tracker_url_.empty()) {
+            if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
+                std::vector<std::vector<std::string>> tiers;
+                for (const auto& tr : sel->trackers) {
+                    if (!tr.url.empty() && tr.url != context_tracker_url_) {
+                        tiers.push_back({tr.url});
+                    }
+                }
+                session_->SetTorrentTrackers(sel->id, std::move(tiers));
+            }
+        }
+        return;
+    case ContextAction::EditTrackers:
+        OpenOptionsWindow(TorrentOptionsDialog::Tab::Trackers);
+        return;
+    case ContextAction::CopyWebSeedUrl:
+        if (!context_webseed_url_.empty()) {
+            Win32Window::SetClipboardText(window_.Hwnd(), context_webseed_url_);
+        }
+        return;
+    case ContextAction::CopyAllWebSeedUrls:
+        if (snapshot_) {
+            if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
+                std::vector<std::string_view> urls;
+                urls.reserve(sel->web_seeds.size());
+                for (const auto& ws : sel->web_seeds) {
+                    if (!ws.url.empty()) {
+                        urls.push_back(ws.url);
+                    }
+                }
+                const std::string joined = JoinSelectedStrings(urls);
+                if (!joined.empty()) {
+                    Win32Window::SetClipboardText(window_.Hwnd(), joined);
+                }
+            }
+        }
+        return;
+    case ContextAction::RemoveWebSeed:
+        if (snapshot_ && !context_webseed_url_.empty()) {
+            if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
+                std::vector<std::string> urls;
+                for (const auto& ws : sel->web_seeds) {
+                    if (!ws.url.empty() && ws.url != context_webseed_url_) {
+                        urls.push_back(ws.url);
+                    }
+                }
+                session_->SetTorrentWebSeeds(sel->id, std::move(urls));
+            }
+        }
+        return;
+    case ContextAction::EditWebSeeds:
+        OpenOptionsWindow(TorrentOptionsDialog::Tab::WebSeeds);
+        return;
     case ContextAction::ResetColumnWidths:
         custom_col_widths_.fill(0.0F);
         column_order_ = kDefaultColumnOrder;
@@ -471,6 +550,15 @@ void HarbourApp::ExecuteContextAction(int action) {
     case ContextAction::OpenAbout:
         OpenAboutWindow();
         return;
+    case ContextAction::CheckForUpdates: {
+        std::optional<GitHubReleaseInfo> cached;
+        {
+            std::scoped_lock lock(startup_update_mutex_);
+            cached = available_update_;
+        }
+        OpenUpdateWindow(std::move(cached));
+        return;
+    }
     case ContextAction::OpenCrashDumpsFolder: {
         const std::filesystem::path crashes_dir = state_dir_ / "crashes";
         std::error_code ec;

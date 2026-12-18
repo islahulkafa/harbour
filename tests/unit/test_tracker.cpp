@@ -390,6 +390,7 @@ TEST(TrackerScrapeTest, RejectsUdpScrapeWhenStrictLeakGuardEnabled) {
 
     harbour::ProxySettings proxy{};
     proxy.enabled = true;
+    proxy.type = harbour::ProxyType::Http;
     proxy.host = "127.0.0.1";
     proxy.port = 1080;
     proxy.strict_leak_guard = true;

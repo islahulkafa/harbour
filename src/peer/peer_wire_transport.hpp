@@ -11,7 +11,7 @@
 
 namespace harbour {
 
-enum class TransportKind : std::uint8_t { Tcp = 0, Utp = 1, Socks5Tcp = 2 };
+enum class TransportKind : std::uint8_t { Tcp = 0, Utp = 1, Socks5Tcp = 2, HttpProxyTcp = 3 };
 
 class PeerWireTransport {
 public:

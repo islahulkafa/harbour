@@ -17,8 +17,11 @@ enum class ThemeMode : std::uint8_t { System = 0, Dark = 1, Light = 2 };
 
 enum class TransportMode : std::uint8_t { PreferUtp = 0, TcpOnly = 1, UtpOnly = 2 };
 
+enum class ProxyType : std::uint8_t { Socks5 = 0, Http = 1 };
+
 struct ProxySettings {
     bool enabled{false};
+    ProxyType type{ProxyType::Socks5};
     std::string host;
     std::uint16_t port{1080};
     std::string username;
@@ -78,6 +81,7 @@ struct StorageStagingSettings {
     bool use_incomplete_dir{false};
     std::filesystem::path incomplete_dir;
     bool append_incomplete_ext{false};
+    bool preallocate_files{false};
 
     [[nodiscard]] bool operator==(const StorageStagingSettings&) const = default;
 };
@@ -121,6 +125,8 @@ struct SessionSettings {
     bool dark_theme{true};
     bool close_to_tray{false};
     bool clipboard_magnet_watcher{false};
+    bool check_for_updates_on_startup{false};
+    bool anonymous_mode{false};
     bool prevent_sleep_while_downloading{true};
     bool default_auto_tmm{true};
     std::string bind_interface;

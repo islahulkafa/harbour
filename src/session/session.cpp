@@ -19,9 +19,17 @@ Session::Session(SessionSettings settings)
     : settings_(std::move(settings)), global_dl_limiter_(settings_.download_limit_bps),
       global_ul_limiter_(settings_.upload_limit_bps),
       snapshot_(std::make_shared<SessionSnapshot>()) {
-    const std::string prefix = "-HB0001-";
-    std::memcpy(local_peer_id_.data(), prefix.data(), 8U);
-    (void)FillRandomBytes(std::span<std::byte>(local_peer_id_.data() + 8U, 12U));
+    RegeneratePeerId();
+}
+
+void Session::RegeneratePeerId() {
+    if (settings_.anonymous_mode) {
+        (void)FillRandomBytes(local_peer_id_);
+    } else {
+        const std::string prefix = "-HB0001-";
+        std::memcpy(local_peer_id_.data(), prefix.data(), 8U);
+        (void)FillRandomBytes(std::span<std::byte>(local_peer_id_.data() + 8U, 12U));
+    }
 }
 
 Session::~Session() noexcept { Stop(); }
@@ -294,10 +302,11 @@ void Session::ApplyNetworkSettings(bool force_rebind_sockets) {
         trackers_->UpdateNetworkConfig(settings_.proxy, ip_filter_,
                                        settings_.ip_filter.enabled &&
                                            settings_.ip_filter.filter_trackers,
-                                       bind_cfg_, std::move(ipv6_hint));
+                                       bind_cfg_, std::move(ipv6_hint), settings_.anonymous_mode);
     }
     if (web_seeds_) {
-        web_seeds_->UpdateNetworkConfig(settings_.proxy, ip_filter_, bind_cfg_);
+        web_seeds_->UpdateNetworkConfig(settings_.proxy, ip_filter_, bind_cfg_,
+                                        settings_.anonymous_mode);
     }
     if (rss_) {
         rss_->UpdateNetworkConfig(
@@ -309,9 +318,10 @@ void Session::ApplyNetworkSettings(bool force_rebind_sockets) {
     const bool blocked_or_leak = leak_guard || kill_switch_active_;
     const bool need_utp = !blocked_or_leak && settings_.transport_mode != TransportMode::TcpOnly;
     const bool need_dht = !blocked_or_leak && settings_.enable_dht;
-    const bool need_lsd = !blocked_or_leak && !bind_cfg_.restricted && settings_.enable_lsd;
-    const bool need_upnp =
-        !blocked_or_leak && !bind_cfg_.restricted && settings_.enable_port_mapping;
+    const bool need_lsd = !blocked_or_leak && !bind_cfg_.restricted && !settings_.anonymous_mode &&
+                          settings_.enable_lsd;
+    const bool need_upnp = !blocked_or_leak && !bind_cfg_.restricted && !settings_.anonymous_mode &&
+                           settings_.enable_port_mapping;
 
     if (!need_utp && !need_dht) {
         for (auto& p : pending_inbound_utp_) {

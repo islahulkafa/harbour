@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "crypto/error.hpp"
@@ -26,6 +27,7 @@ struct UiState {
     std::array<float, kTableColumnCount> custom_col_widths{};
     std::array<bool, kTableColumnCount> visible_cols{kDefaultVisibleColumns};
     std::array<std::size_t, kTableColumnCount> column_order{kDefaultColumnOrder};
+    std::vector<std::string> search_history;
 };
 
 [[nodiscard]] std::vector<std::byte> EncodeUiState(const UiState& state);

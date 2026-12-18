@@ -79,11 +79,12 @@ WebSeedManager::~WebSeedManager() noexcept { pool_.Shutdown(); }
 
 void WebSeedManager::UpdateNetworkConfig(ProxySettings proxy,
                                          std::shared_ptr<const IpFilter> ip_filter,
-                                         BindConfig bind_cfg) {
+                                         BindConfig bind_cfg, bool anonymous_mode) {
     std::scoped_lock lock(config_mutex_);
     proxy_ = std::move(proxy);
     ip_filter_ = std::move(ip_filter);
     bind_cfg_ = std::move(bind_cfg);
+    anonymous_mode_ = anonymous_mode;
 }
 
 void WebSeedManager::RequestPiece(TorrentId torrent_id, std::string base_url, TorrentMeta meta,
@@ -91,16 +92,18 @@ void WebSeedManager::RequestPiece(TorrentId torrent_id, std::string base_url, To
     ProxySettings proxy_copy;
     std::shared_ptr<const IpFilter> filter_copy;
     BindConfig bind_copy;
+    bool anon_copy = false;
     {
         std::scoped_lock lock(config_mutex_);
         proxy_copy = proxy_;
         filter_copy = ip_filter_;
         bind_copy = bind_cfg_;
+        anon_copy = anonymous_mode_;
     }
 
     pool_.Enqueue([this, torrent_id, base_url = std::move(base_url), meta = std::move(meta), piece,
                    timeout, proxy = std::move(proxy_copy), ip_filter = std::move(filter_copy),
-                   bind_cfg = bind_copy]() mutable {
+                   bind_cfg = bind_copy, anon = anon_copy]() mutable {
         const std::uint32_t piece_size = meta.PieceSize(piece);
         if (piece_size == 0U) {
             std::scoped_lock lock(results_mutex_);
@@ -154,7 +157,7 @@ void WebSeedManager::RequestPiece(TorrentId torrent_id, std::string base_url, To
             const std::vector<std::pair<std::string, std::string>> headers{
                 {"Range", std::format("bytes={}-{}", slice.file_offset, range_end)}};
             auto resp = HttpClient::Request("GET", target_url, headers, {}, timeout, 3, proxy_ptr,
-                                            filter_ptr, bind_ptr);
+                                            filter_ptr, bind_ptr, AddressFamilyFilter::Any, anon);
             if (!resp) {
                 final_res = std::unexpected(resp.error());
                 break;

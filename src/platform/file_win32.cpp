@@ -135,6 +135,25 @@ Result<void> NativeFile::EnableSparse() {
     return {};
 }
 
+Result<void> NativeFile::Preallocate(std::uint64_t size) {
+    if (size == 0U) {
+        return SetLength(0U);
+    }
+    FILE_ALLOCATION_INFO alloc{};
+    alloc.AllocationSize.QuadPart = static_cast<LONGLONG>(size);
+    if (SetFileInformationByHandle(ToWinHandle(handle_), FileAllocationInfo, &alloc,
+                                   sizeof(alloc)) == FALSE) {
+        const DWORD err = GetLastError();
+        if (err != ERROR_INVALID_FUNCTION && err != ERROR_NOT_SUPPORTED &&
+            err != ERROR_INVALID_PARAMETER) {
+            return MakeError(
+                ErrorCode::IoError,
+                FormatWin32IoError("SetFileInformationByHandle(FileAllocationInfo)", err));
+        }
+    }
+    return SetLength(size);
+}
+
 Result<void> NativeFile::SetLength(std::uint64_t size) {
     LARGE_INTEGER li{};
     li.QuadPart = static_cast<LONGLONG>(size);

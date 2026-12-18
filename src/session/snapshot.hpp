@@ -35,6 +35,7 @@ struct PeerSnapshot {
     bool snubbed{false};
     bool supports_v2{false};
     bool supports_holepunch{false};
+    bool upload_only{false};
 };
 
 struct TrackerSnapshot {

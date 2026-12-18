@@ -36,11 +36,11 @@ public:
 [[nodiscard]] Result<TrackerResponse>
 AnnounceUdpTracker(std::string_view url, const TrackerAnnounceRequest& req,
                    std::chrono::milliseconds timeout = std::chrono::milliseconds(5000),
-                   const BindConfig* bind_cfg = nullptr);
+                   const BindConfig* bind_cfg = nullptr, const ProxySettings* proxy = nullptr);
 
 [[nodiscard]] Result<TrackerScrapeStats>
 ScrapeUdpTracker(std::string_view url, const InfoHash& info_hash,
                  std::chrono::milliseconds timeout = std::chrono::milliseconds(5000),
-                 const BindConfig* bind_cfg = nullptr);
+                 const BindConfig* bind_cfg = nullptr, const ProxySettings* proxy = nullptr);
 
 } // namespace harbour

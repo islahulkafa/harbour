@@ -38,6 +38,7 @@ public:
     void Close() noexcept;
 
     [[nodiscard]] Result<void> EnableSparse();
+    [[nodiscard]] Result<void> Preallocate(std::uint64_t size);
     [[nodiscard]] Result<void> SetLength(std::uint64_t size);
     [[nodiscard]] Result<std::uint64_t> Size() const;
     [[nodiscard]] Result<std::size_t> ReadAt(std::uint64_t offset, std::span<std::byte> out) const;

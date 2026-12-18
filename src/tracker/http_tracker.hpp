@@ -69,12 +69,12 @@ ParseHttpScrapeResponse(std::span<const std::byte> bencode_body, const InfoHash&
 AnnounceHttpTracker(std::string_view url, const TrackerAnnounceRequest& req,
                     std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
                     const ProxySettings* proxy = nullptr, const IpFilter* ip_filter = nullptr,
-                    const BindConfig* bind_cfg = nullptr);
+                    const BindConfig* bind_cfg = nullptr, bool anonymous_mode = false);
 
 [[nodiscard]] Result<TrackerScrapeStats>
 ScrapeHttpTracker(std::string_view announce_url, const InfoHash& info_hash,
                   std::chrono::milliseconds timeout = std::chrono::milliseconds(10000),
                   const ProxySettings* proxy = nullptr, const IpFilter* ip_filter = nullptr,
-                  const BindConfig* bind_cfg = nullptr);
+                  const BindConfig* bind_cfg = nullptr, bool anonymous_mode = false);
 
 } // namespace harbour

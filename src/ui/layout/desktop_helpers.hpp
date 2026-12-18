@@ -206,11 +206,11 @@ enum class TrackerSortColumn : std::uint8_t { Url = 0, Status = 1, Seeds = 2, Co
             const std::string fa = FormatPeerFlags(
                 PeerFlagsInput{a.am_interested, a.choked_by_peer, a.peer_interested, a.choking_peer,
                                a.encrypted, a.transport == TransportKind::Utp, a.incoming,
-                               a.snubbed, a.supports_v2, a.supports_holepunch});
+                               a.snubbed, a.supports_v2, a.supports_holepunch, a.upload_only});
             const std::string fb = FormatPeerFlags(
                 PeerFlagsInput{b.am_interested, b.choked_by_peer, b.peer_interested, b.choking_peer,
                                b.encrypted, b.transport == TransportKind::Utp, b.incoming,
-                               b.snubbed, b.supports_v2, b.supports_holepunch});
+                               b.snubbed, b.supports_v2, b.supports_holepunch, b.upload_only});
             cmp = CompareAsciiCaseInsensitive(fa, fb);
             break;
         }
@@ -291,6 +291,40 @@ SortTrackerIndices(std::span<const TrackerSnapshot> trackers, std::optional<Trac
     return order;
 }
 
+enum class WebSeedSortColumn : std::size_t { Url = 0, Status, DownSpeed };
+
+[[nodiscard]] inline std::vector<std::size_t>
+SortWebSeedIndices(std::span<const WebSeedSnapshot> web_seeds, WebSeedSortColumn col,
+                   bool ascending) {
+    std::vector<std::size_t> order(web_seeds.size());
+    for (std::size_t i = 0U; i < web_seeds.size(); ++i) {
+        order[i] = i;
+    }
+    std::ranges::stable_sort(order, [&](std::size_t ia, std::size_t ib) {
+        const auto& a = web_seeds[ia];
+        const auto& b = web_seeds[ib];
+        int cmp = 0;
+        switch (col) {
+        case WebSeedSortColumn::Url:
+            cmp = CompareAsciiCaseInsensitive(a.url, b.url);
+            break;
+        case WebSeedSortColumn::Status:
+            cmp = CompareAsciiCaseInsensitive(a.status, b.status);
+            break;
+        case WebSeedSortColumn::DownSpeed:
+            if (a.download_bps != b.download_bps) {
+                cmp = a.download_bps < b.download_bps ? -1 : 1;
+            }
+            break;
+        }
+        if (cmp == 0) {
+            return ia < ib;
+        }
+        return ascending ? (cmp < 0) : (cmp > 0);
+    });
+    return order;
+}
+
 [[nodiscard]] inline double ShareRatioSortValue(std::uint64_t uploaded,
                                                 std::uint64_t verified) noexcept {
     if (verified == 0ULL) {
@@ -301,6 +335,30 @@ SortTrackerIndices(std::span<const TrackerSnapshot> trackers, std::optional<Trac
 
 [[nodiscard]] inline bool HasTorrentExtension(const std::filesystem::path& path) {
     return CompareAsciiCaseInsensitive(path.extension().string(), ".torrent") == 0;
+}
+
+struct ClassifiedDropPaths {
+    std::vector<std::filesystem::path> torrent_files;
+    std::optional<std::filesystem::path> create_source;
+};
+
+[[nodiscard]] inline ClassifiedDropPaths
+ClassifyDroppedPaths(std::span<const std::filesystem::path> paths) {
+    ClassifiedDropPaths out;
+    for (const auto& p : paths) {
+        if (p.empty()) {
+            continue;
+        }
+        if (HasTorrentExtension(p)) {
+            out.torrent_files.push_back(p);
+        } else if (!out.create_source.has_value()) {
+            out.create_source = p;
+        }
+    }
+    if (!out.torrent_files.empty()) {
+        out.create_source.reset();
+    }
+    return out;
 }
 
 [[nodiscard]] inline std::pair<std::size_t, std::size_t>

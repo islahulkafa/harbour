@@ -107,6 +107,9 @@ public:
         blocked_counter_ = blocked_counter;
     }
     void SetBindConfig(BindConfig bind_cfg) noexcept { bind_cfg_ = std::move(bind_cfg); }
+    void SetLocalPeerId(const std::array<std::byte, 20>& peer_id) noexcept {
+        local_peer_id_ = peer_id;
+    }
 
     void AddCandidatePeers(std::span<const Endpoint> peers);
     void AttachInboundPeer(std::unique_ptr<PeerConnection> peer);

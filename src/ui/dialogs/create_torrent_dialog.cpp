@@ -65,9 +65,14 @@ void CreateTorrentDialog::SetProgressWakeCallback(std::function<void()> cb) {
     wake_cb_ = std::move(cb);
 }
 
-void CreateTorrentDialog::Open() {
+void CreateTorrentDialog::Open(const std::filesystem::path& prefill_source) {
     CancelBuild();
-    source_input_.SetText({});
+    if (!prefill_source.empty()) {
+        const auto u8 = prefill_source.u8string();
+        source_input_.SetText(std::string(reinterpret_cast<const char*>(u8.data()), u8.size()));
+    } else {
+        source_input_.SetText({});
+    }
     source_input_.placeholder = "Select file or folder";
     trackers_input_.SetText({});
     trackers_input_.placeholder = "Tracker URLs (space or comma separated)";

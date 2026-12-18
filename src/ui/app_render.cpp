@@ -932,7 +932,10 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
     }
 
     if (inspector_tab_ == InspectorTab::General) {
-        const float transfer_h = std::min(144.0F, body.height() * 0.56F);
+        const float transfer_h =
+            (body.height() >= 136.0F)
+                ? std::clamp(body.height() * 0.56F, 84.0F, std::min(144.0F, body.height() - 52.0F))
+                : std::min(144.0F, body.height());
         const SkRect transfer_box =
             SkRect::MakeXYWH(body.left(), body.top(), body.width(), transfer_h);
         DrawGroupBox(canvas, transfer_box, "Transfer", font_header_, palette_);
@@ -941,6 +944,7 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
 
         const float col_w = std::max(140.0F, (transfer_box.width() - 28.0F) * 0.333F);
         const float ty = transfer_box.top() + 18.0F;
+        const float content_bottom = transfer_box.bottom() - 3.0F;
         auto draw_pair = [&](float px, float py, std::string_view k, std::string_view v,
                              ColorRgba vc) {
             DrawTextBox(canvas, k, font_small_, palette_.text_muted,
@@ -959,35 +963,40 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
 
         const std::uint64_t eta =
             selected->eta_seconds > 0 ? static_cast<std::uint64_t>(selected->eta_seconds) : 0ULL;
-        draw_pair(transfer_box.left() + 10.0F, ty, "Downloaded:",
-                  FormatBytes(selected->verified_bytes) + " / " +
-                      FormatBytes(selected->wanted_bytes),
-                  palette_.text_primary);
-        draw_pair(transfer_box.left() + 10.0F, ty + 20.0F,
-                  "Uploaded:", FormatBytes(selected->uploaded_bytes), palette_.text_primary);
+        if (ty + 18.0F <= content_bottom) {
+            draw_pair(transfer_box.left() + 10.0F, ty, "Downloaded:",
+                      FormatBytes(selected->verified_bytes) + " / " +
+                          FormatBytes(selected->wanted_bytes),
+                      palette_.text_primary);
+            draw_pair(
+                transfer_box.left() + 10.0F + col_w, ty, "Down Speed:",
+                FormatSpeed(static_cast<std::uint64_t>(std::max(0.0, selected->download_bps))),
+                palette_.status_downloading);
+            draw_pair(transfer_box.left() + 10.0F + col_w * 2.0F, ty, "Share Ratio:", ratio_buf,
+                      palette_.text_primary);
+        }
+        if (ty + 38.0F <= content_bottom) {
+            draw_pair(transfer_box.left() + 10.0F, ty + 20.0F,
+                      "Uploaded:", FormatBytes(selected->uploaded_bytes), palette_.text_primary);
+            draw_pair(transfer_box.left() + 10.0F + col_w, ty + 20.0F, "Up Speed:",
+                      FormatSpeed(static_cast<std::uint64_t>(std::max(0.0, selected->upload_bps))),
+                      palette_.status_seeding);
+            draw_pair(transfer_box.left() + 10.0F + col_w * 2.0F, ty + 20.0F,
+                      "ETA:", FormatEta(eta), palette_.text_secondary);
+        }
 
-        draw_pair(transfer_box.left() + 10.0F + col_w, ty, "Down Speed:",
-                  FormatSpeed(static_cast<std::uint64_t>(std::max(0.0, selected->download_bps))),
-                  palette_.status_downloading);
-        draw_pair(transfer_box.left() + 10.0F + col_w, ty + 20.0F, "Up Speed:",
-                  FormatSpeed(static_cast<std::uint64_t>(std::max(0.0, selected->upload_bps))),
-                  palette_.status_seeding);
-
-        draw_pair(transfer_box.left() + 10.0F + col_w * 2.0F, ty, "Share Ratio:", ratio_buf,
-                  palette_.text_primary);
-        draw_pair(transfer_box.left() + 10.0F + col_w * 2.0F, ty + 20.0F, "ETA:", FormatEta(eta),
-                  palette_.text_secondary);
-
-        const std::uint64_t total_wasted = selected->wasted_bytes + selected->hashfail_bytes;
-        const std::string wasted_str =
-            std::format("{} ({} hashfails)", FormatBytes(total_wasted), selected->hashfail_count);
-        DrawTextBox(canvas, "Wasted:", font_small_, palette_.text_muted,
-                    SkRect::MakeXYWH(transfer_box.left() + 10.0F, ty + 40.0F, 86.0F, 18.0F));
-        DrawTextBox(canvas, wasted_str, font_small_,
-                    total_wasted > 0ULL ? palette_.text_warning : palette_.text_secondary,
-                    SkRect::MakeXYWH(transfer_box.left() + 96.0F, ty + 40.0F,
-                                     transfer_box.width() - 108.0F, 18.0F),
-                    TextAlign::Left, true);
+        if (ty + 58.0F <= content_bottom) {
+            const std::uint64_t total_wasted = selected->wasted_bytes + selected->hashfail_bytes;
+            const std::string wasted_str = std::format(
+                "{} ({} hashfails)", FormatBytes(total_wasted), selected->hashfail_count);
+            DrawTextBox(canvas, "Wasted:", font_small_, palette_.text_muted,
+                        SkRect::MakeXYWH(transfer_box.left() + 10.0F, ty + 40.0F, 86.0F, 18.0F));
+            DrawTextBox(canvas, wasted_str, font_small_,
+                        total_wasted > 0ULL ? palette_.text_warning : palette_.text_secondary,
+                        SkRect::MakeXYWH(transfer_box.left() + 96.0F, ty + 40.0F,
+                                         transfer_box.width() - 108.0F, 18.0F),
+                        TextAlign::Left, true);
+        }
 
         const float heatmap_y = ty + 62.0F;
         if (transfer_box.bottom() - heatmap_y >= 24.0F) {
@@ -1165,15 +1174,17 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
             draw_sortable_hdr(r, labels[c], active, tracker_sort_asc_);
         }
     } else if (inspector_tab_ == InspectorTab::HttpSources) {
-        DrawTextBox(canvas, "WebSeed URL", font_small_, palette_.text_muted,
-                    SkRect::MakeXYWH(sub_hdr.left() + 4.0F, sub_hdr.top(), sub_hdr.width() * 0.58F,
-                                     kSubHdrH));
-        DrawTextBox(canvas, "Status", font_small_, palette_.text_muted,
-                    SkRect::MakeXYWH(sub_hdr.left() + sub_hdr.width() * 0.60F, sub_hdr.top(),
-                                     sub_hdr.width() * 0.24F, kSubHdrH));
-        DrawTextBox(canvas, "Down Speed", font_small_, palette_.text_muted,
-                    SkRect::MakeXYWH(sub_hdr.left() + sub_hdr.width() * 0.85F, sub_hdr.top(),
-                                     sub_hdr.width() * 0.14F, kSubHdrH));
+        const std::array<std::pair<float, float>, 3> cols{
+            {{0.0F, 0.58F}, {0.60F, 0.24F}, {0.85F, 0.14F}}};
+        const std::array<std::string_view, 3> labels{"WebSeed URL", "Status", "Down Speed"};
+        for (std::size_t c = 0U; c < cols.size(); ++c) {
+            const float x_off = c == 0U ? 4.0F : 0.0F;
+            const SkRect r =
+                SkRect::MakeXYWH(sub_hdr.left() + sub_hdr.width() * cols[c].first + x_off,
+                                 sub_hdr.top(), sub_hdr.width() * cols[c].second, kSubHdrH);
+            const bool active = static_cast<std::size_t>(webseed_sort_col_) == c;
+            draw_sortable_hdr(r, labels[c], active, webseed_sort_asc_);
+        }
     } else if (inspector_tab_ == InspectorTab::Peers) {
         const std::array<std::pair<float, float>, 7> cols{{{0.0F, 0.21F},
                                                            {0.22F, 0.08F},
@@ -1218,6 +1229,7 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
     constexpr float kRowH = 24.0F;
 
     if (inspector_tab_ == InspectorTab::Trackers) {
+        tracker_row_rects_.clear();
         const auto tr_order =
             SortTrackerIndices(selected->trackers, tracker_sort_col_, tracker_sort_asc_);
         inspector_scroll_.SetBounds(static_cast<float>(tr_order.size()) * kRowH,
@@ -1232,6 +1244,8 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
             const float y =
                 list_body.top() + static_cast<float>(i) * kRowH - inspector_scroll_.offset_y;
             const auto& tr = selected->trackers[tr_order[i]];
+            tracker_row_rects_.push_back(SidebarLabelItem{
+                tr.url, SkRect::MakeXYWH(list_body.left(), y, list_body.width(), kRowH)});
             DrawTextBox(
                 canvas, tr.url, font_body_, palette_.text_primary,
                 SkRect::MakeXYWH(list_body.left() + 4.0F, y, list_body.width() * 0.48F, kRowH),
@@ -1260,18 +1274,23 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
                         TextAlign::Left, true);
         }
     } else if (inspector_tab_ == InspectorTab::HttpSources) {
-        inspector_scroll_.SetBounds(static_cast<float>(selected->web_seeds.size()) * kRowH,
+        webseed_row_rects_.clear();
+        const auto ws_order =
+            SortWebSeedIndices(selected->web_seeds, webseed_sort_col_, webseed_sort_asc_);
+        inspector_scroll_.SetBounds(static_cast<float>(ws_order.size()) * kRowH,
                                     list_body.height());
-        if (selected->web_seeds.empty()) {
+        if (ws_order.empty()) {
             DrawTextBox(canvas, "No HTTP sources / WebSeeds configured", font_small_,
                         palette_.text_muted, list_body, TextAlign::Center, true);
         }
-        const auto vis = ComputeVisibleRows(selected->web_seeds.size(), kRowH,
-                                            inspector_scroll_.offset_y, list_body.height());
+        const auto vis = ComputeVisibleRows(ws_order.size(), kRowH, inspector_scroll_.offset_y,
+                                            list_body.height());
         for (std::size_t i = vis.first; i < vis.last_exclusive; ++i) {
             const float y =
                 list_body.top() + static_cast<float>(i) * kRowH - inspector_scroll_.offset_y;
-            const auto& ws = selected->web_seeds[i];
+            const auto& ws = selected->web_seeds[ws_order[i]];
+            webseed_row_rects_.push_back(SidebarLabelItem{
+                ws.url, SkRect::MakeXYWH(list_body.left(), y, list_body.width(), kRowH)});
             DrawTextBox(
                 canvas, ws.url, font_body_, palette_.text_primary,
                 SkRect::MakeXYWH(list_body.left() + 4.0F, y, list_body.width() * 0.58F, kRowH),
@@ -1313,6 +1332,8 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
                 proto_str = "uTP";
             } else if (p.transport == TransportKind::Socks5Tcp) {
                 proto_str = "SOCKS5";
+            } else if (p.transport == TransportKind::HttpProxyTcp) {
+                proto_str = "HTTP";
             }
             DrawTextBox(canvas, proto_str, font_small_, palette_.text_secondary,
                         SkRect::MakeXYWH(list_body.left() + list_body.width() * 0.22F, y,
@@ -1329,6 +1350,7 @@ void HarbourApp::DrawInspector(SkCanvas* canvas, SkRect area, const TorrentSnaps
                 .snubbed = p.snubbed,
                 .supports_v2 = p.supports_v2,
                 .supports_holepunch = p.supports_holepunch,
+                .upload_only = p.upload_only,
             };
             const SkRect flags_rect = SkRect::MakeXYWH(list_body.left() + list_body.width() * 0.31F,
                                                        y, list_body.width() * 0.11F, kRowH);
@@ -1875,10 +1897,42 @@ void HarbourApp::DrawStatusBar(SkCanvas* canvas, SkRect area, const SessionSnaps
                           "Available free space on the download volume");
     }
 
-    if (!left_summary.empty() && rx > area.left() + 24.0F) {
+    float left_x = area.left() + 8.0F;
+    std::string update_tag;
+    {
+        std::scoped_lock lock(startup_update_mutex_);
+        if (available_update_.has_value()) {
+            update_tag = available_update_->tag_name;
+        }
+    }
+    if (!update_tag.empty() && rx > left_x + 110.0F) {
+        const std::string badge = "Update " + update_tag;
+        const float bw =
+            font_small_.measureText(badge.data(), badge.size(), SkTextEncoding::kUTF8) + 18.0F;
+        if (left_x + bw + 8.0F < rx) {
+            status_update_btn_rect_ = SkRect::MakeXYWH(left_x, y + 3.0F, bw, h - 6.0F);
+            const bool hov = status_update_btn_rect_.contains(mouse_x_, mouse_y_);
+            SkPaint pill;
+            pill.setAntiAlias(true);
+            pill.setColor(
+                ToSkColor(hov ? LerpColor(palette_.accent_primary, palette_.text_on_accent, 0.12F)
+                              : palette_.accent_primary));
+            canvas->drawRRect(SkRRect::MakeRectXY(status_update_btn_rect_, 4.0F, 4.0F), pill);
+            DrawTextBox(canvas, badge, font_small_, palette_.text_on_accent,
+                        status_update_btn_rect_, TextAlign::Center, true);
+            AddTooltipZone(status_update_btn_rect_,
+                           "A newer Harbour release is available (click to view)");
+            left_x = status_update_btn_rect_.right() + 10.0F;
+        } else {
+            status_update_btn_rect_ = SkRect::MakeEmpty();
+        }
+    } else {
+        status_update_btn_rect_ = SkRect::MakeEmpty();
+    }
+
+    if (!left_summary.empty() && rx > left_x + 24.0F) {
         DrawTextBox(canvas, left_summary, font_small_, palette_.text_secondary,
-                    SkRect::MakeLTRB(area.left() + 8.0F, y, rx - 8.0F, y + h), TextAlign::Left,
-                    true);
+                    SkRect::MakeLTRB(left_x, y, rx - 8.0F, y + h), TextAlign::Left, true);
     }
 }
 

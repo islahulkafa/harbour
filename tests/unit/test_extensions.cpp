@@ -9,6 +9,7 @@
 #include "core/version.hpp"
 #include "crypto/sha1.hpp"
 #include "peer/extension_protocol.hpp"
+#include "peer/peer_client_id.hpp"
 #include "platform/endpoint.hpp"
 #include "torrent/torrent_meta.hpp"
 
@@ -129,4 +130,45 @@ TEST(ExtensionProtocolTest, EncodesAndParsesBep55HolepunchMessages) {
     auto bad_addr = v4_raw;
     bad_addr[1] = std::byte{2};
     EXPECT_FALSE(harbour::ParseHolepunchMessage(bad_addr).has_value());
+}
+
+TEST(PeerClientIdTest, DecodesBep10AzureusShadowAndMainlineIds) {
+    auto make_id = [](std::string_view s) {
+        std::array<std::byte, 20> id{};
+        for (std::size_t i = 0; i < s.size() && i < id.size(); ++i) {
+            id[i] = static_cast<std::byte>(static_cast<unsigned char>(s[i]));
+        }
+        return id;
+    };
+
+    const auto qb = make_id("-qB4650-123456789012");
+    EXPECT_EQ(harbour::DecodePeerClientName(qb), "qBittorrent 4.6.5");
+    EXPECT_EQ(harbour::DecodePeerClientName(qb, "  qBittorrent/4.6.5\r\n"), "qBittorrent/4.6.5");
+    EXPECT_EQ(harbour::DecodePeerClientName(make_id("-TR4050-abcdefghijkl")), "Transmission 4.0.5");
+    EXPECT_EQ(harbour::DecodePeerClientName(make_id("-LT20A0-abcdefghijkl")), "libtorrent 2.0.10");
+    EXPECT_EQ(harbour::DecodePeerClientName(make_id("-HB0001-abcdefghijkl")), "Harbour 0.0.0.1");
+    EXPECT_EQ(harbour::DecodePeerClientName(make_id("-DE211s-abcdefghijkl")), "Deluge 2.1.1.54");
+    EXPECT_EQ(harbour::DecodePeerClientName(make_id("T03I---abcdefghijklm")), "BitTornado 0.3.18");
+    EXPECT_EQ(harbour::DecodePeerClientName(make_id("M4-3-6--abcdefghijkl")), "Mainline 4.3.6");
+    EXPECT_EQ(harbour::DecodePeerClientName(make_id("-ZZ1234-abcdefghijkl")), "ZZ1234");
+    EXPECT_EQ(harbour::DecodePeerClientName(make_id("\x01\x02\x03\x04\x05\x06\x07\x08")),
+              "Unknown");
+}
+
+TEST(ExtensionProtocolTest, EncodesAndParsesBep21UploadOnlyAndAnonymousMode) {
+    const auto seed_hs = harbour::EncodeExtendedHandshake(51413U, 0U, false, true, false,
+                                                          std::nullopt, 250U, true, false);
+    const auto parsed_seed = harbour::ParseExtendedHandshake(seed_hs);
+    ASSERT_TRUE(parsed_seed.has_value());
+    EXPECT_TRUE(parsed_seed->upload_only);
+    EXPECT_EQ(parsed_seed->listen_port, 51413U);
+    EXPECT_FALSE(parsed_seed->client_version.empty());
+
+    const auto anon_hs = harbour::EncodeExtendedHandshake(51413U, 0U, false, true, false,
+                                                          std::nullopt, 250U, true, true);
+    const auto parsed_anon = harbour::ParseExtendedHandshake(anon_hs);
+    ASSERT_TRUE(parsed_anon.has_value());
+    EXPECT_TRUE(parsed_anon->upload_only);
+    EXPECT_EQ(parsed_anon->listen_port, 0U);
+    EXPECT_TRUE(parsed_anon->client_version.empty());
 }

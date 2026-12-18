@@ -502,6 +502,40 @@ bool MatchesRssRule(const RssRule& rule, std::string_view feed_url, const RssArt
     return true;
 }
 
+RssRulePreviewResult EvaluateRssRulePreview(const RssRule& draft,
+                                            std::span<const RssFeedSnapshot> feeds) {
+    RssRulePreviewResult res;
+    if (draft.use_regex) {
+        try {
+            if (!draft.must_contain.empty()) {
+                (void)std::regex(draft.must_contain, std::regex::ECMAScript | std::regex::icase);
+            }
+            if (!draft.must_not_contain.empty()) {
+                (void)std::regex(draft.must_not_contain,
+                                 std::regex::ECMAScript | std::regex::icase);
+            }
+        } catch (const std::regex_error& ex) {
+            res.regex_error = ex.what();
+            return res;
+        }
+    }
+    RssRule effective = draft;
+    effective.enabled = true;
+    for (const auto& feed : feeds) {
+        if (!effective.feed_url.empty() && effective.feed_url != feed.url) {
+            continue;
+        }
+        const std::string& fname = feed.name.empty() ? feed.url : feed.name;
+        for (const auto& art : feed.articles) {
+            ++res.total_evaluated;
+            if (MatchesRssRule(effective, feed.url, art)) {
+                res.matches.push_back(RssRulePreviewMatch{fname, art.title, art.downloaded});
+            }
+        }
+    }
+    return res;
+}
+
 std::vector<std::byte> EncodeRssState(const RssPersistedState& state) {
     BencodeList feeds_list;
     for (const auto& f : state.feeds) {
@@ -772,8 +806,10 @@ void RssManager::RequestTorrentDownload(std::string feed_url, std::string guid,
             if (!resp) {
                 target = std::unexpected(resp.error());
             } else if (resp->status_code >= 200 && resp->status_code < 300) {
-                const auto body = resp->body.empty() ? std::string_view{} : TrimSv(
-                    {reinterpret_cast<const char*>(resp->body.data()), resp->body.size()});
+                const auto body = resp->body.empty()
+                                      ? std::string_view{}
+                                      : TrimSv({reinterpret_cast<const char*>(resp->body.data()),
+                                                resp->body.size()});
                 if (body.starts_with("magnet:?"))
                     target = std::string(body);
                 else

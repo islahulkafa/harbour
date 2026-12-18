@@ -63,4 +63,41 @@ FilterAndSortSearchResults(std::span<const TorznabSearchResult> rows, std::strin
     return uri;
 }
 
+inline void PushSearchHistory(std::vector<std::string>& history, std::string_view query,
+                              std::size_t max_items = 15U) {
+    constexpr std::string_view kWs = " \t\r\n";
+    const auto first = query.find_first_not_of(kWs);
+    if (first == std::string_view::npos || max_items == 0U) {
+        return;
+    }
+    const std::string trimmed(query.substr(first, query.find_last_not_of(kWs) - first + 1U));
+    std::erase_if(history, [&](const std::string& existing) {
+        return CompareAsciiCaseInsensitive(existing, trimmed) == 0;
+    });
+    history.insert(history.begin(), trimmed);
+    if (history.size() > max_items) {
+        history.resize(max_items);
+    }
+}
+
+[[nodiscard]] inline std::string
+BuildMagnetListFromSearchResults(std::span<const TorznabSearchResult> results,
+                                 std::span<const std::size_t> selected_indices) {
+    std::string out;
+    for (const std::size_t idx : selected_indices) {
+        if (idx >= results.size()) {
+            continue;
+        }
+        const std::string uri = BuildMagnetUriFromSearchResult(results[idx]);
+        if (uri.empty()) {
+            continue;
+        }
+        if (!out.empty()) {
+            out.push_back('\n');
+        }
+        out += uri;
+    }
+    return out;
+}
+
 } // namespace harbour

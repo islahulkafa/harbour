@@ -23,6 +23,7 @@ std::vector<std::byte> EncodeSettings(const SessionSettings& settings) {
     dict.emplace("transport_mode",
                  BencodeValue{static_cast<std::int64_t>(settings.transport_mode)});
     dict.emplace("proxy_enabled", BencodeValue{std::int64_t{settings.proxy.enabled ? 1 : 0}});
+    dict.emplace("proxy_type", BencodeValue{static_cast<std::int64_t>(settings.proxy.type)});
     dict.emplace("proxy_host", BencodeValue{settings.proxy.host});
     dict.emplace("proxy_port", BencodeValue{static_cast<std::int64_t>(settings.proxy.port)});
     dict.emplace("proxy_user", BencodeValue{settings.proxy.username});
@@ -113,6 +114,8 @@ std::vector<std::byte> EncodeSettings(const SessionSettings& settings) {
     dict.emplace(
         "append_incomplete_ext",
         BencodeValue{std::int64_t{settings.storage_staging.append_incomplete_ext ? 1 : 0}});
+    dict.emplace("preallocate_files",
+                 BencodeValue{std::int64_t{settings.storage_staging.preallocate_files ? 1 : 0}});
     dict.emplace("notify_complete",
                  BencodeValue{std::int64_t{settings.completion.notify_on_complete ? 1 : 0}});
     dict.emplace("run_ext_cmd",
@@ -123,6 +126,9 @@ std::vector<std::byte> EncodeSettings(const SessionSettings& settings) {
     dict.emplace("close_to_tray", BencodeValue{std::int64_t{settings.close_to_tray ? 1 : 0}});
     dict.emplace("clipboard_magnet_watcher",
                  BencodeValue{std::int64_t{settings.clipboard_magnet_watcher}});
+    dict.emplace("check_for_updates_on_startup",
+                 BencodeValue{std::int64_t{settings.check_for_updates_on_startup}});
+    dict.emplace("anonymous_mode", BencodeValue{std::int64_t{settings.anonymous_mode ? 1 : 0}});
     dict.emplace("prevent_sleep_dl",
                  BencodeValue{std::int64_t{settings.prevent_sleep_while_downloading ? 1 : 0}});
     dict.emplace("default_auto_tmm", BencodeValue{std::int64_t{settings.default_auto_tmm ? 1 : 0}});
@@ -187,6 +193,9 @@ Result<SessionSettings> DecodeSettings(std::span<const std::byte> data,
     }
     if (const auto it = dict->find("proxy_enabled"); it != dict->end() && it->second.IsInt()) {
         s.proxy.enabled = (*it->second.AsInt() != 0);
+    }
+    if (const auto it = dict->find("proxy_type"); it != dict->end() && it->second.IsInt()) {
+        s.proxy.type = (*it->second.AsInt() == 1) ? ProxyType::Http : ProxyType::Socks5;
     }
     if (const auto it = dict->find("proxy_host"); it != dict->end() && it->second.IsBytes()) {
         s.proxy.host = *it->second.AsBytes();
@@ -351,6 +360,9 @@ Result<SessionSettings> DecodeSettings(std::span<const std::byte> data,
         it != dict->end() && it->second.IsInt()) {
         s.storage_staging.append_incomplete_ext = (*it->second.AsInt() != 0);
     }
+    if (const auto it = dict->find("preallocate_files"); it != dict->end() && it->second.IsInt()) {
+        s.storage_staging.preallocate_files = (*it->second.AsInt() != 0);
+    }
     if (const auto it = dict->find("notify_complete"); it != dict->end() && it->second.IsInt()) {
         s.completion.notify_on_complete = (*it->second.AsInt() != 0);
     }
@@ -379,6 +391,13 @@ Result<SessionSettings> DecodeSettings(std::span<const std::byte> data,
     if (const auto it = dict->find("clipboard_magnet_watcher");
         it != dict->end() && it->second.IsInt()) {
         s.clipboard_magnet_watcher = *it->second.AsInt() == 1;
+    }
+    if (const auto it = dict->find("check_for_updates_on_startup");
+        it != dict->end() && it->second.IsInt()) {
+        s.check_for_updates_on_startup = *it->second.AsInt() == 1;
+    }
+    if (const auto it = dict->find("anonymous_mode"); it != dict->end() && it->second.IsInt()) {
+        s.anonymous_mode = (*it->second.AsInt() != 0);
     }
     if (const auto it = dict->find("prevent_sleep_dl"); it != dict->end() && it->second.IsInt()) {
         s.prevent_sleep_while_downloading = (*it->second.AsInt() != 0);

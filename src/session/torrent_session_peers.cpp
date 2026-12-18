@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <ranges>
 
+#include "peer/http_proxy_transport.hpp"
 #include "peer/peer_priority.hpp"
 #include "peer/socks5_transport.hpp"
 #include "peer/tcp_transport.hpp"
@@ -164,11 +165,19 @@ void TorrentSession::StartOutgoingConnections(std::size_t* global_half_open_budg
 
         std::unique_ptr<PeerWireTransport> transport;
         if (settings_->proxy.enabled) {
-            auto socks = Socks5Transport::ConnectNonBlocking(settings_->proxy, ep);
-            if (!socks) {
-                continue;
+            if (settings_->proxy.type == ProxyType::Http) {
+                auto http = HttpProxyTransport::ConnectNonBlocking(settings_->proxy, ep);
+                if (!http) {
+                    continue;
+                }
+                transport = std::make_unique<HttpProxyTransport>(std::move(*http));
+            } else {
+                auto socks = Socks5Transport::ConnectNonBlocking(settings_->proxy, ep);
+                if (!socks) {
+                    continue;
+                }
+                transport = std::make_unique<Socks5Transport>(std::move(*socks));
             }
-            transport = std::make_unique<Socks5Transport>(std::move(*socks));
         } else {
             const bool try_utp_first = (peers_.size() % 2U) == 0U;
             const bool can_utp = utp_manager_ != nullptr &&
@@ -335,9 +344,12 @@ void TorrentSession::SendHandshake(PeerConnection& peer, std::uint16_t /*listen_
 void TorrentSession::SendExtendedHandshake(PeerConnection& peer, std::uint16_t listen_port) {
     const std::uint32_t meta_size =
         meta_.has_value() ? static_cast<std::uint32_t>(meta_->raw_info_bytes.size()) : 0U;
-    auto payload = EncodeExtendedHandshake(listen_port, meta_size, IsPrivate(),
-                                           settings_->enable_pex, CanUseHolepunch(),
-                                           peer.RemoteEndpoint().ip);
+    const bool upload_only =
+        (state_ == TorrentState::Seeding || (picker_ && picker_->IsComplete())) &&
+        (!picker_ || picker_->HaveWantedCount() > 0U);
+    auto payload = EncodeExtendedHandshake(
+        listen_port, meta_size, IsPrivate(), settings_->enable_pex, CanUseHolepunch(),
+        peer.RemoteEndpoint().ip, 250U, upload_only, settings_->anonymous_mode);
     peer.QueueMessage(WireExtended{0U, std::move(payload)});
 }
 
@@ -417,8 +429,8 @@ void TorrentSession::SendBitfield(PeerConnection& peer) {
     const bool have_none = std::ranges::none_of(have, [](bool b) { return b; });
     const bool have_all = !have.empty() && std::ranges::all_of(have, [](bool b) { return b; });
     if (peer.peer_supports_fast && meta_.has_value()) {
-        peer.local_allowed_fast = GenerateAllowedFastSet(
-            peer.RemoteEndpoint().ip, info_hash_, meta_->PieceCount());
+        peer.local_allowed_fast =
+            GenerateAllowedFastSet(peer.RemoteEndpoint().ip, info_hash_, meta_->PieceCount());
     }
     if (peer.peer_supports_fast && have_all) {
         peer.QueueMessage(WireHaveAll{});
@@ -467,8 +479,8 @@ void TorrentSession::FillPipeline(PeerConnection& peer) {
     if (!picker_ || state_ != TorrentState::Downloading || !peer.am_interested) {
         return;
     }
-    const bool choked_fast = peer.peer_choking && peer.peer_supports_fast &&
-                             !peer.peer_allowed_fast.empty();
+    const bool choked_fast =
+        peer.peer_choking && peer.peer_supports_fast && !peer.peer_allowed_fast.empty();
     if (peer.peer_choking && !choked_fast) {
         return;
     }

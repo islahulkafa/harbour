@@ -1,5 +1,7 @@
 #include "peer/peer_connection.hpp"
 
+#include "peer/peer_client_id.hpp"
+
 #include <algorithm>
 #include <array>
 #include <format>
@@ -100,11 +102,7 @@ void PeerConnection::SetPeerHandshake(const PeerHandshake& hs) {
 }
 
 std::string PeerConnection::ClientName() const {
-    const auto& pid = remote_hs_.peer_id;
-    if (pid[0] == std::byte{'-'} && pid[7] == std::byte{'-'}) {
-        return std::string(reinterpret_cast<const char*>(pid.data() + 1), 6U);
-    }
-    return "Unknown";
+    return DecodePeerClientName(remote_hs_.peer_id, peer_client_version);
 }
 
 void PeerConnection::InitBitfield(std::uint32_t piece_count) {

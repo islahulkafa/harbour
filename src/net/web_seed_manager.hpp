@@ -44,7 +44,7 @@ public:
     WebSeedManager& operator=(WebSeedManager&&) = delete;
 
     void UpdateNetworkConfig(ProxySettings proxy, std::shared_ptr<const IpFilter> ip_filter,
-                             BindConfig bind_cfg = {});
+                             BindConfig bind_cfg = {}, bool anonymous_mode = false);
 
     void RequestPiece(TorrentId torrent_id, std::string base_url, TorrentMeta meta,
                       std::uint32_t piece,
@@ -64,6 +64,7 @@ private:
     ProxySettings proxy_{};
     std::shared_ptr<const IpFilter> ip_filter_;
     BindConfig bind_cfg_{};
+    bool anonymous_mode_{false};
     mutable std::mutex health_mutex_;
     std::unordered_map<std::string, UrlHealth> url_health_;
     std::mutex results_mutex_;

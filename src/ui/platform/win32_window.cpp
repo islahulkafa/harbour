@@ -209,21 +209,28 @@ constexpr DWORD kDwmUseImmersiveDarkMode = 20;
     if (data_obj->QueryGetData(&fmt_drop) == S_OK) {
         STGMEDIUM stg{};
         if (SUCCEEDED(data_obj->GetData(&fmt_drop, &stg)) && stg.hGlobal != nullptr) {
-            bool has_torrent = false;
+            std::size_t torrent_count = 0U;
+            bool has_any = false;
             if (const auto hdrop = static_cast<HDROP>(GlobalLock(stg.hGlobal)); hdrop != nullptr) {
                 const auto paths = ExtractDropPaths(hdrop);
+                has_any = !paths.empty();
                 for (const auto& p : paths) {
                     const auto ext = p.extension().wstring();
                     if (_wcsicmp(ext.c_str(), L".torrent") == 0) {
-                        has_torrent = true;
-                        break;
+                        ++torrent_count;
                     }
                 }
                 GlobalUnlock(stg.hGlobal);
             }
             ReleaseStgMedium(&stg);
-            if (has_torrent) {
+            if (torrent_count > 1U) {
+                return std::string("Drop .torrent files to add");
+            }
+            if (torrent_count == 1U) {
                 return std::string("Drop .torrent file to add");
+            }
+            if (has_any) {
+                return std::string("Drop file or folder to create a .torrent");
             }
         }
         return std::nullopt;

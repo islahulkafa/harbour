@@ -16,8 +16,10 @@ UiRect Bounds(SkRect rect) noexcept {
 
 } // namespace
 
-void SearchDialog::Open(const SessionSnapshot* snapshot) {
+void SearchDialog::Open(const SessionSnapshot* snapshot, std::vector<std::string> history) {
     open_ = true;
+    history_ = std::move(history);
+    history_dropdown_.Close();
     inputs_[Query].placeholder = "Search enabled indexers";
     inputs_[Query].SetText(snapshot ? snapshot->search.active_query : "");
     category_id_ = snapshot ? snapshot->search.active_category : "";
@@ -37,11 +39,14 @@ void SearchDialog::Close() {
     inputs_[Key].SetText({});
     dropdown_.Close();
     sort_dropdown_.Close();
+    history_dropdown_.Close();
     open_ = false;
 }
 
 void SearchDialog::ResetIndexer() {
     selected_id_.clear();
+    selected_result_ids_.clear();
+    anchor_result_id_.clear();
     selected_enabled_ = true;
     confirm_remove_ = false;
     for (auto field : {Name, Url, Key}) {
@@ -54,7 +59,9 @@ void SearchDialog::SelectTab(bool indexers) {
     indexers_ = indexers;
     dropdown_.Close();
     sort_dropdown_.Close();
+    history_dropdown_.Close();
     rows_.clear();
+    visible_result_ids_.clear();
     copied_until_ = 0;
     ResetIndexer();
     scroll_ = {};
@@ -91,6 +98,9 @@ void SearchDialog::Submit() {
     } else {
         copied_until_ = 0;
         selected_id_.clear();
+        selected_result_ids_.clear();
+        anchor_result_id_.clear();
+        PushSearchHistory(history_, inputs_[Query].text);
         auto& action = action_.emplace(SearchDialogAction::Type::Search);
         action.query = inputs_[Query].text;
         action.category = category_id_;
@@ -161,23 +171,35 @@ void SearchDialog::Draw(SkCanvas* canvas, float width, float height, const Dialo
     } else {
         clear_ = SkRect::MakeXYWH(right - 68, 46, 68, 28);
         submit_ = SkRect::MakeXYWH(right - 164, 46, 88, 28);
-        const float category_width = std::clamp(width * 0.24F, 112.0F, 240.0F);
+        const float category_width = std::clamp(width * 0.22F, 112.0F, 220.0F);
         category_box_ = SkRect::MakeXYWH(right - 172 - category_width, 46, category_width, 28);
-        fields_[Query] = SkRect::MakeLTRB(kPad, 46, category_box_.left() - 8, 74);
+        history_btn_ = SkRect::MakeXYWH(category_box_.left() - 78.0F, 46, 70.0F, 28);
+        fields_[Query] = SkRect::MakeLTRB(kPad, 46, history_btn_.left() - 8, 74);
+        button(history_btn_, "Recent", !history_.empty());
         button(submit_, "Search", CanSubmit(), true);
         button(clear_, "Clear", true);
-        download_ = SkRect::MakeXYWH(right - 198, footer, 110, 28);
-        pause_ = SkRect::MakeXYWH(right - 318, footer, 112, 28);
+        const std::size_t sel_count = selected_result_ids_.size();
+        const std::string dl_label =
+            sel_count > 1U ? ("Download (" + std::to_string(sel_count) + ")") : "Download";
+        const std::string copy_label =
+            selected_magnet_count_ > 1U
+                ? ("Copy Magnets (" + std::to_string(selected_magnet_count_) + ")")
+                : "Copy Magnet";
+        const float dl_w = sel_count > 1U ? 124.0F : 110.0F;
+        const float copy_w = selected_magnet_count_ > 1U ? 136.0F : 112.0F;
+        download_ = SkRect::MakeXYWH(close_.left() - 8.0F - dl_w, footer, dl_w, 28);
+        pause_ = SkRect::MakeXYWH(download_.left() - 8.0F - 108.0F, footer, 108.0F, 28);
         sort_box_ = SkRect::MakeXYWH(right - 164, 82, 164, 28);
         fields_[Filter] = SkRect::MakeLTRB(kPad, 82, sort_box_.left() - 8, 110);
         DrawDropdownTrigger(canvas, sort_box_,
                             sort_dropdown_.options[sort_dropdown_.selected_index], fonts.body,
                             palette, hovered(sort_box_), sort_dropdown_.open);
-        copy_ = SkRect::MakeXYWH(right - 438, footer, 112, 28);
-        button(copy_, "Copy Magnet", !selected_magnet_.empty());
-        fields_[Label] = SkRect::MakeXYWH(kPad, footer, std::min(250.0F, right - 458), 28);
+        copy_ = SkRect::MakeXYWH(pause_.left() - 8.0F - copy_w, footer, copy_w, 28);
+        button(copy_, copy_label, !selected_magnet_.empty());
+        fields_[Label] = SkRect::MakeXYWH(
+            kPad, footer, std::max(80.0F, std::min(250.0F, copy_.left() - 8.0F - kPad)), 28);
         DrawCheckbox(canvas, pause_, paused_, "Add paused", fonts.body, palette);
-        button(download_, "Download", !selected_id_.empty(), true);
+        button(download_, dl_label, sel_count > 0U, true);
         std::string_view status = search.status;
         if (search.searching) {
             status = "Searching...";
@@ -231,6 +253,14 @@ void SearchDialog::Draw(SkCanvas* canvas, float width, float height, const Dialo
             LayoutDropdownPopup(sort_dropdown_, Bounds(sort_box_), width, height);
             DrawDropdownPopup(canvas, sort_dropdown_, mouse_x_, mouse_y_, fonts.body, palette);
         }
+        if (history_dropdown_.open) {
+            history_dropdown_.options = history_;
+            history_dropdown_.options.push_back("Clear History");
+            history_dropdown_.selected_index = history_dropdown_.options.size();
+            LayoutDropdownPopup(history_dropdown_, Bounds(history_btn_), width, height, 24.0F,
+                                240.0F);
+            DrawDropdownPopup(canvas, history_dropdown_, mouse_x_, mouse_y_, fonts.body, palette);
+        }
     }
 }
 
@@ -279,6 +309,8 @@ void SearchDialog::DrawTable(SkCanvas* canvas, const DialogFonts& fonts,
                              const ThemePalette& palette, const SearchSnapshot& search) {
     std::vector<std::size_t> order;
     selected_magnet_.clear();
+    selected_magnet_count_ = 0U;
+    visible_result_ids_.clear();
     if (indexers_) {
         if (!selected_id_.empty() &&
             std::ranges::find(search.indexers, selected_id_, &TorznabIndexerConfig::id) ==
@@ -298,13 +330,31 @@ void SearchDialog::DrawTable(SkCanvas* canvas, const DialogFonts& fonts,
         order = FilterAndSortSearchResults(search.results, last_filter_, columns[sort],
                                            ascending[sort]);
         filtered_count_ = order.size();
-        if (!selected_id_.empty()) {
-            const auto it = std::ranges::find_if(
-                order, [&](auto i) { return search.results[i].id == selected_id_; });
-            if (it == order.end()) {
-                selected_id_.clear();
-            } else {
-                selected_magnet_ = BuildMagnetUriFromSearchResult(search.results[*it]);
+        visible_result_ids_.reserve(order.size());
+        std::unordered_set<std::string> visible_set;
+        visible_set.reserve(order.size());
+        std::vector<std::size_t> selected_order_indices;
+        for (const std::size_t idx : order) {
+            const auto& rid = search.results[idx].id;
+            visible_result_ids_.push_back(rid);
+            visible_set.insert(rid);
+            if (selected_result_ids_.contains(rid)) {
+                selected_order_indices.push_back(idx);
+            }
+        }
+        std::erase_if(selected_result_ids_,
+                      [&](const std::string& rid) { return !visible_set.contains(rid); });
+        if (!selected_id_.empty() && !visible_set.contains(selected_id_)) {
+            selected_id_ =
+                selected_result_ids_.empty() ? std::string{} : *selected_result_ids_.begin();
+        }
+        if (!selected_order_indices.empty()) {
+            selected_magnet_ =
+                BuildMagnetListFromSearchResults(search.results, selected_order_indices);
+            for (const std::size_t idx : selected_order_indices) {
+                if (!BuildMagnetUriFromSearchResult(search.results[idx]).empty()) {
+                    ++selected_magnet_count_;
+                }
             }
         }
     }
@@ -333,7 +383,8 @@ void SearchDialog::DrawTable(SkCanvas* canvas, const DialogFonts& fonts,
             SkRect::MakeXYWH(body.left(), y, body.width() - scroll_.ScrollbarInset(), kRowHeight);
         const auto& id = indexers_ ? search.indexers[i].id : search.results[order[i]].id;
         rows_.emplace_back(row, id);
-        const bool selected = !id.empty() && id == selected_id_;
+        const bool selected =
+            !id.empty() && (indexers_ ? (id == selected_id_) : selected_result_ids_.contains(id));
         if (selected || row.contains(mouse_x_, mouse_y_)) {
             SkPaint bg;
             bg.setColor(ToSkColor(selected ? palette.bg_selected : palette.bg_elevated));
@@ -383,25 +434,53 @@ UiRect SearchDialog::Track() const noexcept {
 
 void SearchDialog::Download() {
     auto& action = action_.emplace(SearchDialogAction::Type::Download);
-    action.id = selected_id_;
+    for (const auto& id : visible_result_ids_) {
+        if (selected_result_ids_.contains(id)) {
+            action.ids.push_back(id);
+        }
+    }
+    if (action.ids.empty() && !selected_id_.empty()) {
+        action.ids.push_back(selected_id_);
+    }
+    if (!action.ids.empty()) {
+        action.id = action.ids.front();
+    }
     action.category = inputs_[Label].text;
     action.paused = paused_;
     copied_until_ = 0;
 }
 
 void SearchDialog::OnDoubleClick(float x, float y) {
-    if (indexers_ || dropdown_.open || sort_dropdown_.open || !list_.contains(x, y)) {
+    if (indexers_ || dropdown_.open || sort_dropdown_.open || history_dropdown_.open ||
+        !list_.contains(x, y)) {
         return;
     }
     for (const auto& [rect, id] : rows_) {
-        if (rect.contains(x, y) && !id.empty() && id == selected_id_) {
+        if (rect.contains(x, y) && !id.empty() && selected_result_ids_.contains(id)) {
             Download();
             return;
         }
     }
 }
 
-void SearchDialog::OnMouseDown(float x, float y, const SessionSnapshot* snapshot, HWND owner) {
+void SearchDialog::OnMouseDown(float x, float y, const SessionSnapshot* snapshot, HWND owner,
+                               bool ctrl, bool shift) {
+    if (history_dropdown_.open) {
+        if (auto item = history_dropdown_.HitTestItem(x, y)) {
+            if (*item < history_.size()) {
+                inputs_[Query].SetText(history_[*item]);
+                history_dropdown_.Close();
+                Submit();
+                return;
+            }
+            if (*item == history_.size()) {
+                history_.clear();
+                action_.emplace(SearchDialogAction::Type::ClearHistory);
+            }
+        }
+        history_dropdown_.Close();
+        return;
+    }
     if (sort_dropdown_.open) {
         if (auto item = sort_dropdown_.HitTestItem(x, y)) {
             sort_dropdown_.selected_index = *item;
@@ -466,9 +545,41 @@ void SearchDialog::OnMouseDown(float x, float y, const SessionSnapshot* snapshot
                         inputs_[Key].SetText({});
                         inputs_[Key].placeholder = "API key (leave blank to keep stored)";
                         selected_enabled_ = item->enabled;
+                        selected_id_ = id;
+                    } else if (shift && !anchor_result_id_.empty()) {
+                        const auto it_a = std::ranges::find(visible_result_ids_, anchor_result_id_);
+                        const auto it_b = std::ranges::find(visible_result_ids_, id);
+                        if (it_a != visible_result_ids_.end() &&
+                            it_b != visible_result_ids_.end()) {
+                            const auto [lo, hi] = ComputeAnchorSelectionRange(
+                                static_cast<std::size_t>(it_a - visible_result_ids_.begin()),
+                                static_cast<std::size_t>(it_b - visible_result_ids_.begin()));
+                            if (!ctrl) {
+                                selected_result_ids_.clear();
+                            }
+                            for (std::size_t k = lo; k <= hi; ++k) {
+                                selected_result_ids_.insert(visible_result_ids_[k]);
+                            }
+                            selected_id_ = id;
+                        }
+                    } else if (ctrl) {
+                        if (selected_result_ids_.contains(id)) {
+                            selected_result_ids_.erase(id);
+                            selected_id_ = selected_result_ids_.empty()
+                                               ? std::string{}
+                                               : *selected_result_ids_.begin();
+                        } else {
+                            selected_result_ids_.insert(id);
+                            selected_id_ = id;
+                            anchor_result_id_ = id;
+                        }
+                    } else {
+                        selected_result_ids_.clear();
+                        selected_result_ids_.insert(id);
+                        selected_id_ = id;
+                        anchor_result_id_ = id;
                     }
                     selected_magnet_.clear();
-                    selected_id_ = id;
                     confirm_remove_ = false;
                     break;
                 }
@@ -499,6 +610,8 @@ void SearchDialog::OnMouseDown(float x, float y, const SessionSnapshot* snapshot
                 config.enabled = selected_enabled_;
             }
         }
+    } else if (history_btn_.contains(x, y) && !history_.empty()) {
+        history_dropdown_.open = true;
     } else if (sort_box_.contains(x, y)) {
         sort_dropdown_.open = true;
     } else if (category_box_.contains(x, y)) {
@@ -516,7 +629,7 @@ void SearchDialog::OnMouseDown(float x, float y, const SessionSnapshot* snapshot
         if (Win32Window::GetClipboardText(owner) == selected_magnet_) {
             copied_until_ = GetTickCount64() + 2500;
         }
-    } else if (download_.contains(x, y) && !selected_id_.empty()) {
+    } else if (download_.contains(x, y) && !selected_result_ids_.empty()) {
         Download();
     }
 }
@@ -556,9 +669,10 @@ void SearchDialog::OnMouseWheel(float delta) {
 
 bool SearchDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
                              const TextInputKeyCallbacks& clip) {
-    if (dropdown_.open || sort_dropdown_.open) {
+    if (dropdown_.open || sort_dropdown_.open || history_dropdown_.open) {
         dropdown_.Close();
         sort_dropdown_.Close();
+        history_dropdown_.Close();
         return true;
     }
     if (vk == VK_ESCAPE) {
@@ -586,6 +700,15 @@ bool SearchDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift,
             }
             return HandleTextInputKey(input, vk, ctrl, shift, clip);
         }
+    }
+    if (!indexers_ && ctrl && vk == 'A' && !visible_result_ids_.empty()) {
+        selected_result_ids_.clear();
+        for (const auto& rid : visible_result_ids_) {
+            selected_result_ids_.insert(rid);
+        }
+        selected_id_ = visible_result_ids_.front();
+        anchor_result_id_ = selected_id_;
+        return true;
     }
     return false;
 }
@@ -615,6 +738,12 @@ CursorShape SearchDialog::CursorForPoint(float x, float y) const noexcept {
                    ? CursorShape::Hand
                    : CursorShape::Arrow;
     }
+    if (history_dropdown_.open) {
+        return (history_dropdown_.HitTestItem(x, y).has_value() ||
+                history_dropdown_.trigger_rect.Contains(x, y))
+                   ? CursorShape::Hand
+                   : CursorShape::Arrow;
+    }
     for (std::size_t i = 0; i < fields_.size(); ++i) {
         if (!fields_[i].isEmpty() && fields_[i].contains(x, y)) {
             if (i == Query && !inputs_[Query].text.empty() &&
@@ -625,6 +754,7 @@ CursorShape SearchDialog::CursorForPoint(float x, float y) const noexcept {
         }
     }
     const bool has_sel_id = !selected_id_.empty();
+    const bool has_res_sel = !selected_result_ids_.empty();
     const bool has_mag = !selected_magnet_.empty();
     const bool can_search = enabled_indexer_ && !inputs_[Query].text.empty();
     const bool action =
@@ -633,8 +763,9 @@ CursorShape SearchDialog::CursorForPoint(float x, float y) const noexcept {
                                toggle_.contains(x, y) || new_.contains(x, y))) ||
                (CanSubmit() && submit_.contains(x, y)))
             : (clear_.contains(x, y) || category_box_.contains(x, y) || sort_box_.contains(x, y) ||
-               pause_.contains(x, y) || (can_search && submit_.contains(x, y)) ||
-               (has_mag && (copy_.contains(x, y) || download_.contains(x, y))));
+               (!history_.empty() && history_btn_.contains(x, y)) || pause_.contains(x, y) ||
+               (can_search && submit_.contains(x, y)) || (has_mag && copy_.contains(x, y)) ||
+               (has_res_sel && download_.contains(x, y)));
     if (action || close_.contains(x, y) || search_tab_.contains(x, y) ||
         indexers_tab_.contains(x, y) || (!rows_.empty() && list_.contains(x, y))) {
         return CursorShape::Hand;

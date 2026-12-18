@@ -91,6 +91,7 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
     notify_complete_box_ = SkRect::MakeEmpty();
     auto_start_box_ = SkRect::MakeEmpty();
     clipboard_box_ = SkRect::MakeEmpty();
+    check_updates_box_ = SkRect::MakeEmpty();
     prevent_sleep_box_ = SkRect::MakeEmpty();
     port_rect_ = SkRect::MakeEmpty();
     dl_rect_ = SkRect::MakeEmpty();
@@ -98,6 +99,7 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
     transport_btn_ = SkRect::MakeEmpty();
     bind_iface_btn_ = SkRect::MakeEmpty();
     enc_btn_ = SkRect::MakeEmpty();
+    anonymous_mode_box_ = SkRect::MakeEmpty();
     theme_btn_ = SkRect::MakeEmpty();
     dht_box_ = SkRect::MakeEmpty();
     pex_box_ = SkRect::MakeEmpty();
@@ -172,11 +174,14 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
                           inc_enabled && inc_browse_btn_.contains(mouse_x_, mouse_y_), false,
                           inc_enabled);
         y += 32.0F;
-        default_auto_tmm_box_ = SkRect::MakeXYWH(content.left(), y, content.width(), 22.0F);
+        default_auto_tmm_box_ = SkRect::MakeXYWH(content.left(), y, half_w, 22.0F);
         default_auto_tmm_anim_.SetTarget(draft_.default_auto_tmm ? 1.0F : 0.0F);
-        DrawCheckbox(canvas, default_auto_tmm_box_, draft_.default_auto_tmm,
-                     "Default Automatic Torrent Management (Auto-TMM)", fonts.body, palette,
-                     default_auto_tmm_anim_.current);
+        DrawCheckbox(canvas, default_auto_tmm_box_, draft_.default_auto_tmm, "Default Auto-TMM",
+                     fonts.body, palette, default_auto_tmm_anim_.current);
+        preallocate_box_ = SkRect::MakeXYWH(content.left() + half_w + 16.0F, y, half_w, 22.0F);
+        preallocate_anim_.SetTarget(draft_.storage_staging.preallocate_files ? 1.0F : 0.0F);
+        DrawCheckbox(canvas, preallocate_box_, draft_.storage_staging.preallocate_files,
+                     "Preallocate disk space", fonts.body, palette, preallocate_anim_.current);
 
         y = sec2_y;
         DrawTextBox(canvas, "Theme", fonts.body, palette.text_secondary,
@@ -209,11 +214,16 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
                      "Watch clipboard for magnet links", fonts.body, palette,
                      clipboard_anim_.current);
         y += 28.0F;
-        prevent_sleep_box_ = SkRect::MakeXYWH(content.left(), y, content.width(), 22.0F);
+        prevent_sleep_box_ = SkRect::MakeXYWH(content.left(), y, half_w, 22.0F);
         prevent_sleep_anim_.SetTarget(draft_.prevent_sleep_while_downloading ? 1.0F : 0.0F);
         DrawCheckbox(canvas, prevent_sleep_box_, draft_.prevent_sleep_while_downloading,
-                     "Prevent Windows sleep while downloading", fonts.body, palette,
+                     "Prevent sleep while downloading", fonts.body, palette,
                      prevent_sleep_anim_.current);
+        check_updates_box_ = SkRect::MakeXYWH(content.left() + half_w + 16.0F, y, half_w, 22.0F);
+        check_updates_anim_.SetTarget(draft_.check_for_updates_on_startup ? 1.0F : 0.0F);
+        DrawCheckbox(canvas, check_updates_box_, draft_.check_for_updates_on_startup,
+                     "Check for updates on startup", fonts.body, palette,
+                     check_updates_anim_.current);
         y += 30.0F;
 
         assoc_btn_ = SkRect::MakeXYWH(content.left(), y, 250.0F, 26.0F);
@@ -489,34 +499,54 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
         const float sec2_y =
             draw_split_sections("Encryption & SOCKS5 Proxy", 206.0F, "IP Filtering");
         DrawTextBox(canvas, "Encryption", fonts.body, palette.text_secondary,
-                    SkRect::MakeXYWH(content.left(), y, content.width() - 190.0F, 26.0F),
-                    TextAlign::Left, false);
-        enc_btn_ = SkRect::MakeXYWH(content.right() - 180.0F, y, 180.0F, 26.0F);
+                    SkRect::MakeXYWH(content.left(), y, 82.0F, 26.0F), TextAlign::Left, false);
+        enc_btn_ = SkRect::MakeXYWH(content.left() + 86.0F, y, half_w - 86.0F, 26.0F);
         DrawDropdownTrigger(canvas, enc_btn_, EncryptionLabel(draft_.encryption), fonts.body,
                             palette, enc_btn_.contains(mouse_x_, mouse_y_),
                             dropdown_.open && dropdown_.id == 4, true);
+        anonymous_mode_box_ =
+            SkRect::MakeXYWH(content.left() + half_w + 16.0F, y + 2.0F, half_w, 22.0F);
+        anonymous_mode_anim_.SetTarget(draft_.anonymous_mode ? 1.0F : 0.0F);
+        DrawCheckbox(canvas, anonymous_mode_box_, draft_.anonymous_mode, "Anonymous mode",
+                     fonts.body, palette, anonymous_mode_anim_.current);
+        tooltip_zones_.push_back(TooltipZone{
+            UiRect{anonymous_mode_box_.left(), anonymous_mode_box_.top(),
+                   anonymous_mode_box_.width(), anonymous_mode_box_.height()},
+            "Strip client ID, BEP 10 version/port, HTTP User-Agent, LSD, and UPnP/NAT-PMP"});
         y += 34.0F;
 
         proxy_enabled_box_ = SkRect::MakeXYWH(content.left(), y, half_w, 22.0F);
         proxy_leak_box_ = SkRect::MakeXYWH(content.left() + half_w + 16.0F, y, half_w, 22.0F);
         proxy_enabled_anim_.SetTarget(draft_.proxy.enabled ? 1.0F : 0.0F);
         proxy_leak_anim_.SetTarget(draft_.proxy.strict_leak_guard ? 1.0F : 0.0F);
-        DrawCheckbox(canvas, proxy_enabled_box_, draft_.proxy.enabled, "Use SOCKS5 proxy",
-                     fonts.body, palette, proxy_enabled_anim_.current);
-        DrawCheckbox(canvas, proxy_leak_box_, draft_.proxy.strict_leak_guard,
-                     "Strict UDP leak guard", fonts.body, palette, proxy_leak_anim_.current);
+        DrawCheckbox(canvas, proxy_enabled_box_, draft_.proxy.enabled, "Enable proxy", fonts.body,
+                     palette, proxy_enabled_anim_.current);
+        DrawCheckbox(canvas, proxy_leak_box_, draft_.proxy.strict_leak_guard, "Strict leak guard",
+                     fonts.body, palette, proxy_leak_anim_.current);
         y += 28.0F;
 
-        const float host_w = content.width() - 108.0F;
         const bool proxy_on = draft_.proxy.enabled;
+        constexpr float kTypeW = 136.0F;
+        constexpr float kPortW = 88.0F;
+        const float host_w = content.width() - kTypeW - kPortW - 16.0F;
         const ColorRgba proxy_label_color = proxy_on ? palette.text_secondary : palette.text_muted;
+        DrawTextBox(canvas, "Proxy type", fonts.small, proxy_label_color,
+                    SkRect::MakeXYWH(content.left(), y, kTypeW, 14.0F));
         DrawTextBox(canvas, "Proxy host", fonts.small, proxy_label_color,
-                    SkRect::MakeXYWH(content.left(), y, host_w, 14.0F));
-        DrawTextBox(canvas, "Port", fonts.small, proxy_label_color,
-                    SkRect::MakeXYWH(content.left() + host_w + 8.0F, y, 100.0F, 14.0F));
+                    SkRect::MakeXYWH(content.left() + kTypeW + 8.0F, y, host_w, 14.0F));
+        DrawTextBox(
+            canvas, "Port", fonts.small, proxy_label_color,
+            SkRect::MakeXYWH(content.left() + kTypeW + 8.0F + host_w + 8.0F, y, kPortW, 14.0F));
         y += 16.0F;
-        proxy_host_rect_ = SkRect::MakeXYWH(content.left(), y, host_w, 26.0F);
-        proxy_port_rect_ = SkRect::MakeXYWH(content.left() + host_w + 8.0F, y, 100.0F, 26.0F);
+        proxy_type_btn_ = SkRect::MakeXYWH(content.left(), y, kTypeW, 26.0F);
+        proxy_host_rect_ = SkRect::MakeXYWH(content.left() + kTypeW + 8.0F, y, host_w, 26.0F);
+        proxy_port_rect_ =
+            SkRect::MakeXYWH(content.left() + kTypeW + 8.0F + host_w + 8.0F, y, kPortW, 26.0F);
+        const std::string_view proxy_type_label =
+            (draft_.proxy.type == ProxyType::Http) ? "HTTP" : "SOCKS5";
+        DrawDropdownTrigger(canvas, proxy_type_btn_, proxy_type_label, fonts.body, palette,
+                            proxy_on && proxy_type_btn_.contains(mouse_x_, mouse_y_),
+                            dropdown_.open && dropdown_.id == 6, proxy_on);
         DrawSearchInput(canvas, proxy_host_rect_, proxy_host_input_, fonts.body, palette,
                         cursor_visible, false, proxy_on);
         DrawSearchInput(canvas, proxy_port_rect_, proxy_port_input_, fonts.body, palette,
