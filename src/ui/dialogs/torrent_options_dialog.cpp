@@ -96,18 +96,15 @@ void TorrentOptionsDialog::Open(const TorrentSnapshot& snap, Tab initial_tab) {
             web_seeds_.push_back(ws.url);
         }
     }
+    sequential_ = snap.sequential;
+    first_last_piece_priority_ = snap.first_last_piece_priority;
+    super_seeding_ = snap.super_seeding;
     selected_tracker_.reset();
     selected_webseed_.reset();
     list_scroll_ = {};
     error_text_.clear();
     submission_.reset();
     hovered_tab_.reset();
-    for (auto& a : tab_hover_anims_) {
-        a.Snap(0.0F);
-    }
-    tab_indicator_anim_.Snap(TabBarActiveIndicatorX(SkRect::MakeXYWH(20.0F, 12.0F, 520.0F, 34.0F),
-                                                    kOptionTabs.size(),
-                                                    static_cast<std::size_t>(active_tab_)));
     open_ = true;
 }
 
@@ -169,12 +166,6 @@ void TorrentOptionsDialog::OpenBatch(std::span<const TorrentSnapshot* const> sna
     error_text_.clear();
     submission_.reset();
     hovered_tab_.reset();
-    for (auto& a : tab_hover_anims_) {
-        a.Snap(0.0F);
-    }
-    tab_indicator_anim_.Snap(TabBarActiveIndicatorX(SkRect::MakeXYWH(20.0F, 12.0F, 520.0F, 34.0F),
-                                                    kOptionTabs.size(),
-                                                    static_cast<std::size_t>(active_tab_)));
     open_ = true;
 }
 
@@ -233,6 +224,9 @@ void TorrentOptionsDialog::Draw(SkCanvas* canvas, float win_w, float win_h,
     time_ovr_rect_ = SkRect::MakeEmpty();
     peer_rect_ = SkRect::MakeEmpty();
     add_peer_btn_ = SkRect::MakeEmpty();
+    seq_box_ = SkRect::MakeEmpty();
+    first_last_box_ = SkRect::MakeEmpty();
+    super_seed_box_ = SkRect::MakeEmpty();
     tracker_rect_ = SkRect::MakeEmpty();
     add_tracker_btn_ = SkRect::MakeEmpty();
     remove_tracker_btn_ = SkRect::MakeEmpty();
@@ -290,8 +284,21 @@ void TorrentOptionsDialog::Draw(SkCanvas* canvas, float win_w, float win_h,
                 SkRect::MakeLTRB(inner.left(), bw_box.bottom() + 14.0F, inner.right(),
                                  bw_box.bottom() + 36.0F));
         } else {
-            const SkRect peer_box = SkRect::MakeLTRB(inner.left(), bw_box.bottom() + 10.0F,
-                                                     inner.right(), bw_box.bottom() + 84.0F);
+            const SkRect mode_box = SkRect::MakeLTRB(inner.left(), bw_box.bottom() + 10.0F,
+                                                     inner.right(), bw_box.bottom() + 66.0F);
+            DrawGroupBox(canvas, mode_box, "Download & Seeding Modes", fonts.small, palette);
+            const float my = mode_box.top() + 24.0F;
+            seq_box_ = SkRect::MakeXYWH(gx, my, 152.0F, 22.0F);
+            first_last_box_ = SkRect::MakeXYWH(seq_box_.right() + 12.0F, my, 184.0F, 22.0F);
+            super_seed_box_ = SkRect::MakeXYWH(first_last_box_.right() + 12.0F, my, 156.0F, 22.0F);
+            DrawCheckbox(canvas, seq_box_, sequential_, "Sequential order", fonts.body, palette);
+            DrawCheckbox(canvas, first_last_box_, first_last_piece_priority_,
+                         "First and last pieces first", fonts.body, palette);
+            DrawCheckbox(canvas, super_seed_box_, super_seeding_, "Super seeding mode", fonts.body,
+                         palette);
+
+            const SkRect peer_box = SkRect::MakeLTRB(inner.left(), mode_box.bottom() + 10.0F,
+                                                     inner.right(), mode_box.bottom() + 84.0F);
             DrawGroupBox(canvas, peer_box, "Manual Peer", fonts.small, palette);
             float py = peer_box.top() + 20.0F;
             DrawTextBox(canvas, "Peer endpoint (ip:port)", fonts.small, palette.text_secondary,
@@ -497,6 +504,18 @@ bool TorrentOptionsDialog::OnMouseDown(float x, float y) {
             }
         }
     }
+    if (seq_box_.contains(x, y)) {
+        sequential_ = !sequential_;
+        return true;
+    }
+    if (first_last_box_.contains(x, y)) {
+        first_last_piece_priority_ = !first_last_piece_priority_;
+        return true;
+    }
+    if (super_seed_box_.contains(x, y)) {
+        super_seeding_ = !super_seeding_;
+        return true;
+    }
     if (add_peer_btn_.contains(x, y)) {
         auto ep = ParseEndpointText(peer_input_.text);
         if (!ep.has_value()) {
@@ -638,6 +657,9 @@ void TorrentOptionsDialog::TrySave(bool close_after) {
         return;
     }
     sub.torrent_id = torrent_id_;
+    sub.sequential = sequential_;
+    sub.first_last_piece_priority = first_last_piece_priority_;
+    sub.super_seeding = super_seeding_;
     sub.download_limit_bps = ParseUintOr(dl_input_.text, 0) * 1024ULL;
     sub.upload_limit_bps = ParseUintOr(ul_input_.text, 0) * 1024ULL;
     try {
@@ -725,19 +747,9 @@ bool TorrentOptionsDialog::OnChar(std::uint32_t codepoint) {
     return true;
 }
 
-bool TorrentOptionsDialog::StepAnimation(float dt_sec, bool animations_enabled) noexcept {
-    bool active = tab_indicator_anim_.Step(dt_sec, animations_enabled);
-    for (auto& a : tab_hover_anims_) {
-        active |= a.Step(dt_sec, animations_enabled);
-    }
-    return active;
-}
+bool TorrentOptionsDialog::StepAnimation(float, bool) noexcept { return false; }
 
-bool TorrentOptionsDialog::IsAnimating() const noexcept {
-    return tab_indicator_anim_.IsActive() ||
-           std::any_of(tab_hover_anims_.begin(), tab_hover_anims_.end(),
-                       [](const auto& a) { return a.IsActive(); });
-}
+bool TorrentOptionsDialog::IsAnimating() const noexcept { return false; }
 
 std::optional<TorrentOptionsSubmission> TorrentOptionsDialog::TakeSubmission() {
     auto out = std::move(submission_);

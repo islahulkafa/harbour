@@ -38,7 +38,7 @@ void TrackerManager::UpdateNetworkConfig(ProxySettings proxy,
     proxy_ = std::move(proxy);
     ip_filter_ = std::move(ip_filter);
     filter_trackers_ = filter_trackers;
-    bind_cfg_ = std::move(bind_cfg);
+    bind_cfg_ = bind_cfg;
     ipv6_hint_ = std::move(ipv6_hint);
     anonymous_mode_ = anonymous_mode;
 }
@@ -82,8 +82,7 @@ Result<TrackerResponse> TrackerManager::AnnounceSingleUrl(
     }
     if (parsed->scheme == "udp") {
         if (proxy.enabled && proxy.type == ProxyType::Http) {
-            return MakeError(ErrorCode::PermissionDenied,
-                             "UDP tracker unsupported over HTTP CONNECT proxy");
+            return MakeError(ErrorCode::Unsupported, std::string{kUdpViaHttpProxySkipped});
         }
         if (f_ptr != nullptr) {
             auto eps = ResolveHost(parsed->host, parsed->port);
@@ -122,7 +121,7 @@ void TrackerManager::RequestAnnounceUrl(TorrentId id, std::string url, TrackerAn
 
     if (!proxy_copy.enabled && !bind_copy.IsBlocked() && !req.ipv6_hint.has_value() &&
         ipv6_hint_copy.has_value()) {
-        req.ipv6_hint = ipv6_hint_copy;
+        req.ipv6_hint = std::move(ipv6_hint_copy);
     }
 
     pool_.Enqueue([this, id, url = std::move(url), req, timeout, stop_flag = stop_flag_,
@@ -189,7 +188,7 @@ void TrackerManager::RequestAnnounce(TorrentId id, TrackerAnnounceRequest req,
 
     if (!proxy_copy.enabled && !bind_copy.IsBlocked() && !req.ipv6_hint.has_value() &&
         ipv6_hint_copy.has_value()) {
-        req.ipv6_hint = ipv6_hint_copy;
+        req.ipv6_hint = std::move(ipv6_hint_copy);
     }
 
     pool_.Enqueue([this, id, req, timeout, stop_flag = stop_flag_,
@@ -236,8 +235,7 @@ Result<TrackerScrapeStats> TrackerManager::ScrapeSingleUrl(
     }
     if (parsed->scheme == "udp") {
         if (proxy.enabled && proxy.type == ProxyType::Http) {
-            return MakeError(ErrorCode::PermissionDenied,
-                             "UDP scrape unsupported over HTTP CONNECT proxy");
+            return MakeError(ErrorCode::Unsupported, std::string{kUdpViaHttpProxySkipped});
         }
         if (f_ptr != nullptr) {
             auto eps = ResolveHost(parsed->host, parsed->port);
@@ -302,7 +300,7 @@ void TrackerManager::RequestScrape(TorrentId id, InfoHash info_hash,
                         return;
                     }
                     PushScrapeResultAndWake(TrackerScrapeResult{
-                        .torrent_id = id, .tracker_url = std::move(url), .stats = std::move(res)});
+                        .torrent_id = id, .tracker_url = url, .stats = std::move(res)});
                 });
                 ++dispatched;
             }

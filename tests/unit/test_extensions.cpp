@@ -153,6 +153,17 @@ TEST(PeerClientIdTest, DecodesBep10AzureusShadowAndMainlineIds) {
     EXPECT_EQ(harbour::DecodePeerClientName(make_id("-ZZ1234-abcdefghijkl")), "ZZ1234");
     EXPECT_EQ(harbour::DecodePeerClientName(make_id("\x01\x02\x03\x04\x05\x06\x07\x08")),
               "Unknown");
+    // Non-printable / whitespace-only ext_client_version falls back to peer_id.
+    EXPECT_EQ(harbour::DecodePeerClientName(qb, "\x01\x02\r\n   \t"), "qBittorrent 4.6.5");
+    // Very long ext_client_version is truncated to 64 chars.
+    const std::string long_ver(100U, 'X');
+    EXPECT_EQ(harbour::DecodePeerClientName(qb, long_ver).size(), 64U);
+    // Azureus-style ID with non-base62 version characters stops cleanly at invalid char.
+    EXPECT_EQ(harbour::DecodePeerClientName(make_id("-qB4!50-abcdefghijkl")), "qBittorrent 4");
+    EXPECT_EQ(harbour::DecodePeerClientName(make_id("-qB!!!!-abcdefghijkl")), "qBittorrent");
+    // Unknown Azureus code with only non-printable chars returns "Unknown".
+    EXPECT_EQ(harbour::DecodePeerClientName(make_id("-\x01\x02\x03\x04\x05\x06-abcdefghijkl")),
+              "Unknown");
 }
 
 TEST(ExtensionProtocolTest, EncodesAndParsesBep21UploadOnlyAndAnonymousMode) {

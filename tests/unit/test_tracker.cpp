@@ -411,7 +411,41 @@ TEST(TrackerScrapeTest, RejectsUdpScrapeWhenStrictLeakGuardEnabled) {
     }
     ASSERT_EQ(results.size(), 1U);
     ASSERT_FALSE(results[0].stats.has_value());
-    EXPECT_EQ(results[0].stats.error().code, harbour::ErrorCode::PermissionDenied);
+    EXPECT_EQ(results[0].stats.error().code, harbour::ErrorCode::Unsupported);
+    EXPECT_EQ(results[0].stats.error().message, harbour::kUdpViaHttpProxySkipped);
+}
+
+TEST(TrackerScrapeTest, SkipsUdpAnnounceOverHttpProxyWithoutIo) {
+    auto poller = harbour::Poller::Create();
+    ASSERT_TRUE(poller.has_value());
+    harbour::TrackerManager mgr([&poller] { poller->WakeUp(); });
+
+    harbour::ProxySettings proxy{};
+    proxy.enabled = true;
+    proxy.type = harbour::ProxyType::Http;
+    proxy.host = "127.0.0.1";
+    proxy.port = 1080;
+    proxy.strict_leak_guard = true;
+    mgr.UpdateNetworkConfig(proxy, nullptr, false);
+
+    harbour::TrackerAnnounceRequest req{};
+    req.info_hash.fill(std::byte{0x44});
+    req.peer_id.fill(std::byte{0x55});
+    req.port = 51413;
+    mgr.RequestAnnounceUrl(2, "udp://192.0.2.1:6969/announce", req, std::chrono::milliseconds(500));
+
+    std::vector<harbour::TrackerAnnounceResult> results;
+    const auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (results.empty() && std::chrono::steady_clock::now() < dl) {
+        (void)poller->Poll(std::chrono::milliseconds(20));
+        auto popped = mgr.PopResults();
+        results.insert(results.end(), std::make_move_iterator(popped.begin()),
+                       std::make_move_iterator(popped.end()));
+    }
+    ASSERT_EQ(results.size(), 1U);
+    ASSERT_FALSE(results[0].response.has_value());
+    EXPECT_EQ(results[0].response.error().code, harbour::ErrorCode::Unsupported);
+    EXPECT_EQ(results[0].response.error().message, harbour::kUdpViaHttpProxySkipped);
 }
 
 TEST(TrackerBep7Test, EncodesIpv6HintAndFormatsIpv6HttpHostHeader) {

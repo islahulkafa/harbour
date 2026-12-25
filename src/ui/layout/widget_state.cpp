@@ -723,19 +723,6 @@ std::string FormatEta(std::uint64_t seconds) {
     return buf;
 }
 
-std::string FormatDiskCacheMetric(std::uint64_t hits, std::uint64_t misses,
-                                  std::size_t cache_bytes) {
-    const std::uint64_t total = hits + misses;
-    if (total == 0ULL && cache_bytes == 0U) {
-        return "Cache: -";
-    }
-    if (total == 0ULL) {
-        return "Cache: - (" + FormatBytes(cache_bytes) + ")";
-    }
-    const unsigned pct = static_cast<unsigned>((hits * 100ULL + total / 2ULL) / total);
-    return "Cache: " + std::to_string(pct) + "% (" + FormatBytes(cache_bytes) + ")";
-}
-
 std::string FormatSelectionSummary(std::size_t count, std::uint64_t total_bytes) {
     if (count <= 1U) {
         return {};
@@ -1026,39 +1013,28 @@ std::vector<bool> ComputeStatusBarVisibility(float total_w, float left_reserved_
 ToolbarSearchLayout ComputeToolbarSearchLayout(float left_end_x, float right_edge_x, float top_y,
                                                float ctrl_h) noexcept {
     ToolbarSearchLayout out;
-    constexpr float kFilterByBtnW = 92.0F;
-    constexpr float kFilterByLabelW = 58.0F;
-    constexpr float kMaxSearchW = 220.0F;
+    constexpr float kMaxSearchW = 240.0F;
     constexpr float kMinSearchW = 120.0F;
     constexpr float kMinGap = 12.0F;
 
     const float avail = right_edge_x - (left_end_x + kMinGap);
-    if (avail < kMinSearchW + kFilterByBtnW + 8.0F) {
+    if (avail < kMinSearchW) {
         return out;
     }
 
-    out.filter_btn = UiRect{right_edge_x - kFilterByBtnW, top_y, kFilterByBtnW, ctrl_h};
-    const float with_label_needed = kMinSearchW + 8.0F + kFilterByLabelW + 4.0F + kFilterByBtnW;
-    float search_right = out.filter_btn.x - 8.0F;
-    if (avail >= with_label_needed) {
-        out.filter_label =
-            UiRect{out.filter_btn.x - kFilterByLabelW - 4.0F, top_y, kFilterByLabelW, ctrl_h};
-        search_right = out.filter_label.x - 8.0F;
-    }
-    const float search_w =
-        std::clamp(search_right - (left_end_x + kMinGap), kMinSearchW, kMaxSearchW);
-    out.search = UiRect{search_right - search_w, top_y, search_w, ctrl_h};
+    const float search_w = std::clamp(avail, kMinSearchW, kMaxSearchW);
+    out.search = UiRect{right_edge_x - search_w, top_y, search_w, ctrl_h};
     return out;
 }
 
-std::vector<float> ComputeInspectorTabWidths(float avail_w, std::span<const float> ideal_widths,
-                                             float speed_w) noexcept {
+std::vector<float> ComputeInspectorTabWidths(float avail_w,
+                                             std::span<const float> ideal_widths) noexcept {
     std::vector<float> widths(ideal_widths.begin(), ideal_widths.end());
     float total_left = 0.0F;
     for (float w : widths) {
         total_left += w;
     }
-    const float budget = std::max(0.0F, avail_w - speed_w);
+    const float budget = std::max(0.0F, avail_w);
     if (total_left <= budget || total_left <= 0.0F || widths.empty()) {
         return widths;
     }

@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -18,6 +19,9 @@
 #include "tracker/http_tracker.hpp"
 
 namespace harbour {
+
+inline constexpr std::string_view kUdpViaHttpProxySkipped =
+    "Skipped: UDP unavailable via HTTP proxy";
 
 struct TrackerAnnounceResult {
     TorrentId torrent_id{0};

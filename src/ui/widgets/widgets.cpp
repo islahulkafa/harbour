@@ -457,6 +457,7 @@ void DrawDropdownPopup(SkCanvas* canvas, const DropdownState& state, float mouse
     canvas->drawRRect(SkRRect::MakeRectXY(br, 2.0F, 2.0F), border);
 }
 
+namespace {
 SkRect TextInputInnerRect(SkRect rect, const TextInputState& input, bool leading_search_icon,
                           bool enabled) noexcept {
     SkRect inner = rect;
@@ -470,6 +471,7 @@ SkRect TextInputInnerRect(SkRect rect, const TextInputState& input, bool leading
     }
     return inner;
 }
+} // namespace
 
 std::size_t HitTestTextInputByte(std::string_view text, const SkFont& font,
                                  float local_x) noexcept {
@@ -703,17 +705,6 @@ float DrawKeycap(SkCanvas* canvas, float x, float y, std::string_view label, con
     return w;
 }
 
-void DrawDialogFooter(SkCanvas* canvas, SkRect content, float footer_y,
-                      const ThemePalette& palette) {
-    if (canvas == nullptr) {
-        return;
-    }
-    SkPaint sep;
-    sep.setColor(ToSkColor(palette.border_subtle));
-    sep.setStrokeWidth(1.0F);
-    canvas->drawLine(content.left() - 20.0F, footer_y, content.right() + 20.0F, footer_y, sep);
-}
-
 void DrawClassicDialogFooter(SkCanvas* canvas, float win_w, float win_h,
                              const ThemePalette& palette, std::string_view error_text,
                              const SkFont* error_font, float error_max_x) {
@@ -755,92 +746,6 @@ void DrawInsetListFrame(SkCanvas* canvas, SkRect rect, const ThemePalette& palet
     border.setStrokeWidth(1.0F);
     border.setColor(ToSkColor(palette.border_strong));
     canvas->drawRRect(SkRRect::MakeRectXY(rect.makeInset(0.5F, 0.5F), 2.0F, 2.0F), border);
-}
-
-void DrawTabBar(SkCanvas* canvas, SkRect rect, std::span<const std::string_view> labels,
-                std::size_t active_tab, std::optional<std::size_t> hovered_tab, const SkFont& font,
-                const ThemePalette& palette, std::optional<float> active_indicator_x,
-                std::span<const float> hover_alphas) {
-    if (canvas == nullptr || labels.empty()) {
-        return;
-    }
-    SkPaint bg;
-    bg.setColor(ToSkColor(palette.bg_surface));
-    canvas->drawRect(rect, bg);
-
-    SkPaint border;
-    border.setColor(ToSkColor(palette.border_subtle));
-    canvas->drawLine(rect.left(), rect.bottom() - 1.0F, rect.right(), rect.bottom() - 1.0F, border);
-
-    constexpr float kPadLeft = 12.0F;
-    const float usable_w = std::max(0.0F, rect.width() - kPadLeft * 2.0F);
-    const float tab_w = std::min(100.0F, usable_w / static_cast<float>(labels.size()));
-    for (std::size_t i = 0; i < labels.size(); ++i) {
-        const SkRect tab_rect = SkRect::MakeXYWH(
-            rect.x() + kPadLeft + static_cast<float>(i) * tab_w, rect.y(), tab_w, rect.height());
-        const bool is_active = (i == active_tab);
-        const bool is_hover = hovered_tab.has_value() && *hovered_tab == i;
-        const float hover_t = (i < hover_alphas.size()) ? std::clamp(hover_alphas[i], 0.0F, 1.0F)
-                                                        : (is_hover ? 1.0F : 0.0F);
-        if (!is_active && hover_t > 0.01F) {
-            SkRect pill = tab_rect;
-            pill.inset(4.0F, 4.0F);
-            SkPaint hover_bg;
-            hover_bg.setAntiAlias(true);
-            hover_bg.setColor(
-                ToSkColor(palette.bg_elevated, static_cast<std::uint8_t>(hover_t * 255.0F)));
-            canvas->drawRRect(SkRRect::MakeRectXY(pill, 5.0F, 5.0F), hover_bg);
-        }
-        const ColorRgba text_color =
-            is_active ? palette.text_primary
-                      : LerpColor(palette.text_secondary, palette.text_primary, hover_t);
-        DrawTextBox(canvas, labels[i], font, text_color, tab_rect, TextAlign::Center, true);
-    }
-
-    if (active_tab < labels.size()) {
-        const float ind_w = std::max(16.0F, tab_w - 28.0F);
-        const float ind_x = active_indicator_x.has_value()
-                                ? *active_indicator_x
-                                : TabBarActiveIndicatorX(rect, labels.size(), active_tab);
-        SkPaint indicator;
-        indicator.setAntiAlias(true);
-        indicator.setColor(ToSkColor(palette.accent_primary));
-        canvas->drawRRect(
-            SkRRect::MakeRectXY(SkRect::MakeXYWH(ind_x, rect.bottom() - 2.0F, ind_w, 2.0F), 1.0F,
-                                1.0F),
-            indicator);
-    }
-}
-
-float TabBarActiveIndicatorX(SkRect rect, std::size_t tab_count, std::size_t active_tab) noexcept {
-    if (tab_count == 0U) {
-        return rect.left();
-    }
-    constexpr float kPadLeft = 12.0F;
-    const float usable_w = std::max(0.0F, rect.width() - kPadLeft * 2.0F);
-    const float tab_w = std::min(100.0F, usable_w / static_cast<float>(tab_count));
-    const float ind_w = std::max(16.0F, tab_w - 28.0F);
-    const float tab_center_x =
-        rect.x() + kPadLeft + (static_cast<float>(active_tab) + 0.5F) * tab_w;
-    return tab_center_x - ind_w * 0.5F;
-}
-
-std::optional<std::size_t> HitTestTabBar(SkRect rect, std::size_t tab_count, float x,
-                                         float y) noexcept {
-    if (tab_count == 0U || !rect.contains(x, y)) {
-        return std::nullopt;
-    }
-    constexpr float kPadLeft = 12.0F;
-    const float usable_w = std::max(0.0F, rect.width() - kPadLeft * 2.0F);
-    const float tab_w = std::min(100.0F, usable_w / static_cast<float>(tab_count));
-    if (tab_w <= 0.0F || x < rect.left() + kPadLeft) {
-        return std::nullopt;
-    }
-    const auto idx = static_cast<std::size_t>((x - (rect.left() + kPadLeft)) / tab_w);
-    if (idx < tab_count) {
-        return idx;
-    }
-    return std::nullopt;
 }
 
 void DrawCheckbox(SkCanvas* canvas, SkRect rect, bool checked, std::string_view label,

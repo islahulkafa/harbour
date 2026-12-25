@@ -23,7 +23,7 @@ In **Settings > General**, both options are off by default:
 
 Right-click the table header to enable **Added On**, **Completed On**, **Availability**, **Tags** or **Save Path**, drag any column header to reorder columns (persisted in `ui_state.dat`), double-click a column divider to auto-fit its width, or choose **Reset Columns** to restore default order and widths. The dates use local time. Availability counts full distributed copies plus the fraction of pieces with another copy, including your own pieces. Narrow windows may hide columns until more space is available.
 
-Double-click a torrent row to reveal its destination in Windows Explorer. In the inspector pane, **Peers** (defaulting to Down Speed descending) and **Trackers** (defaulting to BEP 12 tier order) support clickable column sorting, and **Content** includes a live path filter with **All**/**None** priority buttons for matched files plus **Open File** / **Open Containing Folder** (and double-click to open completed files).
+Double-click a torrent row to reveal its destination in Windows Explorer. In the inspector pane, **Peers** (defaulting to Down Speed descending, with a decoded Client column from BEP 10 `v` or Azureus/Shadow/Mainline peer IDs) and **Trackers** (defaulting to BEP 12 tier order) support clickable column sorting, and **Content** includes a live path filter with **All**/**None** priority buttons for matched files plus **Open File** / **Open Containing Folder** (and double-click to open completed files).
 
 The taskbar shows byte-weighted progress in green, yellow when all incomplete downloads are paused, and red on errors. It clears when only seeds remain.
 
@@ -81,9 +81,10 @@ By default on Windows, the desktop client stores runtime state under `%LOCALAPPD
 
 | Group | Field | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `proxy` | `enabled` | `false` | Route peer/tracker traffic through SOCKS5 |
-| `proxy` | `port` | `1080` | SOCKS5 proxy port |
-| `proxy` | `strict_leak_guard` | `true` | Block direct TCP, uTP, DHT, and LSD when proxy is enabled |
+| `proxy` | `enabled` | `false` | Route peer/tracker traffic through the configured proxy |
+| `proxy` | `type` | `Socks5` | Proxy protocol (`Socks5` or `Http` CONNECT; HTTP is TCP-only and skips `udp://` trackers neutrally) |
+| `proxy` | `port` | `1080` | Proxy server port |
+| `proxy` | `strict_leak_guard` | `true` | Block direct TCP, uTP, DHT, LSD, and UPnP when proxy is enabled (with an HTTP proxy and this disabled, UDP features connect directly) |
 | `ip_filter` | `enabled` | `false` | Enable IP blocklist filtering (`.p2p`, `.dat`, CIDR) |
 | `ip_filter` | `filter_trackers` | `false` | Apply IP blocklist to tracker endpoints |
 | `queue` | `enabled` | `false` | Enable active download/seed queue limits |
@@ -97,6 +98,7 @@ By default on Windows, the desktop client stores runtime state under `%LOCALAPPD
 | `alt_speed` | `days` | `EveryDay` | Active days (`EveryDay`, `Weekdays`, `Weekends`) |
 | `storage_staging` | `use_incomplete_dir` | `false` | Stage active downloads in `incomplete_dir` before moving |
 | `storage_staging` | `append_incomplete_ext` | `false` | Append `.!hb` suffix to incomplete files |
+| `storage_staging` | `preallocate_files` | `false` | Preallocate non-skipped, non-pad files on disk before writing |
 | `completion` | `notify_on_complete` | `true` | Show Windows tray balloon on download completion |
 | `completion` | `run_external_command` | `false` | Execute `command_template` on completion |
 

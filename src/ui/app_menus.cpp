@@ -161,8 +161,6 @@ void HarbourApp::OpenSpeedLimitMenu(float x, float y, bool upload_focus) {
 void HarbourApp::OpenRowContextMenu(float x, float y) {
     const TorrentSnapshot* sel = snapshot_ ? PrimarySelectedTorrent(*snapshot_) : nullptr;
     const bool is_seq = sel != nullptr && sel->sequential;
-    const bool is_first_last = sel != nullptr && sel->first_last_piece_priority;
-    const bool is_super = sel != nullptr && sel->super_seeding;
     const bool is_auto_tmm = sel != nullptr && sel->auto_tmm;
     const SessionSettings cur_cfg = session_ ? session_->CurrentSettings() : SessionSettings{};
     context_categories_.clear();
@@ -176,37 +174,43 @@ void HarbourApp::OpenRowContextMenu(float x, float y) {
         ContextMenuItem::Action("Resume", 1, IconId::Play),
         ContextMenuItem::Action("Pause", 2, IconId::Pause),
         ContextMenuItem::Separator(),
-        ContextMenuItem::Action("Move to Top", 20, IconId::ChevronUp),
-        ContextMenuItem::Action("Move Up", 21, IconId::ArrowUp),
-        ContextMenuItem::Action("Move Down", 22, IconId::ArrowDown),
-        ContextMenuItem::Action("Move to Bottom", 23, IconId::ChevronDown),
-        ContextMenuItem::Separator(),
-        ContextMenuItem::Action("Force Recheck", 3, IconId::Refresh),
-        ContextMenuItem::Action("Force Reannounce", 4, IconId::Activity),
-        ContextMenuItem::Action("Scrape Trackers", 17, IconId::Globe),
-        ContextMenuItem::Check("Sequential order", 5, is_seq),
-        ContextMenuItem::Check("First and last pieces first", 13, is_first_last),
-        ContextMenuItem::Check("Super seeding mode", 14, is_super),
-        ContextMenuItem::Check("Automatic Torrent Management", 18, is_auto_tmm),
-        ContextMenuItem::Separator(),
-        ContextMenuItem::Action("Rename...", 15, IconId::FileText),
-        ContextMenuItem::Action("Export .torrent...", 16, IconId::PackagePlus),
-        ContextMenuItem::Action("Move Storage...", 6, IconId::Folder),
-        ContextMenuItem::Action("Open Save Folder", 7, IconId::Folder),
-        ContextMenuItem::Action(
-            selected_ids_.size() > 1U
-                ? ("Batch Options (" + std::to_string(selected_ids_.size()) + ")...")
-                : "Torrent Options...",
-            12, IconId::Settings),
-        ContextMenuItem::Separator(),
-        ContextMenuItem::Check("Category: None", 200, sel != nullptr && sel->category.empty()),
     };
-    for (std::size_t i = 0; i < cur_cfg.categories.size() && i < 20U; ++i) {
-        const auto& name = cur_cfg.categories[i].name;
-        context_categories_.push_back(name);
+    if (cur_cfg.queue.enabled) {
+        context_menu_items_.push_back(ContextMenuItem::Action("Move to Top", 20, IconId::ChevronUp));
+        context_menu_items_.push_back(ContextMenuItem::Action("Move Up", 21, IconId::ArrowUp));
+        context_menu_items_.push_back(ContextMenuItem::Action("Move Down", 22, IconId::ArrowDown));
         context_menu_items_.push_back(
-            ContextMenuItem::Check("Category: " + name, static_cast<int>(201U + i),
-                                   sel != nullptr && sel->category == name));
+            ContextMenuItem::Action("Move to Bottom", 23, IconId::ChevronDown));
+        context_menu_items_.push_back(ContextMenuItem::Separator());
+    }
+    context_menu_items_.push_back(ContextMenuItem::Action("Force Recheck", 3, IconId::Refresh));
+    context_menu_items_.push_back(
+        ContextMenuItem::Action("Force Reannounce", 4, IconId::Activity));
+    context_menu_items_.push_back(ContextMenuItem::Check("Sequential order", 5, is_seq));
+    context_menu_items_.push_back(
+        ContextMenuItem::Check("Automatic Torrent Management", 18, is_auto_tmm));
+    context_menu_items_.push_back(ContextMenuItem::Separator());
+    context_menu_items_.push_back(ContextMenuItem::Action("Rename...", 15, IconId::FileText));
+    context_menu_items_.push_back(
+        ContextMenuItem::Action("Export .torrent...", 16, IconId::PackagePlus));
+    context_menu_items_.push_back(ContextMenuItem::Action("Move Storage...", 6, IconId::Folder));
+    context_menu_items_.push_back(ContextMenuItem::Action("Open Save Folder", 7, IconId::Folder));
+    context_menu_items_.push_back(ContextMenuItem::Action(
+        selected_ids_.size() > 1U
+            ? ("Batch Options (" + std::to_string(selected_ids_.size()) + ")...")
+            : "Torrent Options...",
+        12, IconId::Settings));
+    if (!cur_cfg.categories.empty()) {
+        context_menu_items_.push_back(ContextMenuItem::Separator());
+        context_menu_items_.push_back(
+            ContextMenuItem::Check("Category: None", 200, sel != nullptr && sel->category.empty()));
+        for (std::size_t i = 0; i < cur_cfg.categories.size() && i < 20U; ++i) {
+            const auto& name = cur_cfg.categories[i].name;
+            context_categories_.push_back(name);
+            context_menu_items_.push_back(
+                ContextMenuItem::Check("Category: " + name, static_cast<int>(201U + i),
+                                       sel != nullptr && sel->category == name));
+        }
     }
     if (!cur_cfg.tags.empty()) {
         context_menu_items_.push_back(ContextMenuItem::Separator());
@@ -322,26 +326,6 @@ void HarbourApp::ExecuteContextAction(int action) {
     case ContextAction::TorrentOptions:
         OpenOptionsWindow();
         return;
-    case ContextAction::ToggleFirstLast:
-        if (snapshot_) {
-            if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
-                const bool next = !sel->first_last_piece_priority;
-                for (TorrentId id : selected_ids_) {
-                    session_->SetFirstLastPiecePriority(id, next);
-                }
-            }
-        }
-        return;
-    case ContextAction::ToggleSuperSeeding:
-        if (snapshot_) {
-            if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
-                const bool next = !sel->super_seeding;
-                for (TorrentId id : selected_ids_) {
-                    session_->SetSuperSeeding(id, next);
-                }
-            }
-        }
-        return;
     case ContextAction::ToggleAutoTmm:
         if (snapshot_) {
             if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
@@ -451,44 +435,6 @@ void HarbourApp::ExecuteContextAction(int action) {
         return;
     case ContextAction::EditTrackers:
         OpenOptionsWindow(TorrentOptionsDialog::Tab::Trackers);
-        return;
-    case ContextAction::CopyWebSeedUrl:
-        if (!context_webseed_url_.empty()) {
-            Win32Window::SetClipboardText(window_.Hwnd(), context_webseed_url_);
-        }
-        return;
-    case ContextAction::CopyAllWebSeedUrls:
-        if (snapshot_) {
-            if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
-                std::vector<std::string_view> urls;
-                urls.reserve(sel->web_seeds.size());
-                for (const auto& ws : sel->web_seeds) {
-                    if (!ws.url.empty()) {
-                        urls.push_back(ws.url);
-                    }
-                }
-                const std::string joined = JoinSelectedStrings(urls);
-                if (!joined.empty()) {
-                    Win32Window::SetClipboardText(window_.Hwnd(), joined);
-                }
-            }
-        }
-        return;
-    case ContextAction::RemoveWebSeed:
-        if (snapshot_ && !context_webseed_url_.empty()) {
-            if (const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_); sel != nullptr) {
-                std::vector<std::string> urls;
-                for (const auto& ws : sel->web_seeds) {
-                    if (!ws.url.empty() && ws.url != context_webseed_url_) {
-                        urls.push_back(ws.url);
-                    }
-                }
-                session_->SetTorrentWebSeeds(sel->id, std::move(urls));
-            }
-        }
-        return;
-    case ContextAction::EditWebSeeds:
-        OpenOptionsWindow(TorrentOptionsDialog::Tab::WebSeeds);
         return;
     case ContextAction::ResetColumnWidths:
         custom_col_widths_.fill(0.0F);

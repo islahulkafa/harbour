@@ -137,10 +137,6 @@ void SettingsDialog::Open(const SessionSettings& current, bool associations_regi
     hovered_tab_.reset();
     hovered_tooltip_.reset();
     dropdown_.Close();
-    for (auto& a : tab_hover_anims_) {
-        a.Snap(0.0F);
-    }
-    tab_indicator_anim_.Snap(0.0F);
     open_ = true;
 }
 
@@ -220,7 +216,7 @@ void SettingsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Dial
             "Speed - Alternative speed limits and schedule",
             "Automation - Watch folders and completion hook",
             "Queue - Active download/seed limits and ratio",
-            "Privacy - Encryption, SOCKS5 proxy, and IP blocklist"};
+            "Privacy - Encryption, proxy, and IP blocklist"};
         tooltip_zones_.push_back(TooltipZone{
             UiRect{row.left(), row.top(), row.width(), row.height()}, std::string(kRailTips[i])});
     }
@@ -266,10 +262,6 @@ std::optional<SessionSettings> SettingsDialog::TakeSavedSettings() {
 
 bool SettingsDialog::StepAnimation(float dt_sec, bool animations_enabled) noexcept {
     bool active = false;
-    active |= tab_indicator_anim_.Step(dt_sec, animations_enabled);
-    for (auto& a : tab_hover_anims_) {
-        active |= a.Step(dt_sec, animations_enabled);
-    }
     active |= dht_anim_.Step(dt_sec, animations_enabled);
     active |= pex_anim_.Step(dt_sec, animations_enabled);
     active |= lsd_anim_.Step(dt_sec, animations_enabled);
@@ -295,10 +287,7 @@ bool SettingsDialog::StepAnimation(float dt_sec, bool animations_enabled) noexce
 }
 
 bool SettingsDialog::IsAnimating() const noexcept {
-    return tab_indicator_anim_.IsActive() ||
-           std::any_of(tab_hover_anims_.begin(), tab_hover_anims_.end(),
-                       [](const auto& a) { return a.IsActive(); }) ||
-           dht_anim_.IsActive() || pex_anim_.IsActive() || lsd_anim_.IsActive() ||
+    return dht_anim_.IsActive() || pex_anim_.IsActive() || lsd_anim_.IsActive() ||
            upnp_anim_.IsActive() || tray_anim_.IsActive() || proxy_enabled_anim_.IsActive() ||
            proxy_leak_anim_.IsActive() || ip_filter_enabled_anim_.IsActive() ||
            ip_filter_trackers_anim_.IsActive() || queue_enabled_anim_.IsActive() ||

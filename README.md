@@ -13,7 +13,7 @@ Built from scratch without libtorrent, combining BEP 52 BitTorrent v2/hybrid sup
 ## Key Capabilities
 
 - **BitTorrent v1, v2 & Hybrid (BEP 3 / BEP 52 / BEP 53)**: SHA-1 and SHA-256 Merkle tree piece verification, `btih` + `urn:btmh:1220...` magnet links with `so=` file selection, virtual pad-file handling, super-seeding, and block-level corruption recovery.
-- **Transport & Privacy**: TCP, uTP (BEP 29) with automatic TCP fallback, uTP holepunching (BEP 55), MSE/RC4 stream encryption, SOCKS5 proxy with strict leak guard, VPN interface binding with kill switch, and `.p2p` / `.dat` / CIDR IP blocklists.
+- **Transport & Privacy**: TCP, uTP (BEP 29) with automatic TCP fallback, uTP holepunching (BEP 55), MSE/RC4 stream encryption, SOCKS5 and HTTP CONNECT proxies with strict leak guard (`udp://` trackers are skipped neutrally over HTTP proxy), VPN interface binding with kill switch, and `.p2p` / `.dat` / CIDR IP blocklists.
 - **Peer & Tracker Discovery**: HTTP/HTTPS (with `gzip`/`deflate` support) and UDP trackers (BEP 15) with scrape support, Mainline DHT (BEP 5 / BEP 32 / BEP 33 scrapes / BEP 42 security / BEP 43), PEX (BEP 11), Local Service Discovery (BEP 14), UPnP/NAT-PMP, and HTTP WebSeeds (BEP 19 with backoff).
 - **Desktop Workflow & Automation**: Classic multi-pane desktop UI (Yoga Flexbox + Skia + D3D12) with Light/Dark themes, categories, tags, Auto-TMM relocation, RSS feed/rule downloader, watch folders, `.!hb` incomplete staging, queueing, Alt-Speed scheduler, lifetime statistics, post-download power actions, and fast-resume persistence.
 - **Torznab search**: [Search Prowlarr or Jackett](docs/configuration.md#torznab-search) with `Ctrl+K`, filter and sort locally, copy magnets or double-click to download.

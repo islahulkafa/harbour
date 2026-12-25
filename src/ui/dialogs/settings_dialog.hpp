@@ -217,8 +217,6 @@ private:
     bool tooltip_changed_{false};
     std::chrono::steady_clock::time_point tooltip_hover_since_{};
 
-    AnimatedFloat tab_indicator_anim_{0.0F, AnimTiming::kGlideLambda};
-    std::array<AnimatedFloat, 6> tab_hover_anims_{};
     AnimatedFloat queue_enabled_anim_{};
     AnimatedFloat use_inc_dir_anim_{};
     AnimatedFloat append_hb_anim_{};

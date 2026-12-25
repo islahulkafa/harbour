@@ -257,8 +257,7 @@ bool HarbourApp::Initialize(const StartupLaunchConfig& launch) {
     snapshot_ = session_->GetSnapshot();
     session_->SetSnapshotCallback([this]() { window_.PostWake(); });
 
-    last_chart_sample_ = std::chrono::steady_clock::now();
-    last_anim_time_ = last_chart_sample_;
+    last_anim_time_ = std::chrono::steady_clock::now();
     animations_enabled_ = Win32Window::SystemAnimationsEnabled();
     ResetCursorBlink();
 
@@ -496,28 +495,6 @@ void HarbourApp::OnWakeFromSession() {
             last_taskbar_summary_ = tb_sum;
             window_.SetTaskbarProgress(tb_sum.mode, tb_sum.completed, tb_sum.total);
         }
-        const auto now = std::chrono::steady_clock::now();
-        if (now - last_chart_sample_ >= std::chrono::milliseconds(900)) {
-            global_chart_.PushSample(
-                static_cast<std::uint64_t>(std::max(0.0, snapshot_->total_download_bps)),
-                static_cast<std::uint64_t>(std::max(0.0, snapshot_->total_upload_bps)));
-            std::unordered_set<TorrentId> live_ids;
-            live_ids.reserve(snapshot_->torrents.size());
-            for (const auto& t : snapshot_->torrents) {
-                live_ids.insert(t.id);
-                torrent_charts_[t.id].PushSample(
-                    static_cast<std::uint64_t>(std::max(0.0, t.download_bps)),
-                    static_cast<std::uint64_t>(std::max(0.0, t.upload_bps)));
-            }
-            for (auto it = torrent_charts_.begin(); it != torrent_charts_.end();) {
-                if (!live_ids.contains(it->first)) {
-                    it = torrent_charts_.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-            last_chart_sample_ = now;
-        }
     }
     window_.RequestRedraw();
     if (add_host_.active) {
@@ -571,22 +548,6 @@ void HarbourApp::UpdateAnimationTargets() {
             is_hovered ? AnimTiming::kHoverInLambda : AnimTiming::kFastLambda;
         toolbar_hover_anim_[i].SetTarget(is_hovered ? 1.0F : 0.0F);
     }
-    for (std::size_t i = 0; i < sidebar_item_rects_.size() && i < sidebar_hover_anim_.size(); ++i) {
-        const bool selected = (static_cast<std::size_t>(active_filter_) == i);
-        const bool hovered = sidebar_item_rects_[i].contains(mouse_x_, mouse_y_);
-        const bool target_on = hovered && !selected;
-        sidebar_hover_anim_[i].lambda =
-            target_on ? AnimTiming::kHoverInLambda : AnimTiming::kFastLambda;
-        sidebar_hover_anim_[i].SetTarget(target_on ? 1.0F : 0.0F);
-    }
-    for (std::size_t i = 0; i < inspector_tab_rects_.size() && i < tab_hover_anim_.size(); ++i) {
-        const bool active = inspector_open_ && (i == static_cast<std::size_t>(inspector_tab_));
-        const bool hov = inspector_tab_rects_[i].contains(mouse_x_, mouse_y_);
-        const bool target_on = hov && !active;
-        tab_hover_anim_[i].lambda =
-            target_on ? AnimTiming::kHoverInLambda : AnimTiming::kFastLambda;
-        tab_hover_anim_[i].SetTarget(target_on ? 1.0F : 0.0F);
-    }
 
     if (context_menu_open_) {
         context_menu_reveal_.SetTarget(1.0F);
@@ -601,14 +562,6 @@ void HarbourApp::UpdateAnimationTargets() {
 
 bool HarbourApp::StepAnimations(float dt) noexcept {
     bool active = false;
-    active |= tab_indicator_x_.Step(dt, animations_enabled_);
-    for (auto& anim : tab_hover_anim_) {
-        active |= anim.Step(dt, animations_enabled_);
-    }
-    active |= sidebar_pill_y_.Step(dt, animations_enabled_);
-    for (auto& anim : sidebar_hover_anim_) {
-        active |= anim.Step(dt, animations_enabled_);
-    }
     for (auto& anim : toolbar_hover_anim_) {
         active |= anim.Step(dt, animations_enabled_);
     }
@@ -620,12 +573,6 @@ bool HarbourApp::StepAnimations(float dt) noexcept {
                 active |= item.check_anim.Step(dt, animations_enabled_);
             }
         }
-    }
-    active |= seq_checkbox_anim_.Step(dt, animations_enabled_);
-    active |= first_last_anim_.Step(dt, animations_enabled_);
-    active |= super_seed_anim_.Step(dt, animations_enabled_);
-    for (auto& anim : file_check_anims_) {
-        active |= anim.Step(dt, animations_enabled_);
     }
     active |= table_scroll_.StepAnimation(dt, animations_enabled_);
     active |= sidebar_scroll_.StepAnimation(dt, animations_enabled_);
@@ -880,7 +827,7 @@ void HarbourApp::AutoFitColumnWidth(std::size_t logical_col, const SessionSnapsh
             buf = "100.0%";
             break;
         case 4:
-            buf = std::string(TorrentStateText(t->state));
+            buf = std::string(TorrentDisplayStatus(*t));
             break;
         case 5:
             buf = t->has_swarm_counts ? std::format("{} ({})", t->connected_seeds, t->total_seeders)
@@ -1001,23 +948,11 @@ HarbourApp::FilteredAndSortedRows(const SessionSnapshot& snap) const {
         case SidebarFilter::Completed:
             keep = (t.progress >= 0.9999 && t.wanted_bytes > 0);
             break;
-        case SidebarFilter::Resumed:
-            keep = (t.state != TorrentState::Paused && t.state != TorrentState::Error);
-            break;
         case SidebarFilter::Paused:
             keep = (t.state == TorrentState::Paused);
             break;
         case SidebarFilter::Active:
             keep = (t.download_bps > 1.0 || t.upload_bps > 1.0);
-            break;
-        case SidebarFilter::Inactive:
-            keep = (t.download_bps <= 1.0 && t.upload_bps <= 1.0);
-            break;
-        case SidebarFilter::Stalled:
-            keep = IsTorrentStalled(t);
-            break;
-        case SidebarFilter::Checking:
-            keep = (t.state == TorrentState::Checking);
             break;
         case SidebarFilter::Errored:
             keep = (t.state == TorrentState::Error);
@@ -1065,7 +1000,7 @@ HarbourApp::FilteredAndSortedRows(const SessionSnapshot& snap) const {
                 .info_hash_hex = t.info_hash_hex,
                 .info_hash_v2_hex = t.info_hash_v2_hex,
             };
-            if (!MatchesTorrentSearchFilter(search_in, search_input_.text, filter_by_)) {
+            if (!MatchesTorrentSearchFilter(search_in, search_input_.text, SearchFilterBy::All)) {
                 continue;
             }
         }

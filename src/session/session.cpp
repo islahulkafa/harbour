@@ -334,12 +334,6 @@ void Session::ApplyNetworkSettings(bool force_rebind_sockets) {
         if (dht_v6_) {
             dht_v6_->SetSiblingNode(nullptr);
         }
-        if (dht_) {
-            dht_->SetSiblingNode(nullptr);
-        }
-        if (dht_v6_) {
-            dht_v6_->SetSiblingNode(nullptr);
-        }
         dht_.reset();
         dht_v6_.reset();
         utp_.reset();
@@ -1304,7 +1298,8 @@ void Session::PublishSnapshot() {
         for (const auto& p : snap.peers) {
             if (p.transport == TransportKind::Utp) {
                 ++next->global_stats.utp_peers;
-            } else if (p.transport == TransportKind::Socks5Tcp) {
+            } else if (p.transport == TransportKind::Socks5Tcp ||
+                       p.transport == TransportKind::HttpProxyTcp) {
                 ++next->global_stats.socks5_peers;
             } else {
                 ++next->global_stats.tcp_peers;

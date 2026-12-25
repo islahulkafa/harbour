@@ -197,8 +197,7 @@ void HarbourApp::UpdateMainCursor() {
             return;
         }
     }
-    if (filter_by_btn_rect_.contains(mouse_x_, mouse_y_) ||
-        status_alt_btn_rect_.contains(mouse_x_, mouse_y_) ||
+    if (status_alt_btn_rect_.contains(mouse_x_, mouse_y_) ||
         status_update_btn_rect_.contains(mouse_x_, mouse_y_) ||
         (post_dl_sm_.IsCountdownActive() && (post_dl_exec_btn_.contains(mouse_x_, mouse_y_) ||
                                              post_dl_cancel_btn_.contains(mouse_x_, mouse_y_)))) {
@@ -292,28 +291,13 @@ void HarbourApp::UpdateMainCursor() {
                 return;
             }
         }
-        if (inspector_tab_ == InspectorTab::Speed &&
-            (speed_global_btn_.contains(mouse_x_, mouse_y_) ||
-             (speed_selected_btn_.contains(mouse_x_, mouse_y_) && snapshot_ &&
-              PrimarySelectedTorrent(*snapshot_) != nullptr))) {
-            window_.SetCursorShape(CursorShape::Hand);
-            return;
-        }
-        if (inspector_tab_ == InspectorTab::Peers || inspector_tab_ == InspectorTab::Trackers ||
-            inspector_tab_ == InspectorTab::HttpSources) {
+        if (inspector_tab_ == InspectorTab::Peers || inspector_tab_ == InspectorTab::Trackers) {
             for (const auto& r : inspector_col_rects_) {
                 if (r.contains(mouse_x_, mouse_y_)) {
                     window_.SetCursorShape(CursorShape::Hand);
                     return;
                 }
             }
-        }
-        if (inspector_tab_ == InspectorTab::General &&
-            (inspector_seq_checkbox_rect_.contains(mouse_x_, mouse_y_) ||
-             inspector_first_last_rect_.contains(mouse_x_, mouse_y_) ||
-             inspector_super_seed_rect_.contains(mouse_x_, mouse_y_))) {
-            window_.SetCursorShape(CursorShape::Hand);
-            return;
         }
         if (inspector_tab_ == InspectorTab::Content &&
             inspector_scroll_rect_.contains(mouse_x_, mouse_y_)) {
@@ -417,36 +401,11 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
         }
     }
 
-    if (btn == MouseButton::Left && filter_by_btn_rect_.contains(x, y)) {
-        context_menu_open_ = false;
-        open_menu_idx_.reset();
-        if (active_dropdown_.open && active_dropdown_.id == 1) {
-            active_dropdown_.Close();
-        } else {
-            const float logical_w = static_cast<float>(backend_.Width()) / dpi;
-            const float logical_h = static_cast<float>(backend_.Height()) / dpi;
-            active_dropdown_.id = 1;
-            active_dropdown_.selected_index = static_cast<std::size_t>(filter_by_);
-            active_dropdown_.options = {"All",     "Name",      "Category", "Tag",
-                                        "Tracker", "Save Path", "Hash"};
-            LayoutDropdownPopup(active_dropdown_,
-                                UiRect{filter_by_btn_rect_.left(), filter_by_btn_rect_.top(),
-                                       filter_by_btn_rect_.width(), filter_by_btn_rect_.height()},
-                                logical_w, logical_h, 24.0F, 110.0F);
-        }
-        window_.RequestRedraw();
-        return;
-    }
-
     if (active_dropdown_.open) {
         if (btn == MouseButton::Left) {
             if (const auto hit = active_dropdown_.HitTestItem(x, y)) {
-                if (active_dropdown_.id == 1) {
-                    filter_by_ = static_cast<SearchFilterBy>(*hit);
-                    table_scroll_.offset_y = 0.0F;
-                } else if (active_dropdown_.id == 2 && session_ && snapshot_ &&
-                           dropdown_file_torrent_id_.has_value() &&
-                           !dropdown_file_indices_.empty()) {
+                if (active_dropdown_.id == 2 && session_ && snapshot_ &&
+                    dropdown_file_torrent_id_.has_value() && !dropdown_file_indices_.empty()) {
                     const TorrentId tid = *dropdown_file_torrent_id_;
                     for (const auto& t : snapshot_->torrents) {
                         if (t.id == tid) {
@@ -568,22 +527,8 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
                     ResumeSelected();
                 } else if (i == 4) {
                     PauseSelected();
-                } else if (i == 5 && session_) {
-                    for (TorrentId id : selected_ids_) {
-                        session_->MoveTorrentQueue(id, QueueMove::Up);
-                    }
-                } else if (i == 6 && session_) {
-                    for (TorrentId id : selected_ids_) {
-                        session_->MoveTorrentQueue(id, QueueMove::Down);
-                    }
-                } else if (i == 7) {
+                } else if (i == 5) {
                     OpenSettingsWindow();
-                } else if (i == 8) {
-                    OpenCreateTorrentWindow();
-                } else if (i == 9) {
-                    OpenSearchWindow();
-                } else if (i == 10) {
-                    OpenRssWindow();
                 }
                 window_.RequestRedraw();
                 return;
@@ -627,8 +572,7 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
     if (btn == MouseButton::Left) {
 
         if (inspector_tab_strip_rect_.contains(x, y)) {
-            static constexpr std::array<std::size_t, 7> kTabHitOrder{6U, 0U, 1U, 2U, 3U, 4U, 5U};
-            for (const std::size_t i : kTabHitOrder) {
+            for (std::size_t i = 0U; i < inspector_tab_rects_.size(); ++i) {
                 if (inspector_tab_rects_[i].contains(x, y)) {
                     const auto clicked = static_cast<InspectorTab>(i);
                     if (inspector_open_ && inspector_tab_ == clicked) {
@@ -690,9 +634,7 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
                     active_category_.clear();
                     active_tag_.clear();
                     active_tracker_.clear();
-                    if (item.name == "__all__") {
-                        active_filter_ = SidebarFilter::All;
-                    } else if (item.name == "__uncat__") {
+                    if (item.name == "__uncat__") {
                         active_filter_ = SidebarFilter::Uncategorized;
                     } else {
                         active_filter_ = SidebarFilter::Category;
@@ -708,9 +650,7 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
                     active_category_.clear();
                     active_tag_.clear();
                     active_tracker_.clear();
-                    if (item.name == "__all__") {
-                        active_filter_ = SidebarFilter::All;
-                    } else if (item.name == "__untagged__") {
+                    if (item.name == "__untagged__") {
                         active_filter_ = SidebarFilter::Untagged;
                     } else {
                         active_filter_ = SidebarFilter::Tag;
@@ -726,9 +666,7 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
                     active_category_.clear();
                     active_tag_.clear();
                     active_tracker_.clear();
-                    if (item.name == "__all__") {
-                        active_filter_ = SidebarFilter::All;
-                    } else if (item.name == "__trackerless__") {
+                    if (item.name == "__trackerless__") {
                         active_filter_ = SidebarFilter::Trackerless;
                     } else if (item.name == "__error__") {
                         active_filter_ = SidebarFilter::TrackerError;
@@ -976,51 +914,6 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
     }
 
     if (btn == MouseButton::Right && inspector_scroll_rect_.contains(x, y) &&
-        inspector_tab_ == InspectorTab::HttpSources && snapshot_ &&
-        PrimarySelectedTorrent(*snapshot_) != nullptr) {
-        const TorrentSnapshot* sel = PrimarySelectedTorrent(*snapshot_);
-        context_webseed_url_.clear();
-        for (const auto& ws : webseed_row_rects_) {
-            if (ws.rect.contains(x, y)) {
-                context_webseed_url_ = ws.name;
-                break;
-            }
-        }
-        const float dpi = std::max(1.0F, window_.DpiScale());
-        const float logical_w = static_cast<float>(backend_.Width()) / dpi;
-        const float logical_h = static_cast<float>(backend_.Height()) / dpi;
-        context_menu_items_.clear();
-        if (!context_webseed_url_.empty()) {
-            context_menu_items_.push_back(ContextMenuItem::Action(
-                "Copy URL", static_cast<int>(ContextAction::CopyWebSeedUrl), IconId::Copy));
-        }
-        if (!sel->web_seeds.empty()) {
-            context_menu_items_.push_back(ContextMenuItem::Action(
-                "Copy All URLs", static_cast<int>(ContextAction::CopyAllWebSeedUrls),
-                IconId::Copy));
-        }
-        if (!context_menu_items_.empty()) {
-            context_menu_items_.push_back(ContextMenuItem::Separator());
-        }
-        context_menu_items_.push_back(ContextMenuItem::Action(
-            "Add / Edit HTTP Sources...", static_cast<int>(ContextAction::EditWebSeeds),
-            IconId::Settings));
-        if (!context_webseed_url_.empty()) {
-            context_menu_items_.push_back(ContextMenuItem::Action(
-                "Remove HTTP Source", static_cast<int>(ContextAction::RemoveWebSeed), IconId::Trash,
-                true));
-        }
-        context_menu_scroll_y_ = 0.0F;
-        LayoutContextMenu(context_menu_items_, context_menu_rect_, x, y, logical_w, logical_h,
-                          font_body_, 210.0F, &context_menu_content_h_);
-        context_menu_open_ = true;
-        context_menu_reveal_.Snap(0.0F);
-        context_menu_reveal_.SetTarget(1.0F);
-        window_.RequestRedraw();
-        return;
-    }
-
-    if (btn == MouseButton::Right && inspector_scroll_rect_.contains(x, y) &&
         inspector_tab_ == InspectorTab::Peers) {
         for (const auto& pr : peer_row_rects_) {
             if (pr.rect.contains(x, y)) {
@@ -1048,19 +941,6 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
     }
 
     if (btn == MouseButton::Left && inspector_rect_.contains(x, y)) {
-        if (inspector_tab_ == InspectorTab::Speed) {
-            if (speed_global_btn_.contains(x, y)) {
-                speed_show_global_ = true;
-                window_.RequestRedraw();
-                return;
-            }
-            if (speed_selected_btn_.contains(x, y) && snapshot_ &&
-                PrimarySelectedTorrent(*snapshot_) != nullptr) {
-                speed_show_global_ = false;
-                window_.RequestRedraw();
-                return;
-            }
-        }
         if (inspector_tab_ == InspectorTab::Log) {
             auto format_entries = [](std::span<const LogEntry* const> list) {
                 auto lvl_str = [](LogLevel lvl) -> std::string_view {
@@ -1229,22 +1109,6 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
                     }
                 }
             }
-            if (inspector_tab_ == InspectorTab::HttpSources) {
-                for (std::size_t c = 0U; c < inspector_col_rects_.size() && c < 3U; ++c) {
-                    if (inspector_col_rects_[c].contains(x, y)) {
-                        const auto col = static_cast<WebSeedSortColumn>(c);
-                        if (webseed_sort_col_ == col) {
-                            webseed_sort_asc_ = !webseed_sort_asc_;
-                        } else {
-                            webseed_sort_col_ = col;
-                            webseed_sort_asc_ = (col != WebSeedSortColumn::DownSpeed);
-                        }
-                        inspector_scroll_.offset_y = 0.0F;
-                        window_.RequestRedraw();
-                        return;
-                    }
-                }
-            }
             if (inspector_tab_ == InspectorTab::Content && inspector_scroll_rect_.contains(x, y)) {
                 if (!content_filter_input_.text.empty() &&
                     SearchInputClearRect(content_filter_rect_).contains(x, y)) {
@@ -1280,24 +1144,6 @@ void HarbourApp::OnMouseButton(MouseButton btn, bool down, float phys_x, float p
                     window_.RequestRedraw();
                     return;
                 }
-            }
-            if (inspector_tab_ == InspectorTab::General &&
-                inspector_seq_checkbox_rect_.contains(x, y)) {
-                session_->SetSequential(sel->id, !sel->sequential);
-                window_.RequestRedraw();
-                return;
-            }
-            if (inspector_tab_ == InspectorTab::General &&
-                inspector_first_last_rect_.contains(x, y)) {
-                session_->SetFirstLastPiecePriority(sel->id, !sel->first_last_piece_priority);
-                window_.RequestRedraw();
-                return;
-            }
-            if (inspector_tab_ == InspectorTab::General &&
-                inspector_super_seed_rect_.contains(x, y)) {
-                session_->SetSuperSeeding(sel->id, !sel->super_seeding);
-                window_.RequestRedraw();
-                return;
             }
             if (inspector_tab_ == InspectorTab::Content && inspector_scroll_rect_.contains(x, y)) {
                 const auto& tree_rows = content_tree_.VisibleRows();
@@ -1507,11 +1353,8 @@ void HarbourApp::OnKey(std::uint32_t vk, bool down, bool ctrl, bool shift, bool)
         } else if ((vk == VK_RETURN || vk == VK_SPACE) && dropdown_kbd_idx_.has_value() &&
                    *dropdown_kbd_idx_ < active_dropdown_.options.size()) {
             const std::size_t hit = *dropdown_kbd_idx_;
-            if (active_dropdown_.id == 1) {
-                filter_by_ = static_cast<SearchFilterBy>(hit);
-                table_scroll_.offset_y = 0.0F;
-            } else if (active_dropdown_.id == 2 && session_ && snapshot_ &&
-                       dropdown_file_torrent_id_.has_value() && !dropdown_file_indices_.empty()) {
+            if (active_dropdown_.id == 2 && session_ && snapshot_ &&
+                dropdown_file_torrent_id_.has_value() && !dropdown_file_indices_.empty()) {
                 const TorrentId tid = *dropdown_file_torrent_id_;
                 for (const auto& t : snapshot_->torrents) {
                     if (t.id == tid) {

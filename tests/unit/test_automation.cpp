@@ -426,5 +426,61 @@ TEST(AutomationUnitTest, DiskManagerPreallocatesNonSkippedNonPadFiles) {
         dm.UnregisterTorrent(7U);
     }
 
+    // Re-running registration with preallocate enabled is idempotent.
+    {
+        harbour::DiskManager dm(1U, 1024U * 1024U, {});
+        const std::vector<harbour::FilePriority> prios{
+            harbour::FilePriority::Normal,
+            harbour::FilePriority::Normal,
+            harbour::FilePriority::Skip,
+        };
+        ASSERT_TRUE(dm.RegisterTorrent(8U, meta, dl_dir, prios, false, true).has_value());
+        dm.AsyncFlushTorrent(8U);
+        bool flushed = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!flushed && std::chrono::steady_clock::now() < deadline) {
+            for (const auto& c : dm.PopCompletions()) {
+                if (std::holds_alternative<harbour::DiskFlushResult>(c)) {
+                    flushed = true;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_TRUE(flushed);
+        EXPECT_EQ(std::filesystem::file_size(dl_dir / "keep.bin"), 16384U);
+        EXPECT_FALSE(std::filesystem::exists(dl_dir / ".pad/4096"));
+        EXPECT_FALSE(std::filesystem::exists(dl_dir / "skip.bin"));
+        dm.UnregisterTorrent(8U);
+    }
+
+    // Preallocation disabled does not eagerly materialize files.
+    const auto sparse_dir = root / "sparse_dl";
+    std::filesystem::create_directories(sparse_dir);
+    {
+        harbour::DiskManager dm(1U, 1024U * 1024U, {});
+        const std::vector<harbour::FilePriority> prios{
+            harbour::FilePriority::Normal,
+            harbour::FilePriority::Normal,
+            harbour::FilePriority::Skip,
+        };
+        ASSERT_TRUE(dm.RegisterTorrent(9U, meta, sparse_dir, prios, false, false).has_value());
+        dm.AsyncFlushTorrent(9U);
+        bool flushed = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!flushed && std::chrono::steady_clock::now() < deadline) {
+            for (const auto& c : dm.PopCompletions()) {
+                if (std::holds_alternative<harbour::DiskFlushResult>(c)) {
+                    flushed = true;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT_TRUE(flushed);
+        EXPECT_FALSE(std::filesystem::exists(sparse_dir / "keep.bin"));
+        EXPECT_FALSE(std::filesystem::exists(sparse_dir / ".pad/4096"));
+        EXPECT_FALSE(std::filesystem::exists(sparse_dir / "skip.bin"));
+        dm.UnregisterTorrent(9U);
+    }
+
     std::filesystem::remove_all(root);
 }

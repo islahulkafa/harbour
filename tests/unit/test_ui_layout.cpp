@@ -579,10 +579,6 @@ TEST(UiFileTreeTest, BuildsHierarchyAggregatesRollupsAndPreservesCollapse) {
 }
 
 TEST(UiLayoutTest, FormatsDiskStatsAndSelectionSummaryAndBatchOptions) {
-    EXPECT_EQ(harbour::FormatDiskCacheMetric(0, 0, 0), "Cache: -");
-    EXPECT_EQ(harbour::FormatDiskCacheMetric(9, 1, 2ULL * 1024ULL * 1024ULL),
-              "Cache: 90% (2.00 MiB)");
-
     EXPECT_TRUE(harbour::FormatSelectionSummary(0, 1024).empty());
     EXPECT_TRUE(harbour::FormatSelectionSummary(1, 1024).empty());
     EXPECT_EQ(harbour::FormatSelectionSummary(3, 3ULL * 1024ULL * 1024ULL),
@@ -983,18 +979,6 @@ TEST(UiLayoutTest, SortsPeerAndTrackerIndicesDeterministically) {
               (std::vector<std::size_t>{0U, 1U, 2U}));
     EXPECT_EQ(harbour::SortTrackerIndices(trackers, harbour::TrackerSortColumn::Seeds, false),
               (std::vector<std::size_t>{1U, 2U, 0U}));
-
-    const std::array<harbour::WebSeedSnapshot, 3> web_seeds{{
-        {.url = "https://b.cdn.test/file", .status = "Idle", .download_bps = 50.0},
-        {.url = "https://a.cdn.test/file", .status = "Active", .download_bps = 400.0},
-        {.url = "https://c.cdn.test/file", .status = "Backoff", .download_bps = 150.0},
-    }};
-    EXPECT_EQ(harbour::SortWebSeedIndices(web_seeds, harbour::WebSeedSortColumn::Url, true),
-              (std::vector<std::size_t>{1U, 0U, 2U}));
-    EXPECT_EQ(harbour::SortWebSeedIndices(web_seeds, harbour::WebSeedSortColumn::Status, true),
-              (std::vector<std::size_t>{1U, 2U, 0U}));
-    EXPECT_EQ(harbour::SortWebSeedIndices(web_seeds, harbour::WebSeedSortColumn::DownSpeed, false),
-              (std::vector<std::size_t>{1U, 2U, 0U}));
 }
 
 TEST(UiLayoutTest, BlurResetsScrollAndHelpersSortRatioAndMatchTorrentExtension) {
@@ -1051,28 +1035,26 @@ TEST(UiLayoutTest, ResponsiveLayoutHelpersPreventOverflowAndClipping) {
     EXPECT_FALSE(tight[5]);
     EXPECT_FALSE(tight[6]);
 
-    // 2. Toolbar search shrinks smoothly before hiding label or disappearing
-    const auto full_tb = harbour::ComputeToolbarSearchLayout(380.0F, 1000.0F, 8.0F, 28.0F);
-    EXPECT_FLOAT_EQ(full_tb.search.w, 220.0F);
-    EXPECT_GT(full_tb.filter_label.w, 0.0F);
+    // 2. Toolbar search shrinks smoothly before disappearing
+    const auto full_tb = harbour::ComputeToolbarSearchLayout(240.0F, 1000.0F, 8.0F, 28.0F);
+    EXPECT_FLOAT_EQ(full_tb.search.w, 240.0F);
 
-    const auto mid_tb = harbour::ComputeToolbarSearchLayout(380.0F, 680.0F, 8.0F, 28.0F);
+    const auto mid_tb = harbour::ComputeToolbarSearchLayout(240.0F, 430.0F, 8.0F, 28.0F);
     EXPECT_GE(mid_tb.search.w, 120.0F);
-    EXPECT_LT(mid_tb.search.w, 220.0F);
-    EXPECT_GT(mid_tb.filter_btn.w, 0.0F);
+    EXPECT_LT(mid_tb.search.w, 240.0F);
 
-    const auto cramped_tb = harbour::ComputeToolbarSearchLayout(380.0F, 430.0F, 8.0F, 28.0F);
+    const auto cramped_tb = harbour::ComputeToolbarSearchLayout(240.0F, 350.0F, 8.0F, 28.0F);
     EXPECT_FLOAT_EQ(cramped_tb.search.w, 0.0F);
 
-    // 3. Inspector tab widths compress so Speed never overlaps Log
-    const std::array<float, 6> ideal_tabs{86.0F, 90.0F, 76.0F, 116.0F, 88.0F, 66.0F};
-    const auto compressed = harbour::ComputeInspectorTabWidths(460.0F, ideal_tabs, 78.0F);
-    ASSERT_EQ(compressed.size(), 6U);
+    // 3. Inspector tab widths compress cleanly inside narrow viewports
+    const std::array<float, 5> ideal_tabs{86.0F, 90.0F, 76.0F, 88.0F, 66.0F};
+    const auto compressed = harbour::ComputeInspectorTabWidths(340.0F, ideal_tabs);
+    ASSERT_EQ(compressed.size(), 5U);
     float sum_w = 0.0F;
     for (float w : compressed) {
         sum_w += w;
     }
-    EXPECT_LE(sum_w + 78.0F, 460.5F);
+    EXPECT_LE(sum_w, 340.5F);
 
     // 4. Split height clamping keeps table visible
     EXPECT_LE(harbour::ClampSplitBottomHeight(300.0F, 320.0F, 120.0F, 110.0F), 200.0F);
@@ -1179,4 +1161,13 @@ TEST(UpdateCheckerTest, ParsesSemVerComparesAndParsesGitHubReleaseJson) {
     EXPECT_EQ(md[3].spans[2], (harbour::MarkdownSpan{"BEP 52", harbour::MarkdownSpanStyle::Code}));
     EXPECT_EQ(md[3].spans[3],
               (harbour::MarkdownSpan{" and Docs.", harbour::MarkdownSpanStyle::Normal}));
+}
+
+TEST(UiLayoutTest, IsTrackerErrorStatusTreatsSkippedAsNeutral) {
+    EXPECT_FALSE(harbour::IsTrackerErrorStatus("Skipped: UDP unavailable via HTTP proxy"));
+    EXPECT_FALSE(harbour::IsTrackerErrorStatus("Skipped: error-like text ignored"));
+    EXPECT_FALSE(harbour::IsTrackerErrorStatus("Working"));
+    EXPECT_FALSE(harbour::IsTrackerErrorStatus("Pending"));
+    EXPECT_TRUE(harbour::IsTrackerErrorStatus("Connection error"));
+    EXPECT_TRUE(harbour::IsTrackerErrorStatus("Announce failed"));
 }

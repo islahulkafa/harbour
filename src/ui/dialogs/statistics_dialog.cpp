@@ -122,7 +122,7 @@ void StatisticsDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
             std::format("{} blks / {} calls", ds.coalesced_blocks_written, ds.write_syscalls),
             palette.text_secondary);
     draw_kv(rx, cy, "Peer Transports:",
-            std::format("TCP {} / uTP {} / SOCKS5 {}", gs.tcp_peers, gs.utp_peers, gs.socks5_peers),
+            std::format("TCP {} / uTP {} / Proxy {}", gs.tcp_peers, gs.utp_peers, gs.socks5_peers),
             palette.text_primary);
     cy += 22.0F;
 

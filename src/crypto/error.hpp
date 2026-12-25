@@ -21,7 +21,8 @@ enum class ErrorCode {
     Cancelled,
     NotFound,
     PermissionDenied,
-    InternalFault
+    InternalFault,
+    Unsupported
 };
 
 struct Error {

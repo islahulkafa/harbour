@@ -320,6 +320,17 @@ void TorrentSession::OnTrackerResult(const TrackerAnnounceResult& res) {
                 break;
             }
         }
+    } else if (res.response.error().code == ErrorCode::Unsupported) {
+        if (rt_it != tracker_runtime_.end()) {
+            rt_it->second.in_flight = false;
+            rt_it->second.next_announce = now + std::chrono::seconds(300U);
+        }
+        for (auto& ts : tracker_statuses_) {
+            if (ts.url == res.tracker_url) {
+                ts.status = res.response.error().message;
+                break;
+            }
+        }
     } else {
         std::uint32_t backoff_sec = 30U;
         if (rt_it != tracker_runtime_.end()) {
@@ -356,6 +367,14 @@ void TorrentSession::MaybeAutoScrape(std::chrono::steady_clock::time_point now) 
 
 void TorrentSession::OnTrackerScrape(const TrackerScrapeResult& res) {
     if (!res.stats.has_value()) {
+        if (res.stats.error().code == ErrorCode::Unsupported) {
+            for (auto& ts : tracker_statuses_) {
+                if (ts.url == res.tracker_url && (ts.status.empty() || ts.status == "Pending")) {
+                    ts.status = res.stats.error().message;
+                    break;
+                }
+            }
+        }
         return;
     }
     for (auto& ts : tracker_statuses_) {

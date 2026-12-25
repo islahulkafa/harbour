@@ -41,8 +41,6 @@ enum class ContextAction : int {
     Remove = 10,
     RemoveDeleteData = 11,
     TorrentOptions = 12,
-    ToggleFirstLast = 13,
-    ToggleSuperSeeding = 14,
     RenameTorrent = 15,
     ExportTorrent = 16,
     ForceScrape = 17,
@@ -68,10 +66,6 @@ enum class ContextAction : int {
     CopyAllTrackerUrls = 421,
     RemoveTracker = 422,
     EditTrackers = 423,
-    CopyWebSeedUrl = 430,
-    CopyAllWebSeedUrls = 431,
-    RemoveWebSeed = 432,
-    EditWebSeeds = 433,
     FileAddTorrent = 500,
     FileAddMagnet = 501,
     FileCreateTorrent = 502,
@@ -136,6 +130,13 @@ enum class ContextAction : int {
         return "Error";
     }
     return "Unknown";
+}
+
+[[nodiscard]] inline std::string_view TorrentDisplayStatus(const TorrentSnapshot& t) noexcept {
+    if (t.state == TorrentState::Paused && t.progress >= 0.9999 && t.wanted_bytes > 0) {
+        return "Completed";
+    }
+    return TorrentStateText(t.state);
 }
 
 [[nodiscard]] inline std::string_view PriorityText(FilePriority p) noexcept {
@@ -208,11 +209,6 @@ enum class ContextAction : int {
         rest = rest.substr(0, colon);
     }
     return std::string(rest);
-}
-
-[[nodiscard]] inline bool IsTorrentStalled(const TorrentSnapshot& t) noexcept {
-    return (t.state == TorrentState::Downloading || t.state == TorrentState::Seeding) &&
-           t.download_bps <= 1.0 && t.upload_bps <= 1.0;
 }
 
 } // namespace harbour::ui_detail

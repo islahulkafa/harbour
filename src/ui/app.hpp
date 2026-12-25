@@ -24,7 +24,6 @@
 #include "ui/platform/win32_window.hpp"
 #include "ui/platform/windows_integration.hpp"
 #include "ui/widgets/icons.hpp"
-#include "ui/widgets/speed_chart.hpp"
 #include "ui/widgets/widgets.hpp"
 
 #include "include/core/SkFont.h"
@@ -66,12 +65,8 @@ private:
         Downloading,
         Seeding,
         Completed,
-        Resumed,
         Paused,
         Active,
-        Inactive,
-        Stalled,
-        Checking,
         Errored,
         Uncategorized,
         Category,
@@ -82,7 +77,7 @@ private:
         TrackerHost
     };
 
-    enum class InspectorTab { General = 0, Trackers, Peers, HttpSources, Content, Log, Speed };
+    enum class InspectorTab { General = 0, Trackers, Peers, Content, Log };
 
     struct ToolbarButtonDef {
         IconId icon{IconId::FilePlus};
@@ -220,10 +215,8 @@ private:
         SkRect rect{};
     };
 
-    SearchFilterBy filter_by_{SearchFilterBy::All};
     std::array<SkRect, 5> menu_item_rects_{};
     std::optional<std::size_t> open_menu_idx_;
-    SkRect filter_by_btn_rect_{};
     SkRect status_alt_btn_rect_{};
     SkRect status_update_btn_rect_{};
     SkRect status_dl_rect_{};
@@ -288,11 +281,7 @@ private:
 
     SplitPaneState split_;
     InspectorTab inspector_tab_{InspectorTab::General};
-    std::array<SkRect, 7> inspector_tab_rects_{};
-    SkRect inspector_tab_bar_rect_{};
-    SkRect inspector_seq_checkbox_rect_{};
-    SkRect inspector_first_last_rect_{};
-    SkRect inspector_super_seed_rect_{};
+    std::array<SkRect, 5> inspector_tab_rects_{};
     ScrollState inspector_scroll_;
     SkRect inspector_scroll_rect_{};
     FileTreeModel content_tree_;
@@ -310,14 +299,10 @@ private:
     std::string context_peer_address_;
     std::vector<SidebarLabelItem> tracker_row_rects_;
     std::string context_tracker_url_;
-    std::vector<SidebarLabelItem> webseed_row_rects_;
-    std::string context_webseed_url_;
     PeerSortColumn peer_sort_col_{PeerSortColumn::DownSpeed};
     bool peer_sort_asc_{false};
     std::optional<TrackerSortColumn> tracker_sort_col_;
     bool tracker_sort_asc_{false};
-    WebSeedSortColumn webseed_sort_col_{WebSeedSortColumn::Url};
-    bool webseed_sort_asc_{true};
     std::vector<SkRect> inspector_col_rects_;
 
     bool log_show_info_{true};
@@ -334,29 +319,13 @@ private:
     SkRect log_list_rect_{};
     std::optional<std::uint64_t> selected_log_seq_;
 
-    std::unordered_map<TorrentId, SpeedChart> torrent_charts_;
-    SpeedChart global_chart_;
-    SpeedChart empty_chart_;
-    bool speed_show_global_{true};
-    SkRect speed_global_btn_{};
-    SkRect speed_selected_btn_{};
     TaskbarProgressSummary last_taskbar_summary_{};
-    std::chrono::steady_clock::time_point last_chart_sample_{};
     bool cursor_visible_{true};
     bool animations_enabled_{true};
     std::chrono::steady_clock::time_point last_anim_time_{};
-    AnimatedFloat tab_indicator_x_{0.0F, 0.0F, AnimTiming::kGlideLambda, 0.25F, false};
-    std::array<AnimatedFloat, 7> tab_hover_anim_{};
-    AnimatedFloat sidebar_pill_y_{0.0F, 0.0F, AnimTiming::kGlideLambda, 0.25F, false};
-    std::array<AnimatedFloat, 11> sidebar_hover_anim_{};
-    std::array<AnimatedFloat, 11> toolbar_hover_anim_{};
+    std::array<AnimatedFloat, 6> toolbar_hover_anim_{};
     AnimatedFloat tooltip_fade_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
     AnimatedFloat context_menu_reveal_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
-    AnimatedFloat seq_checkbox_anim_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
-    AnimatedFloat first_last_anim_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
-    AnimatedFloat super_seed_anim_{0.0F, 0.0F, AnimTiming::kFastLambda, 0.005F, false};
-    std::vector<AnimatedFloat> file_check_anims_;
-    std::optional<TorrentId> file_anim_torrent_id_;
 
     bool context_menu_open_{false};
     SkRect context_menu_rect_{};

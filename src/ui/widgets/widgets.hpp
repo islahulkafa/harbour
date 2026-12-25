@@ -75,10 +75,6 @@ void DrawDropdownPopup(SkCanvas* canvas, const DropdownState& state, float mouse
         ComputeSearchClearRect(UiRect{rect.left(), rect.top(), rect.width(), rect.height()}));
 }
 
-[[nodiscard]] SkRect TextInputInnerRect(SkRect rect, const TextInputState& input,
-                                        bool leading_search_icon = false,
-                                        bool enabled = true) noexcept;
-
 [[nodiscard]] std::size_t HitTestTextInputByte(std::string_view text, const SkFont& font,
                                                float local_x) noexcept;
 
@@ -98,9 +94,6 @@ void DrawSearchInput(SkCanvas* canvas, SkRect rect, TextInputState& input, const
 [[nodiscard]] float DrawKeycap(SkCanvas* canvas, float x, float y, std::string_view label,
                                const SkFont& font, const ThemePalette& palette);
 
-void DrawDialogFooter(SkCanvas* canvas, SkRect content, float footer_y,
-                      const ThemePalette& palette);
-
 void DrawClassicDialogFooter(SkCanvas* canvas, float win_w, float win_h,
                              const ThemePalette& palette, std::string_view error_text = {},
                              const SkFont* error_font = nullptr, float error_max_x = 0.0F);
@@ -112,17 +105,6 @@ void DrawTreeViewBranches(SkCanvas* canvas, float base_x, float row_y, float row
                           bool is_folder, bool expanded, const ThemePalette& palette);
 
 void DrawHarbourLogo(SkCanvas* canvas, SkRect rect, const ThemePalette& palette);
-
-void DrawTabBar(SkCanvas* canvas, SkRect rect, std::span<const std::string_view> labels,
-                std::size_t active_tab, std::optional<std::size_t> hovered_tab, const SkFont& font,
-                const ThemePalette& palette, std::optional<float> active_indicator_x = std::nullopt,
-                std::span<const float> hover_alphas = {});
-
-[[nodiscard]] float TabBarActiveIndicatorX(SkRect rect, std::size_t tab_count,
-                                           std::size_t active_tab) noexcept;
-
-[[nodiscard]] std::optional<std::size_t> HitTestTabBar(SkRect rect, std::size_t tab_count, float x,
-                                                       float y) noexcept;
 
 void DrawCheckbox(SkCanvas* canvas, SkRect rect, bool checked, std::string_view label,
                   const SkFont& font, const ThemePalette& palette, float check_t = -1.0F,

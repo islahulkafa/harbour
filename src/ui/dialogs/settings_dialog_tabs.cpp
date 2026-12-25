@@ -496,8 +496,7 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
         DrawSearchInput(canvas, seed_time_rect_, seed_time_input_, fonts.body, palette,
                         cursor_visible);
     } else if (active_tab_ == Tab::Privacy) {
-        const float sec2_y =
-            draw_split_sections("Encryption & SOCKS5 Proxy", 206.0F, "IP Filtering");
+        const float sec2_y = draw_split_sections("Encryption & Proxy", 224.0F, "IP Filtering");
         DrawTextBox(canvas, "Encryption", fonts.body, palette.text_secondary,
                     SkRect::MakeXYWH(content.left(), y, 82.0F, 26.0F), TextAlign::Left, false);
         enc_btn_ = SkRect::MakeXYWH(content.left() + 86.0F, y, half_w - 86.0F, 26.0F);
@@ -564,6 +563,13 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
                         cursor_visible, false, proxy_on);
         DrawMaskedInput(canvas, proxy_pass_rect_, proxy_pass_input_, fonts.body, palette,
                         cursor_visible, proxy_on);
+        if (proxy_on && draft_.proxy.type == ProxyType::Http && !draft_.proxy.strict_leak_guard) {
+            DrawTextBox(canvas,
+                        "DHT, uTP, LSD and UPnP connect directly (not proxied) with an HTTP proxy.",
+                        fonts.small, palette.text_secondary,
+                        SkRect::MakeXYWH(content.left(), y + 29.0F, content.width(), 16.0F),
+                        TextAlign::Left, true);
+        }
         y = sec2_y;
 
         ip_filter_enabled_box_ = SkRect::MakeXYWH(content.left(), y, half_w, 22.0F);

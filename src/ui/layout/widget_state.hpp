@@ -158,8 +158,6 @@ void LayoutDropdownPopup(DropdownState& state, UiRect trigger, float window_w, f
 
 struct ToolbarSearchLayout {
     UiRect search{};
-    UiRect filter_label{};
-    UiRect filter_btn{};
 };
 
 [[nodiscard]] std::vector<bool> ComputeStatusBarVisibility(float total_w, float left_reserved_w,
@@ -167,9 +165,8 @@ struct ToolbarSearchLayout {
                                                            std::size_t sticky_count) noexcept;
 [[nodiscard]] ToolbarSearchLayout ComputeToolbarSearchLayout(float left_end_x, float right_edge_x,
                                                              float top_y, float ctrl_h) noexcept;
-[[nodiscard]] std::vector<float> ComputeInspectorTabWidths(float avail_w,
-                                                           std::span<const float> ideal_widths,
-                                                           float speed_w) noexcept;
+[[nodiscard]] std::vector<float>
+ComputeInspectorTabWidths(float avail_w, std::span<const float> ideal_widths) noexcept;
 [[nodiscard]] float ClampSplitBottomHeight(float bottom_h, float content_h, float min_table_h,
                                            float min_bottom_h = 110.0F) noexcept;
 
@@ -193,8 +190,6 @@ bool CycleTextInputFocus(std::span<TextInputState* const> inputs, bool reverse) 
 [[nodiscard]] std::string FormatBytes(std::uint64_t bytes);
 [[nodiscard]] std::string FormatSpeed(std::uint64_t bytes_per_sec);
 [[nodiscard]] std::string FormatEta(std::uint64_t seconds);
-[[nodiscard]] std::string FormatDiskCacheMetric(std::uint64_t hits, std::uint64_t misses,
-                                                std::size_t cache_bytes);
 [[nodiscard]] std::string FormatSelectionSummary(std::size_t count, std::uint64_t total_bytes);
 [[nodiscard]] std::string JoinSelectedStrings(std::span<const std::string_view> items);
 

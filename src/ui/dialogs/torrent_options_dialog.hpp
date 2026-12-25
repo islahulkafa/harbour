@@ -37,6 +37,9 @@ struct TorrentOptionsSubmission {
     std::vector<std::vector<std::string>> trackers;
     std::vector<std::string> web_seeds;
     std::optional<Endpoint> manual_peer;
+    bool sequential{false};
+    bool first_last_piece_priority{false};
+    bool super_seeding{false};
 };
 
 class TorrentOptionsDialog {
@@ -118,11 +121,17 @@ private:
     SkRect ok_btn_{};
     SkRect cancel_btn_{};
 
+    bool sequential_{false};
+    bool first_last_piece_priority_{false};
+    bool super_seeding_{false};
+
+    SkRect seq_box_{};
+    SkRect first_last_box_{};
+    SkRect super_seed_box_{};
+
     float mouse_x_{0.0F};
     float mouse_y_{0.0F};
     std::optional<std::size_t> hovered_tab_;
-    AnimatedFloat tab_indicator_anim_{0.0F, AnimTiming::kGlideLambda};
-    std::array<AnimatedFloat, 3> tab_hover_anims_{};
 };
 
 } // namespace harbour

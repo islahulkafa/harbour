@@ -291,6 +291,30 @@ TEST(HttpProxyCodecTest, ConnectRequestAndResponse) {
     auto auth_res = ParseHttpConnectResponse(std::as_bytes(std::span<const char>(auth_err)));
     ASSERT_FALSE(auth_res.has_value());
     EXPECT_EQ(auth_res.error().code, ErrorCode::PermissionDenied);
+
+    const std::string bad_gw = "HTTP/1.1 502 Bad Gateway\r\n\r\n";
+    auto gw_res = ParseHttpConnectResponse(std::as_bytes(std::span<const char>(bad_gw)));
+    ASSERT_FALSE(gw_res.has_value());
+    EXPECT_EQ(gw_res.error().code, ErrorCode::NetworkError);
+
+    const std::string oversized(16385U, 'A');
+    auto ov_res = ParseHttpConnectResponse(std::as_bytes(std::span<const char>(oversized)));
+    ASSERT_FALSE(ov_res.has_value());
+    EXPECT_EQ(ov_res.error().code, ErrorCode::ProtocolError);
+
+    EXPECT_FALSE(EncodeHttpConnectRequest("bad\r\nhost", 443, "", "").has_value());
+    EXPECT_FALSE(
+        EncodeHttpConnectRequest("tracker.example.com", 443, "user\r\n", "pass").has_value());
+    EXPECT_FALSE(
+        EncodeHttpConnectRequest("tracker.example.com", 443, "user", "pass\n").has_value());
+    EXPECT_FALSE(EncodeHttpConnectRequest("", 443, "", "").has_value());
+    EXPECT_FALSE(EncodeHttpConnectRequest("tracker.example.com", 0, "", "").has_value());
+
+    const std::string ok_with_tail = "HTTP/1.1 200 OK\r\n\r\nTRAILING_BYTES";
+    auto tail_res = ParseHttpConnectResponse(std::as_bytes(std::span<const char>(ok_with_tail)));
+    ASSERT_TRUE(tail_res.has_value());
+    ASSERT_TRUE(tail_res->has_value());
+    EXPECT_EQ(ok_with_tail.substr(**tail_res), "TRAILING_BYTES");
 }
 
 TEST(HttpProxyIntegrationUnitTest, HttpClientAndPeerTransportThroughMockHttpConnectProxy) {

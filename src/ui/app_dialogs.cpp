@@ -1242,6 +1242,9 @@ bool HarbourApp::ApplyPendingDialogSubmissions() {
                                            osub->upload_limit_bps);
             session_->SetTorrentSeedingOverrides(osub->torrent_id, osub->seed_ratio_override,
                                                  osub->seed_time_override_minutes);
+            session_->SetSequential(osub->torrent_id, osub->sequential);
+            session_->SetFirstLastPiecePriority(osub->torrent_id, osub->first_last_piece_priority);
+            session_->SetSuperSeeding(osub->torrent_id, osub->super_seeding);
             session_->SetTorrentTrackers(osub->torrent_id, std::move(osub->trackers));
             session_->SetTorrentWebSeeds(osub->torrent_id, std::move(osub->web_seeds));
             if (osub->manual_peer.has_value()) {

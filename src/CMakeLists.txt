@@ -143,7 +143,6 @@ if(WIN32 AND HARBOUR_HAS_SKIA)
         ui/widgets/icons.cpp
         ui/widgets/widgets.cpp
         ui/widgets/piece_heatmap.cpp
-        ui/widgets/speed_chart.cpp
         ui/dialogs/about_dialog.cpp
         ui/dialogs/add_torrent_dialog.cpp
         ui/dialogs/create_torrent_dialog.cpp

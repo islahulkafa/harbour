@@ -291,40 +291,6 @@ SortTrackerIndices(std::span<const TrackerSnapshot> trackers, std::optional<Trac
     return order;
 }
 
-enum class WebSeedSortColumn : std::size_t { Url = 0, Status, DownSpeed };
-
-[[nodiscard]] inline std::vector<std::size_t>
-SortWebSeedIndices(std::span<const WebSeedSnapshot> web_seeds, WebSeedSortColumn col,
-                   bool ascending) {
-    std::vector<std::size_t> order(web_seeds.size());
-    for (std::size_t i = 0U; i < web_seeds.size(); ++i) {
-        order[i] = i;
-    }
-    std::ranges::stable_sort(order, [&](std::size_t ia, std::size_t ib) {
-        const auto& a = web_seeds[ia];
-        const auto& b = web_seeds[ib];
-        int cmp = 0;
-        switch (col) {
-        case WebSeedSortColumn::Url:
-            cmp = CompareAsciiCaseInsensitive(a.url, b.url);
-            break;
-        case WebSeedSortColumn::Status:
-            cmp = CompareAsciiCaseInsensitive(a.status, b.status);
-            break;
-        case WebSeedSortColumn::DownSpeed:
-            if (a.download_bps != b.download_bps) {
-                cmp = a.download_bps < b.download_bps ? -1 : 1;
-            }
-            break;
-        }
-        if (cmp == 0) {
-            return ia < ib;
-        }
-        return ascending ? (cmp < 0) : (cmp > 0);
-    });
-    return order;
-}
-
 [[nodiscard]] inline double ShareRatioSortValue(std::uint64_t uploaded,
                                                 std::uint64_t verified) noexcept {
     if (verified == 0ULL) {
@@ -391,6 +357,9 @@ StepSelectableIndex(const BoolRange& selectable, std::optional<std::size_t> curr
 }
 
 [[nodiscard]] inline bool IsTrackerErrorStatus(std::string_view status) noexcept {
+    if (status.starts_with("Skipped:")) {
+        return false;
+    }
     return ContainsAsciiCaseInsensitive(status, "error") ||
            ContainsAsciiCaseInsensitive(status, "fail");
 }
