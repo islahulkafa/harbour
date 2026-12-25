@@ -33,6 +33,15 @@ void TorrentSession::DeletePayloadFiles() const {
     }
 }
 
+void TorrentSession::BeginDownloadFinalization() {
+    download_completion_pending_ = true;
+    completion_flush_pending_ = true;
+    if (ShouldPauseOnComplete()) {
+        ShutdownAllPeers();
+    }
+    disk_->AsyncFlushTorrent(id_);
+}
+
 void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
     if (const auto* wr = std::get_if<DiskWriteResult>(&comp)) {
         if (wr->error.has_value()) {
@@ -42,7 +51,21 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
     }
     if (const auto* flr = std::get_if<DiskFlushResult>(&comp)) {
         if (flr->error.has_value()) {
+            completion_flush_pending_ = false;
+            download_completion_pending_ = false;
             HandleStorageFailure(*flr->error);
+        } else if (completion_flush_pending_) {
+            completion_flush_pending_ = false;
+            if (!picker_ || !picker_->IsComplete()) {
+                download_completion_pending_ = false;
+                return;
+            }
+            if (uses_incomplete_ext_) {
+                pending_finalize_ = true;
+                disk_->AsyncFinalizeTorrent(id_);
+            } else if (!StartStorageMove(final_save_path_)) {
+                EmitCompletionNotice();
+            }
         }
         return;
     }
@@ -54,22 +77,19 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
             return;
         }
         if (vr->passed) {
+            const bool was_complete = picker_->IsComplete();
             picker_->MarkPieceVerified(vr->piece);
             BroadcastHave(vr->piece);
             if (uses_incomplete_ext_) {
                 FinalizeCompletedFilesForPiece(vr->piece);
             }
-            if (picker_->IsComplete() && state_ == TorrentState::Downloading) {
-                EnterSeeding();
-                disk_->AsyncFlushTorrent(id_);
-                if (uses_incomplete_ext_) {
-                    pending_finalize_ = true;
-                    disk_->AsyncFinalizeTorrent(id_);
-                } else if (!final_save_path_.empty() && final_save_path_ != save_path_) {
-                    MoveStorage(final_save_path_);
-                } else {
-                    EmitCompletionNotice();
+            if (!was_complete && picker_->IsComplete() &&
+                (state_ == TorrentState::Downloading || state_ == TorrentState::Paused ||
+                 state_ == TorrentState::Queued)) {
+                if (state_ == TorrentState::Downloading) {
+                    EnterSeeding();
                 }
+                BeginDownloadFinalization();
             }
         } else {
             const std::uint64_t hf_bytes = meta_.has_value() ? meta_->PieceSize(vr->piece) : 0ULL;
@@ -200,9 +220,14 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
         }
         picker_ = std::make_unique<PiecePicker>(*meta_, *cr->have_pieces, file_priorities_,
                                                 sequential_, first_last_piece_priority_);
+        const bool finish_after_check = download_completion_pending_ && picker_->IsComplete();
+        download_completion_pending_ = false;
         if (!resume_after_check_ || user_paused_) {
             state_ = TorrentState::Paused;
             announced_completed_ = picker_->IsComplete();
+            if (finish_after_check) {
+                BeginDownloadFinalization();
+            }
             return;
         }
         announced_completed_ = picker_->IsComplete();
@@ -210,6 +235,9 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
             EnterSeeding();
         } else {
             state_ = TorrentState::Downloading;
+        }
+        if (finish_after_check) {
+            BeginDownloadFinalization();
         }
         std::vector<std::uint64_t> ids;
         for (const auto& [pid, _] : peers_)
@@ -230,6 +258,8 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
     }
     if (const auto* fr = std::get_if<DiskFinalizeResult>(&comp)) {
         if (fr->error.has_value()) {
+            download_completion_pending_ = false;
+            pending_finalize_ = false;
             state_ = TorrentState::Error;
             error_message_ = fr->error->message;
             return;
@@ -237,9 +267,11 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
         if (pending_finalize_) {
             pending_finalize_ = false;
             uses_incomplete_ext_ = false;
-            if (!final_save_path_.empty() && final_save_path_ != save_path_) {
-                MoveStorage(final_save_path_);
-            } else {
+            if (!picker_ || !picker_->IsComplete()) {
+                download_completion_pending_ = false;
+                return;
+            }
+            if (!StartStorageMove(final_save_path_)) {
                 EmitCompletionNotice();
             }
         }
@@ -248,6 +280,7 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
 
     if (const auto* mr = std::get_if<DiskMoveResult>(&comp)) {
         if (mr->error.has_value()) {
+            download_completion_pending_ = false;
             state_ = TorrentState::Error;
             error_message_ = mr->error->message;
             return;
@@ -256,8 +289,12 @@ void TorrentSession::OnDiskCompletion(const DiskCompletion& comp) {
         if (!final_save_path_.empty() && save_path_ == final_save_path_) {
             final_save_path_.clear();
         }
-        if (!resume_after_move_) {
+        if (!picker_ || !picker_->IsComplete()) {
+            download_completion_pending_ = false;
+        }
+        if (!resume_after_move_ || user_paused_) {
             state_ = TorrentState::Paused;
+            EmitCompletionNotice();
         } else if (picker_ && picker_->IsComplete()) {
             EnterSeeding();
             EmitCompletionNotice();

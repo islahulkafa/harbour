@@ -612,7 +612,8 @@ Result<TorrentId> Session::AddTorrentBytes(std::span<const std::byte> torrent_by
                                            std::filesystem::path save_path,
                                            std::vector<FilePriority> priorities,
                                            std::string category, std::optional<bool> auto_tmm,
-                                           bool start_paused) {
+                                           bool start_paused,
+                                           CompletionModeOverride completion_mode) {
     auto meta = ParseTorrentBytes(torrent_bytes);
     if (!meta) {
         return std::unexpected(meta.error());
@@ -632,7 +633,8 @@ Result<TorrentId> Session::AddTorrentBytes(std::span<const std::byte> torrent_by
                                  .priorities = std::move(priorities),
                                  .category = std::move(category),
                                  .auto_tmm = use_auto_tmm,
-                                 .start_paused = start_paused});
+                                 .start_paused = start_paused,
+                                 .completion_mode = completion_mode});
     return id;
 }
 
@@ -640,7 +642,8 @@ Result<TorrentId> Session::AddTorrentFile(const std::filesystem::path& torrent_p
                                           std::filesystem::path save_path,
                                           std::vector<FilePriority> priorities,
                                           std::string category, std::optional<bool> auto_tmm,
-                                          bool start_paused) {
+                                          bool start_paused,
+                                          CompletionModeOverride completion_mode) {
     std::ifstream in(torrent_path, std::ios::binary | std::ios::ate);
     if (!in) {
         return MakeError(ErrorCode::NotFound, "Unable to open .torrent file");
@@ -653,13 +656,14 @@ Result<TorrentId> Session::AddTorrentFile(const std::filesystem::path& torrent_p
         return MakeError(ErrorCode::IoError, "Failed reading .torrent file");
     }
     return AddTorrentBytes(buf, std::move(save_path), std::move(priorities), std::move(category),
-                           auto_tmm, start_paused);
+                           auto_tmm, start_paused, completion_mode);
 }
 
 Result<TorrentId> Session::AddTorrentMeta(TorrentMeta meta, std::filesystem::path save_path,
                                           std::vector<FilePriority> priorities,
                                           std::string category, std::optional<bool> auto_tmm,
-                                          bool start_paused) {
+                                          bool start_paused,
+                                          CompletionModeOverride completion_mode) {
     const auto cur = CurrentSettings();
     const std::filesystem::path tmm_path =
         ResolveAutoTmmPath(category, cur.categories, cur.download_dir);
@@ -675,7 +679,8 @@ Result<TorrentId> Session::AddTorrentMeta(TorrentMeta meta, std::filesystem::pat
                                  .priorities = std::move(priorities),
                                  .category = std::move(category),
                                  .auto_tmm = use_auto_tmm,
-                                 .start_paused = start_paused});
+                                 .start_paused = start_paused,
+                                 .completion_mode = completion_mode});
     return id;
 }
 
@@ -685,7 +690,7 @@ void Session::AppendLog(LogLevel level, LogCategory category, std::string messag
 
 Result<TorrentId> Session::AddMagnet(std::string_view magnet_uri, std::filesystem::path save_path,
                                      std::string category, std::optional<bool> auto_tmm,
-                                     bool start_paused) {
+                                     bool start_paused, CompletionModeOverride completion_mode) {
     auto magnet = ParseMagnetUri(magnet_uri);
     if (!magnet) {
         return std::unexpected(magnet.error());
@@ -704,7 +709,8 @@ Result<TorrentId> Session::AddMagnet(std::string_view magnet_uri, std::filesyste
                                 .save_path = std::move(save_path),
                                 .category = std::move(category),
                                 .auto_tmm = use_auto_tmm,
-                                .start_paused = start_paused});
+                                .start_paused = start_paused,
+                                .completion_mode = completion_mode});
     return id;
 }
 
@@ -804,6 +810,10 @@ void Session::SetGlobalRateLimits(std::optional<std::uint64_t> download_bps,
 
 void Session::SetTorrentSeedingOverrides(TorrentId id, double ratio, std::int32_t time_minutes) {
     EnqueueCommand(CmdSetSeedingOverrides{id, ratio, time_minutes});
+}
+
+void Session::SetTorrentCompletionMode(TorrentId id, CompletionModeOverride mode) {
+    EnqueueCommand(CmdSetCompletionMode{id, mode});
 }
 
 void Session::ForceScrape(TorrentId id) { EnqueueCommand(CmdForceScrape{id}); }
@@ -1674,8 +1684,13 @@ void Session::ReactorLoop(std::stop_token stop_token) {
         }
         std::size_t half_open_budget =
             (active_half_open < kMaxGlobalHalfOpen) ? (kMaxGlobalHalfOpen - active_half_open) : 0U;
-        for (auto& [_, ts] : torrents_) {
+        for (auto& [id, ts] : torrents_) {
             ts->OnTick(now, lport, global_dl_limiter_, global_ul_limiter_, &half_open_budget);
+            if (ts->ConsumeSeedLimitRemoveRequested()) {
+                log_.Append(LogLevel::Info, LogCategory::Torrent,
+                            std::format("Seeding limit reached: {}", ts->Name()));
+                RemoveTorrent(id, false);
+            }
         }
         if (metadata_preview_ && !metadata_preview_->PreviewMeta().has_value()) {
             metadata_preview_->OnTick(now, lport, global_dl_limiter_, global_ul_limiter_,

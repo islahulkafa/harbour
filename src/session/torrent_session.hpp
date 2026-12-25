@@ -59,6 +59,10 @@ public:
     void RenameFile(std::size_t file_index, std::filesystem::path new_relative_path);
     [[nodiscard]] Result<std::vector<std::byte>> ExportTorrentBytes() const;
     void ForceRecheck();
+    void SetCompletionModeOverride(CompletionModeOverride mode) noexcept {
+        completion_mode_override_ = mode;
+    }
+    [[nodiscard]] bool ConsumeSeedLimitRemoveRequested() noexcept;
     void ForceReannounce(std::uint16_t listen_port);
     void RequestTrackerScrape();
     void MaybeAutoScrape(std::chrono::steady_clock::time_point now);
@@ -173,6 +177,9 @@ private:
     void UpdateInterest(PeerConnection& peer);
     void BroadcastHave(std::uint32_t piece);
     void EmitCompletionNotice();
+    void BeginDownloadFinalization();
+    [[nodiscard]] bool StartStorageMove(std::filesystem::path new_save_path);
+    [[nodiscard]] bool ShouldPauseOnComplete() const noexcept;
     void FinalizeCompletedFilesForPiece(std::uint32_t piece);
     void InitMissingPieceLayers();
     void RequestMissingPieceLayers(PeerConnection& peer);
@@ -241,6 +248,11 @@ private:
     std::int32_t seed_time_override_minutes_{-1};
     std::filesystem::path final_save_path_;
     bool uses_incomplete_ext_{false};
+    CompletionModeOverride completion_mode_override_{CompletionModeOverride::Global};
+    bool seed_limit_remove_requested_{false};
+    bool completion_flush_pending_{false};
+    bool download_completion_pending_{false};
+    bool completion_announce_pending_{false};
     bool pending_finalize_{false};
     bool completion_notified_{false};
     bool metadata_preview_only_{false};

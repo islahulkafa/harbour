@@ -19,24 +19,39 @@
 #include <windows.h>
 
 namespace harbour {
+namespace {
+std::string PathText(const std::filesystem::path& path) {
+    const auto utf8 = path.u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
+
+std::filesystem::path PathFromText(std::string_view text) {
+    return std::filesystem::path(std::u8string(text.begin(), text.end()));
+}
+} // namespace
 
 void AddTorrentDialog::OpenTorrent(std::filesystem::path torrent_path, TorrentMeta meta,
                                    std::filesystem::path default_save_dir,
-                                   std::vector<CategoryConfig> categories, bool default_auto_tmm) {
+                                   std::vector<CategoryConfig> categories, bool default_auto_tmm,
+                                   std::string last_save_dir) {
     mode_ = Mode::TorrentFile;
     torrent_path_ = std::move(torrent_path);
     meta_ = std::move(meta);
     categories_ = std::move(categories);
     selected_category_idx_ = 0U;
     default_save_dir_ = default_save_dir;
+    manual_save_dir_ =
+        last_save_dir.empty() ? PathText(default_save_dir_) : std::move(last_save_dir);
     auto_tmm_ = default_auto_tmm;
+    start_paused_ = false;
+    completion_mode_ = CompletionModeOverride::Global;
     auto_tmm_anim_.Snap(auto_tmm_ ? 1.0F : 0.0F);
     selected_files_.assign(meta_.files.size(), true);
     file_anims_.assign(meta_.files.size(), AnimatedFloat{});
     for (auto& anim : file_anims_) {
         anim.Snap(1.0F);
     }
-    save_dir_input_.SetText(default_save_dir.string());
+    save_dir_input_.SetText((auto_tmm_ ? PathText(default_save_dir_) : manual_save_dir_));
     save_dir_input_.placeholder = "Download folder path";
     save_dir_input_.Blur();
     magnet_input_.SetText({});
@@ -56,11 +71,16 @@ void AddTorrentDialog::RefreshDiskSpace() noexcept {
         return;
     }
     cached_disk_space_path_ = save_dir_input_.text;
-    const std::filesystem::path target = save_dir_input_.text.empty()
-                                             ? default_save_dir_
-                                             : std::filesystem::path(save_dir_input_.text);
-    const auto info = QueryDiskSpace(target);
-    cached_free_bytes_ = info ? std::optional<std::uint64_t>{info->available_bytes} : std::nullopt;
+    cached_free_bytes_.reset();
+    try {
+        const auto target =
+            save_dir_input_.text.empty() ? default_save_dir_ : PathFromText(save_dir_input_.text);
+        if (const auto info = QueryDiskSpace(target)) {
+            cached_free_bytes_ = info->available_bytes;
+        }
+    } catch (const std::filesystem::filesystem_error&) {
+        // Text can be temporarily invalid during editing.
+    }
 }
 
 void AddTorrentDialog::RebuildFileTree() {
@@ -87,17 +107,22 @@ void AddTorrentDialog::RebuildFileTree() {
 }
 
 void AddTorrentDialog::OpenMagnet(std::filesystem::path default_save_dir, std::string initial_text,
-                                  std::vector<CategoryConfig> categories, bool default_auto_tmm) {
+                                  std::vector<CategoryConfig> categories, bool default_auto_tmm,
+                                  std::string last_save_dir) {
     mode_ = Mode::MagnetUri;
     torrent_path_.clear();
     meta_ = {};
     categories_ = std::move(categories);
     selected_category_idx_ = 0U;
     default_save_dir_ = default_save_dir;
+    manual_save_dir_ =
+        last_save_dir.empty() ? PathText(default_save_dir_) : std::move(last_save_dir);
     auto_tmm_ = default_auto_tmm;
+    start_paused_ = false;
+    completion_mode_ = CompletionModeOverride::Global;
     auto_tmm_anim_.Snap(auto_tmm_ ? 1.0F : 0.0F);
     selected_files_.clear();
-    save_dir_input_.SetText(default_save_dir.string());
+    save_dir_input_.SetText((auto_tmm_ ? PathText(default_save_dir_) : manual_save_dir_));
     save_dir_input_.placeholder = "Download folder path";
     save_dir_input_.Blur();
     magnet_input_.SetText(std::move(initial_text));
@@ -272,11 +297,24 @@ void AddTorrentDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const Di
         category_btn_ =
             SkRect::MakeXYWH(lx + 72.0F, oy, std::max(100.0F, lw - 72.0F), DialogMetrics::kInputH);
         DrawDropdownTrigger(canvas, category_btn_, cat_label, fonts.body, palette,
-                            category_btn_.contains(mouse_x_, mouse_y_), dropdown_.open, true);
+                            category_btn_.contains(mouse_x_, mouse_y_),
+                            dropdown_.open && dropdown_.id == 1, true);
         oy += DialogMetrics::kInputH + 10.0F;
     } else {
         category_btn_ = SkRect::MakeEmpty();
     }
+    start_paused_box_ = SkRect::MakeXYWH(lx, oy, lw, 22.0F);
+    DrawCheckbox(canvas, start_paused_box_, start_paused_, "Start paused", fonts.body, palette);
+    oy += 26.0F;
+    const std::array<std::string_view, 3> labels{"Use global", "Seed", "Pause on complete"};
+    DrawTextBox(canvas, "After download", fonts.small, palette.text_secondary,
+                SkRect::MakeXYWH(lx, oy, 94.0F, 26.0F));
+    after_download_btn_ = SkRect::MakeXYWH(lx + 98.0F, oy, lw - 98.0F, 26.0F);
+    DrawDropdownTrigger(canvas, after_download_btn_,
+                        labels[static_cast<std::size_t>(completion_mode_)], fonts.body, palette,
+                        after_download_btn_.contains(mouse_x_, mouse_y_),
+                        dropdown_.open && dropdown_.id == 2);
+    oy += 32.0F;
     const auto disk_status = FormatDiskSpaceStatus(selected_bytes, cached_free_bytes_);
     DrawTextBox(canvas, disk_status.text, fonts.small,
                 disk_status.low_space ? palette.status_error : palette.text_secondary,
@@ -433,6 +471,7 @@ CursorShape AddTorrentDialog::CursorForPoint(float x, float y) const noexcept {
         return CursorShape::IBeam;
     }
     if (ok_btn_.contains(x, y) || cancel_btn_.contains(x, y) || browse_btn_.contains(x, y) ||
+        after_download_btn_.contains(x, y) || start_paused_box_.contains(x, y) ||
         auto_tmm_box_.contains(x, y) || (!categories_.empty() && category_btn_.contains(x, y)) ||
         (!file_tree_.VisibleRows().empty() &&
          (select_all_btn_.contains(x, y) || select_none_btn_.contains(x, y) ||
@@ -471,6 +510,13 @@ bool AddTorrentDialog::OnMouseDown(
     mouse_y_ = y;
 
     if (dropdown_.open) {
+        if (dropdown_.id == 2) {
+            if (const auto hit = dropdown_.HitTestItem(x, y)) {
+                completion_mode_ = static_cast<CompletionModeOverride>(*hit);
+            }
+            dropdown_.Close();
+            return true;
+        }
         if (category_btn_.contains(x, y)) {
             dropdown_.Close();
             return true;
@@ -479,13 +525,13 @@ bool AddTorrentDialog::OnMouseDown(
             selected_category_idx_ = *hit;
             if (auto_tmm_) {
                 if (selected_category_idx_ == 0U) {
-                    save_dir_input_.SetText(default_save_dir_.string());
+                    save_dir_input_.SetText(PathText(default_save_dir_));
                 } else if (selected_category_idx_ - 1U < categories_.size()) {
                     const auto& cat = categories_[selected_category_idx_ - 1U];
                     if (!cat.save_path.empty()) {
-                        save_dir_input_.SetText(cat.save_path.string());
+                        save_dir_input_.SetText(PathText(cat.save_path));
                     } else {
-                        save_dir_input_.SetText(default_save_dir_.string());
+                        save_dir_input_.SetText(PathText(default_save_dir_));
                     }
                 }
                 RefreshDiskSpace();
@@ -497,18 +543,39 @@ bool AddTorrentDialog::OnMouseDown(
         return true;
     }
 
+    if (start_paused_box_.contains(x, y)) {
+        start_paused_ = !start_paused_;
+        return true;
+    }
+    if (after_download_btn_.contains(x, y)) {
+        save_dir_input_.Blur();
+        magnet_input_.Blur();
+        dropdown_.id = 2;
+        dropdown_.selected_index = static_cast<std::size_t>(completion_mode_);
+        dropdown_.options = {"Use global", "Seed", "Pause on complete"};
+        LayoutDropdownPopup(dropdown_,
+                            UiRect{after_download_btn_.left(), after_download_btn_.top(),
+                                   after_download_btn_.width(), after_download_btn_.height()},
+                            win_w_, win_h_);
+        return true;
+    }
     if (auto_tmm_box_.contains(x, y)) {
+        if (!auto_tmm_) {
+            manual_save_dir_ = save_dir_input_.text;
+        }
         auto_tmm_ = !auto_tmm_;
         if (auto_tmm_) {
             if (selected_category_idx_ > 0U && selected_category_idx_ - 1U < categories_.size() &&
                 !categories_[selected_category_idx_ - 1U].save_path.empty()) {
                 save_dir_input_.SetText(
-                    categories_[selected_category_idx_ - 1U].save_path.string());
+                    PathText(categories_[selected_category_idx_ - 1U].save_path));
             } else {
-                save_dir_input_.SetText(default_save_dir_.string());
+                save_dir_input_.SetText(PathText(default_save_dir_));
             }
-            RefreshDiskSpace();
+        } else {
+            save_dir_input_.SetText(manual_save_dir_);
         }
+        RefreshDiskSpace();
         return true;
     }
 
@@ -524,7 +591,7 @@ bool AddTorrentDialog::OnMouseDown(
     if (browse_btn_.contains(x, y)) {
         if (pick_folder) {
             if (auto chosen = pick_folder()) {
-                save_dir_input_.SetText(chosen->string());
+                save_dir_input_.SetText(PathText(*chosen));
                 auto_tmm_ = false;
                 RefreshDiskSpace();
             }
@@ -613,12 +680,19 @@ bool AddTorrentDialog::OnMouseDown(
 
 void AddTorrentDialog::TrySubmit() {
     AddTorrentSubmission sub;
-    sub.save_dir = save_dir_input_.text.empty() ? std::filesystem::path("downloads")
-                                                : std::filesystem::path(save_dir_input_.text);
+    try {
+        sub.save_dir =
+            save_dir_input_.text.empty() ? default_save_dir_ : PathFromText(save_dir_input_.text);
+    } catch (const std::filesystem::filesystem_error&) {
+        error_text_ = "Invalid save folder path";
+        return;
+    }
     if (selected_category_idx_ > 0U && selected_category_idx_ <= categories_.size()) {
         sub.category = categories_[selected_category_idx_ - 1U].name;
     }
     sub.auto_tmm = auto_tmm_;
+    sub.start_paused = start_paused_;
+    sub.completion_mode = completion_mode_;
     if (mode_ == Mode::MagnetUri) {
         auto parsed = ParseMagnetUri(magnet_input_.text);
         if (!parsed) {

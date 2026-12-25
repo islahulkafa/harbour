@@ -11,6 +11,7 @@
 #include "session/search_engine.hpp"
 #include "session/session_log.hpp"
 #include "session/session_stats.hpp"
+#include "session/settings.hpp"
 #include "storage/disk_manager.hpp"
 #include "torrent/torrent_meta.hpp"
 
@@ -86,6 +87,7 @@ struct TorrentSnapshot {
     std::uint64_t upload_limit_bps{0};
     double seed_ratio_override{-1.0};
     std::int32_t seed_time_override_minutes{-1};
+    CompletionModeOverride completion_mode_override{CompletionModeOverride::Global};
     std::int64_t eta_seconds{-1};
     std::uint32_t connected_peers{0};
     std::uint32_t connected_seeds{0};

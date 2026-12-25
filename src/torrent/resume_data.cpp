@@ -95,6 +95,10 @@ std::vector<std::byte> EncodeResumeData(const ResumeData& resume) {
         "seed_ratio_ovr_milli",
         BencodeValue{static_cast<std::int64_t>(
             resume.seed_ratio_override < 0.0 ? -1000.0 : resume.seed_ratio_override * 1000.0)});
+    if (resume.completion_pending) {
+        dict.emplace("completion_pending", BencodeValue{std::int64_t{1}});
+    }
+    dict.emplace("completion_mode", BencodeValue{std::int64_t{resume.completion_mode_override}});
     dict.emplace("seed_time_ovr_min",
                  BencodeValue{static_cast<std::int64_t>(resume.seed_time_override_minutes)});
     dict.emplace("final_save_path", BencodeValue{resume.final_save_path});
@@ -308,6 +312,15 @@ Result<ResumeData> DecodeResumeData(std::span<const std::byte> data) {
         }
     }
 
+    if (const auto it = dict->find("completion_pending"); it != dict->end() && it->second.IsInt()) {
+        out.completion_pending = *it->second.AsInt() == 1;
+    }
+    if (const auto it = dict->find("completion_mode"); it != dict->end() && it->second.IsInt()) {
+        const auto value = *it->second.AsInt();
+        if (value >= 0 && value <= 2) {
+            out.completion_mode_override = static_cast<std::uint8_t>(value);
+        }
+    }
     return out;
 }
 

@@ -81,6 +81,7 @@ void TorrentSession::AddCandidatePeers(std::span<const Endpoint> peers) {
 
 void TorrentSession::AttachInboundPeer(std::unique_ptr<PeerConnection> peer) {
     if (bind_cfg_.IsBlocked() || state_ == TorrentState::Paused || state_ == TorrentState::Queued ||
+        (download_completion_pending_ && ShouldPauseOnComplete()) ||
         peers_.size() >= settings_->max_connections_per_torrent) {
         peer->Close();
         return;

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <span>
 #include <string>
 #include <thread>
@@ -177,12 +178,19 @@ TEST(StorageCacheTest, CoalescesAdjacentAndOverlappingBlocks) {
         0, 0, std::make_shared<const std::vector<std::byte>>(MakePattern(16, 1)), true});
     blocks.push_back(harbour::CachedBlock{
         0, 64, std::make_shared<const std::vector<std::byte>>(MakePattern(16, 3)), true});
+    const auto overlap = MakePattern(16, 4);
+    blocks.push_back(harbour::CachedBlock{
+        0, 24, std::make_shared<const std::vector<std::byte>>(overlap), true});
 
     const auto spans = harbour::CoalesceBlockRuns(std::move(blocks));
     ASSERT_EQ(spans.size(), 2U);
     EXPECT_EQ(spans[0].offset, 0U);
-    EXPECT_EQ(spans[0].data.size(), 32U);
-    EXPECT_EQ(spans[0].block_count, 2U);
+    auto expected = MakePattern(16, 1);
+    const auto adjacent = MakePattern(16, 2);
+    expected.insert(expected.end(), adjacent.begin(), adjacent.begin() + 8);
+    expected.insert(expected.end(), overlap.begin(), overlap.end());
+    EXPECT_EQ(spans[0].data, expected);
+    EXPECT_EQ(spans[0].block_count, 3U);
     EXPECT_EQ(spans[1].offset, 64U);
     EXPECT_EQ(spans[1].data.size(), 16U);
 }
@@ -458,6 +466,42 @@ TEST(StorageDiskManagerTest, ReadAheadPrefetchesSequentialSeedingBlocks) {
     EXPECT_EQ(stats2.read_syscalls, 2U);
 
     disk.UnregisterTorrent(1);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(StorageDiskManagerTest, FinalizeFileReportsDirtyWriteFailure) {
+    const auto dir = std::filesystem::temp_directory_path() / "harbour_finalize_write_failure";
+    std::filesystem::create_directories(dir);
+    const auto blocker = dir / "not_a_directory";
+    {
+        std::ofstream file(blocker, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(file.is_open());
+    }
+
+    constexpr std::uint32_t kBlockSize = 16384;
+    auto payload = MakePattern(kBlockSize, 37);
+    const auto meta = BuildSingleFileMeta(payload, kBlockSize);
+    auto poller = harbour::Poller::Create();
+    ASSERT_TRUE(poller);
+    {
+        harbour::DiskManager disk(1, kBlockSize * 2U, [&poller] { poller->WakeUp(); });
+        ASSERT_TRUE(disk.RegisterTorrent(1, meta, blocker, {}, true));
+        disk.AsyncWriteBlock(1, 0, 0, std::move(payload));
+        disk.AsyncFinalizeFile(1, 0);
+
+        const auto completions = WaitCompletions(disk, *poller, 2);
+        EXPECT_EQ(completions.size(), 2U);
+        if (!completions.empty()) {
+            const auto* written = std::get_if<harbour::DiskWriteResult>(&completions[0]);
+            ASSERT_NE(written, nullptr);
+            EXPECT_FALSE(written->error.has_value());
+        }
+        if (completions.size() == 2U) {
+            const auto* finalized = std::get_if<harbour::DiskFinalizeResult>(&completions[1]);
+            ASSERT_NE(finalized, nullptr);
+            EXPECT_TRUE(finalized->error.has_value());
+        }
+    }
     std::filesystem::remove_all(dir);
 }
 

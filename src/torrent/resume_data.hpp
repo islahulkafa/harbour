@@ -39,6 +39,8 @@ struct ResumeData {
     std::vector<std::string> web_seeds;
     double seed_ratio_override{-1.0};
     std::int32_t seed_time_override_minutes{-1};
+    std::uint8_t completion_mode_override{0};
+    bool completion_pending{false};
     std::string final_save_path;
     bool uses_incomplete_ext{false};
     bool first_last_piece_priority{false};

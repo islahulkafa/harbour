@@ -9,6 +9,7 @@
 #include <fstream>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -71,6 +72,45 @@ struct LoopbackTracker {
     std::jthread thread;
 };
 
+void ReplyToTrackerRequest(harbour::NativeSocket& client, std::span<const std::byte> response,
+                           std::stop_token stop) {
+    using namespace std::chrono_literals;
+    if (!client.SetNonBlocking(true)) {
+        return;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    const auto can_continue = [&] {
+        return !stop.stop_requested() && std::chrono::steady_clock::now() < deadline;
+    };
+    std::array<char, 4096> request{};
+    std::size_t used = 0;
+    while (used < request.size() && can_continue()) {
+        const auto received = client.Recv(std::as_writable_bytes(std::span(request).subspan(used)));
+        if (!received || received->closed) {
+            return;
+        }
+        if (received->would_block) {
+            std::this_thread::sleep_for(2ms);
+            continue;
+        }
+        used += received->bytes;
+        if (!std::string_view(request.data(), used).contains("\r\n\r\n")) {
+            continue;
+        }
+        while (!response.empty() && can_continue()) {
+            const auto sent = client.Send(response);
+            if (!sent || sent->closed) {
+                return;
+            }
+            response = response.subspan(sent->bytes);
+            if (sent->would_block) {
+                std::this_thread::sleep_for(2ms);
+            }
+        }
+        return;
+    }
+}
+
 std::unique_ptr<LoopbackTracker> StartLoopbackTracker(std::uint16_t peer_port) {
     auto t = std::make_unique<LoopbackTracker>();
     auto s = harbour::NativeSocket::CreateTcp(false);
@@ -87,9 +127,6 @@ std::unique_ptr<LoopbackTracker> StartLoopbackTracker(std::uint16_t peer_port) {
         while (!st.stop_requested() && !ptr->stop.load()) {
             auto acc = ptr->sock.Accept();
             if (acc && acc->has_value()) {
-                (void)(*acc)->first.SetNonBlocking(false);
-                std::array<std::byte, 2048> req{};
-                (void)(*acc)->first.Recv(req);
                 std::string compact_peer(6, '\0');
                 compact_peer[0] = 127;
                 compact_peer[1] = 0;
@@ -107,14 +144,31 @@ std::unique_ptr<LoopbackTracker> StartLoopbackTracker(std::uint16_t peer_port) {
                 const std::string hdr = std::format(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.size());
-                (void)(*acc)->first.Send(std::as_bytes(std::span<const char>(hdr)));
-                (void)(*acc)->first.Send(body);
+                const auto head = std::as_bytes(std::span(hdr));
+                std::vector<std::byte> response(head.begin(), head.end());
+                response.insert(response.end(), body.begin(), body.end());
+                ReplyToTrackerRequest((*acc)->first, response, st);
             } else {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
         }
     });
     return t;
+}
+
+std::string DescribeTransfer(const harbour::SessionSnapshot& snapshot) {
+    if (snapshot.torrents.empty()) {
+        return "No torrent in session snapshot";
+    }
+    const auto& torrent = snapshot.torrents.front();
+    std::string details = std::format("State: {}; connected peers: {}; verified: {}/{}; error: {}",
+                                      static_cast<int>(torrent.state), torrent.connected_peers,
+                                      torrent.verified_bytes, torrent.wanted_bytes,
+                                      torrent.error_message);
+    for (const auto& tracker : torrent.trackers) {
+        details += std::format("\nTracker {}: {}", tracker.url, tracker.status);
+    }
+    return details;
 }
 
 bool WaitUntilSeeding(harbour::Session& session, std::chrono::seconds timeout) {
@@ -130,6 +184,39 @@ bool WaitUntilSeeding(harbour::Session& session, std::chrono::seconds timeout) {
 }
 
 } // namespace
+
+TEST(LoopbackTrackerTest, WaitsForCompleteRequestHeaders) {
+    auto tracker = StartLoopbackTracker(51413U);
+    ASSERT_NE(tracker, nullptr);
+    auto client = harbour::NativeSocket::CreateTcp();
+    ASSERT_TRUE(client);
+    const auto connected = client->Connect({harbour::IpAddress::LoopbackV4(), tracker->port});
+    ASSERT_TRUE(connected && *connected);
+
+    constexpr std::string_view first = "GET /announce HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+    const auto sent = client->Send(std::as_bytes(std::span(first)));
+    ASSERT_TRUE(sent);
+    ASSERT_EQ(sent->bytes, first.size());
+    auto poller = harbour::Poller::Create();
+    ASSERT_TRUE(poller);
+    ASSERT_TRUE(poller->Add(client->NativeHandle(), harbour::PollEvents::Read));
+    const auto premature = poller->Poll(std::chrono::milliseconds(250));
+    ASSERT_TRUE(premature);
+    ASSERT_TRUE(premature->empty()) << "Tracker replied before the HTTP header terminator";
+
+    constexpr std::string_view last = "\r\n";
+    const auto finished = client->Send(std::as_bytes(std::span(last)));
+    ASSERT_TRUE(finished);
+    ASSERT_EQ(finished->bytes, last.size());
+    const auto ready = poller->Poll(std::chrono::seconds(2));
+    ASSERT_TRUE(ready);
+    ASSERT_FALSE(ready->empty());
+    std::array<std::byte, 1> first_byte{};
+    const auto reply = client->Recv(first_byte);
+    ASSERT_TRUE(reply);
+    ASSERT_EQ(reply->bytes, first_byte.size());
+    EXPECT_EQ(first_byte[0], std::byte{'H'});
+}
 
 TEST(NetworkingPrivacyIntegrationTest, TransfersTorrentOverUtpOnly) {
     const auto root = std::filesystem::temp_directory_path() / "harbour_utp_only_integ";
@@ -288,6 +375,11 @@ TEST(NetworkingPrivacyIntegrationTest, TransfersThroughSocks5ProxyWithLeakGuard)
     (void)proxy_listener->SetNonBlocking(true);
 
     std::atomic<bool> stop_proxy{false};
+    const auto seed_port = seeder.ListenPort();
+    std::atomic<unsigned> peer_connect_requests{0};
+    std::atomic<unsigned> peer_connects{0};
+    std::atomic<std::size_t> bytes_to_seed{0};
+    std::atomic<std::size_t> bytes_from_seed{0};
     std::vector<std::jthread> relay_threads;
     std::jthread proxy_accept([&](std::stop_token st) {
         while (!st.stop_requested() && !stop_proxy.load()) {
@@ -297,7 +389,9 @@ TEST(NetworkingPrivacyIntegrationTest, TransfersThroughSocks5ProxyWithLeakGuard)
                 continue;
             }
             relay_threads.emplace_back(
-                [client = std::move((*acc)->first), &stop_proxy](std::stop_token) mutable {
+                [client = std::move((*acc)->first), &stop_proxy, seed_port,
+                 &peer_connect_requests, &peer_connects, &bytes_to_seed,
+                 &bytes_from_seed](std::stop_token) mutable {
                     (void)client.SetNonBlocking(false);
                     auto recv_exact = [](harbour::NativeSocket& s, std::size_t n) {
                         std::vector<std::byte> out(n);
@@ -346,6 +440,10 @@ TEST(NetworkingPrivacyIntegrationTest, TransfersThroughSocks5ProxyWithLeakGuard)
                         (std::to_integer<std::uint16_t>(port_bytes[0]) << 8U) |
                         std::to_integer<std::uint16_t>(port_bytes[1]));
 
+                    const bool is_seed = dst_port == seed_port;
+                    if (is_seed) {
+                        ++peer_connect_requests;
+                    }
                     auto eps = harbour::ResolveHost(host, dst_port);
                     if (!eps || eps->empty())
                         return;
@@ -353,6 +451,9 @@ TEST(NetworkingPrivacyIntegrationTest, TransfersThroughSocks5ProxyWithLeakGuard)
                     if (!upstream || !upstream->Connect((*eps)[0]))
                         return;
 
+                    if (is_seed) {
+                        ++peer_connects;
+                    }
                     const std::array<std::byte, 10> rep{
                         std::byte{0x05}, std::byte{0x00}, std::byte{0x00}, std::byte{0x01},
                         std::byte{127},  std::byte{0},    std::byte{0},    std::byte{1},
@@ -389,6 +490,11 @@ TEST(NetworkingPrivacyIntegrationTest, TransfersThroughSocks5ProxyWithLeakGuard)
                                     break;
                                 }
                                 off += w->bytes;
+                                if (is_seed) {
+                                    auto& counter = ev.handle == client.NativeHandle()
+                                                        ? bytes_to_seed : bytes_from_seed;
+                                    counter.fetch_add(w->bytes, std::memory_order_relaxed);
+                                }
                                 if (w->would_block) {
                                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                                 }
@@ -442,7 +548,11 @@ TEST(NetworkingPrivacyIntegrationTest, TransfersThroughSocks5ProxyWithLeakGuard)
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    EXPECT_TRUE(completed);
+    EXPECT_TRUE(completed) << DescribeTransfer(*leecher.GetSnapshot())
+                           << "\nSOCKS5 peer CONNECT requests: " << peer_connect_requests.load()
+                           << "; upstream connects: " << peer_connects.load()
+                           << "; bytes to/from seeder: " << bytes_to_seed.load() << '/'
+                           << bytes_from_seed.load();
     EXPECT_TRUE(saw_socks5_peer);
 
     leecher.Stop();
@@ -791,21 +901,18 @@ TEST(NetworkingPrivacyIntegrationTest, TransfersAndBansPeerOverIpv6LoopbackWithC
     peers6[17] = static_cast<char>(sp & 0xFFU);
 
     std::atomic<bool> stop_tr{false};
-    std::jthread tr_thread([&] {
-        while (!stop_tr.load()) {
+    std::jthread tr_thread([&](std::stop_token st) {
+        while (!st.stop_requested() && !stop_tr.load()) {
             auto acc = tr_sock->Accept();
             if (!acc || !acc->has_value()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 continue;
             }
-            auto& client = (*acc)->first;
-            std::array<std::byte, 2048> req_buf{};
-            (void)client.Recv(req_buf);
             const std::string body = "d8:intervali60e6:peers618:" + peers6 + "e";
-            const std::string resp =
-                std::format("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.size(), body);
-            (void)client.Send(std::span<const std::byte>(
-                reinterpret_cast<const std::byte*>(resp.data()), resp.size()));
+            const std::string resp = std::format(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.size(),
+                body);
+            ReplyToTrackerRequest((*acc)->first, std::as_bytes(std::span(resp)), st);
         }
     });
 
@@ -838,7 +945,7 @@ TEST(NetworkingPrivacyIntegrationTest, TransfersAndBansPeerOverIpv6LoopbackWithC
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    EXPECT_TRUE(completed);
+    EXPECT_TRUE(completed) << DescribeTransfer(*leecher.GetSnapshot());
     EXPECT_TRUE(saw_v6_peer_in_snapshot);
     EXPECT_EQ(ReadFileAll(leech_dir / "v6.bin"), payload);
 

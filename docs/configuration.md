@@ -74,6 +74,14 @@ By default on Windows, the desktop client stores runtime state under `%LOCALAPPD
 
 </details>
 
+## Completion and seeding
+
+In **Settings > Queue**, turn on **Pause when completed** to stop new transfers after files are finalized. Resume a completed torrent to seed it manually. Use **After download** in **Add Torrent** or **Torrent Options > Limits** to inherit this setting or choose a different action for a single torrent.
+
+**When seeding limit is reached** controls what happens at the configured ratio or time limit. By default, Harbour pauses the torrent; **Remove torrent (keep files)** removes it from Harbour without deleting its files. A per-torrent **Seed** choice does not override ratio or time limits.
+
+**Start paused** adds a torrent without starting its transfer. With Automatic Torrent Management off, Add Torrent remembers the last save folder accepted in manual mode. Existing files are still checked before they are used for seeding.
+
 ## Proxy, blocklist, and automation defaults
 
 <details>

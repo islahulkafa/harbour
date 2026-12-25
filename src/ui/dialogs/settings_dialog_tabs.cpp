@@ -124,6 +124,8 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
     queue_total_rect_ = SkRect::MakeEmpty();
     seed_ratio_rect_ = SkRect::MakeEmpty();
     seed_time_rect_ = SkRect::MakeEmpty();
+    pause_on_complete_box_ = SkRect::MakeEmpty();
+    seed_limit_action_btn_ = SkRect::MakeEmpty();
     alt_dl_rect_ = SkRect::MakeEmpty();
     alt_ul_rect_ = SkRect::MakeEmpty();
     sched_enabled_box_ = SkRect::MakeEmpty();
@@ -495,6 +497,20 @@ void SettingsDialog::DrawActiveTab(SkCanvas* canvas, SkRect panel_box, SkRect co
                         cursor_visible);
         DrawSearchInput(canvas, seed_time_rect_, seed_time_input_, fonts.body, palette,
                         cursor_visible);
+        y += 34.0F;
+        pause_on_complete_box_ = SkRect::MakeXYWH(content.left(), y, content.width(), 22.0F);
+        DrawCheckbox(canvas, pause_on_complete_box_, draft_.pause_on_complete,
+                     "Pause when completed (do not seed)", fonts.body, palette);
+        y += 30.0F;
+        DrawTextBox(canvas, "When seeding limit is reached", fonts.small, palette.text_secondary,
+                    SkRect::MakeXYWH(content.left(), y, half_w, 26.0F));
+        seed_limit_action_btn_ = SkRect::MakeXYWH(content.right() - half_w, y, half_w, 26.0F);
+        const auto action = draft_.seed_limit_action == SeedLimitAction::RemoveTorrent
+                                ? "Remove torrent (keep files)"
+                                : "Pause torrent";
+        DrawDropdownTrigger(canvas, seed_limit_action_btn_, action, fonts.body, palette,
+                            seed_limit_action_btn_.contains(mouse_x_, mouse_y_),
+                            dropdown_.open && dropdown_.id == 7);
     } else if (active_tab_ == Tab::Privacy) {
         const float sec2_y = draw_split_sections("Encryption & Proxy", 224.0F, "IP Filtering");
         DrawTextBox(canvas, "Encryption", fonts.body, palette.text_secondary,

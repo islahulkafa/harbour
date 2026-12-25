@@ -136,7 +136,7 @@ Result<void> DiskManager::RegisterTorrent(TorrentId id, TorrentMeta meta,
 
 std::filesystem::path DiskManager::ResolvePhysicalPath(TorrentStorage& st, std::size_t file_index,
                                                        bool for_write) const {
-    const std::filesystem::path final_path =
+    std::filesystem::path final_path =
         st.save_path / st.mapper.Meta().files[file_index].relative_path;
     if (!st.use_incomplete_ext ||
         (file_index < st.file_finalized.size() && st.file_finalized[file_index])) {
@@ -830,7 +830,10 @@ void DiskManager::AsyncFinalizeFile(TorrentId id, std::size_t file_index) {
         if (!st) {
             return;
         }
-        (void)FlushBlocksCoalesced(*st, st->cache.DrainDirty());
+        if (auto wr = FlushBlocksCoalesced(*st, st->cache.DrainDirty()); !wr) {
+            PushCompletion(DiskFinalizeResult{id, wr.error()});
+            return;
+        }
         auto fin = FinalizeFileLocked(*st, file_index);
         if (!fin) {
             PushCompletion(DiskFinalizeResult{id, fin.error()});

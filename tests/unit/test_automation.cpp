@@ -291,11 +291,15 @@ TEST(AutomationUnitTest, RoundTripsAutomationSettingsAndResumeOverrides) {
     r.final_save_path = "C:\\Final";
     r.uses_incomplete_ext = true;
 
+    r.completion_mode_override = 2U;
+    r.completion_pending = true;
     const auto renc = harbour::EncodeResumeData(r);
     const auto rdec = harbour::DecodeResumeData(renc);
     ASSERT_TRUE(rdec.has_value());
     EXPECT_DOUBLE_EQ(rdec->seed_ratio_override, 2.5);
     EXPECT_EQ(rdec->seed_time_override_minutes, 120);
+    EXPECT_EQ(rdec->completion_mode_override, 2U);
+    EXPECT_TRUE(rdec->completion_pending);
     EXPECT_EQ(rdec->final_save_path, "C:\\Final");
     EXPECT_TRUE(rdec->uses_incomplete_ext);
 }
@@ -483,4 +487,14 @@ TEST(AutomationUnitTest, DiskManagerPreallocatesNonSkippedNonPadFiles) {
     }
 
     std::filesystem::remove_all(root);
+}
+
+TEST(AutomationUnitTest, PersistsCompletionAndSeedLimitPolicies) {
+    harbour::SessionSettings settings;
+    settings.pause_on_complete = true;
+    settings.seed_limit_action = harbour::SeedLimitAction::RemoveTorrent;
+    const auto decoded = harbour::DecodeSettings(harbour::EncodeSettings(settings));
+    ASSERT_TRUE(decoded.has_value());
+    EXPECT_TRUE(decoded->pause_on_complete);
+    EXPECT_EQ(decoded->seed_limit_action, harbour::SeedLimitAction::RemoveTorrent);
 }

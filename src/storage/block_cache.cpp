@@ -45,15 +45,20 @@ std::vector<CoalescedWriteSpan> CoalesceBlockRuns(std::vector<CachedBlock> block
 
         const std::size_t total_len = static_cast<std::size_t>(run_end - start_offset);
         std::vector<std::byte> merged;
-        merged.resize(total_len);
+        merged.reserve(total_len);
         std::size_t count = 0U;
         for (std::size_t k = i; k < j; ++k) {
             if (!blocks[k].data || blocks[k].data->empty()) {
                 continue;
             }
             const std::size_t rel = static_cast<std::size_t>(blocks[k].offset - start_offset);
-            std::copy(blocks[k].data->begin(), blocks[k].data->end(),
-                      merged.begin() + static_cast<std::ptrdiff_t>(rel));
+            const auto& data = *blocks[k].data;
+            // A run has no gaps; only overlapping bytes need to be overwritten.
+            const auto overlap = std::min(data.size(), merged.size() - rel);
+            std::copy_n(data.begin(), overlap,
+                        merged.begin() + static_cast<std::ptrdiff_t>(rel));
+            merged.insert(merged.end(), data.begin() + static_cast<std::ptrdiff_t>(overlap),
+                          data.end());
             ++count;
         }
 

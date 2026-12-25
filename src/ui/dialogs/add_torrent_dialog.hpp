@@ -30,6 +30,8 @@ struct AddTorrentSubmission {
     std::filesystem::path save_dir;
     std::string category;
     bool auto_tmm{true};
+    bool start_paused{false};
+    CompletionModeOverride completion_mode{CompletionModeOverride::Global};
     std::vector<FilePriority> priorities;
 };
 
@@ -39,9 +41,11 @@ public:
 
     void OpenTorrent(std::filesystem::path torrent_path, TorrentMeta meta,
                      std::filesystem::path default_save_dir,
-                     std::vector<CategoryConfig> categories = {}, bool default_auto_tmm = true);
+                     std::vector<CategoryConfig> categories = {}, bool default_auto_tmm = true,
+                     std::string last_save_dir = {});
     void OpenMagnet(std::filesystem::path default_save_dir, std::string initial_text = {},
-                    std::vector<CategoryConfig> categories = {}, bool default_auto_tmm = true);
+                    std::vector<CategoryConfig> categories = {}, bool default_auto_tmm = true,
+                    std::string last_save_dir = {});
     void ApplyMetadataPreview(TorrentMeta meta);
     void Close() noexcept;
 
@@ -86,6 +90,7 @@ private:
     std::vector<CategoryConfig> categories_;
     std::size_t selected_category_idx_{0};
     std::filesystem::path default_save_dir_;
+    std::string manual_save_dir_;
     TextInputState save_dir_input_;
     TextInputState magnet_input_;
     ScrollState file_scroll_;
@@ -96,6 +101,10 @@ private:
     SkRect browse_btn_{};
     SkRect category_btn_{};
     SkRect auto_tmm_box_{};
+    SkRect start_paused_box_{};
+    SkRect after_download_btn_{};
+    bool start_paused_{false};
+    CompletionModeOverride completion_mode_{CompletionModeOverride::Global};
     bool auto_tmm_{true};
     AnimatedFloat auto_tmm_anim_{};
     SkRect select_all_btn_{};

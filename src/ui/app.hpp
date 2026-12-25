@@ -366,6 +366,7 @@ private:
     SecondaryHost rss_host_;
     SecondaryHost search_host_;
     std::vector<std::string> search_history_;
+    std::string last_save_dir_;
     std::filesystem::path ui_state_path_;
 
     float mouse_x_{-1.0F};

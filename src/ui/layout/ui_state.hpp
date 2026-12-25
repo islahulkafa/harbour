@@ -28,6 +28,7 @@ struct UiState {
     std::array<bool, kTableColumnCount> visible_cols{kDefaultVisibleColumns};
     std::array<std::size_t, kTableColumnCount> column_order{kDefaultColumnOrder};
     std::vector<std::string> search_history;
+    std::string last_save_dir;
 };
 
 [[nodiscard]] std::vector<std::byte> EncodeUiState(const UiState& state);

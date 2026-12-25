@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <title>Harbour test feed</title>
+    <item>
+      <title>Example &amp; archive</title>
+      <enclosure url="https://example.invalid/archive.torrent" length="4096" type="application/x-bittorrent" />
+      <torznab:attr name="seeders" value="3" />
+    </item>
+  </channel>
+</rss>

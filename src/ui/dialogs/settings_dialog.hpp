@@ -186,6 +186,8 @@ private:
     SkRect queue_total_rect_{};
     SkRect seed_ratio_rect_{};
     SkRect seed_time_rect_{};
+    SkRect pause_on_complete_box_{};
+    SkRect seed_limit_action_btn_{};
     SkRect alt_dl_rect_{};
     SkRect alt_ul_rect_{};
     SkRect sched_enabled_box_{};

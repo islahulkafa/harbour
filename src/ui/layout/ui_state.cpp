@@ -46,6 +46,9 @@ std::vector<std::byte> EncodeUiState(const UiState& state) {
     }
     dict.emplace("column_order", BencodeValue{std::move(order)});
 
+    if (!state.last_save_dir.empty()) {
+        dict.emplace("last_save_dir", BencodeValue{state.last_save_dir});
+    }
     if (!state.search_history.empty()) {
         BencodeList hist;
         const std::size_t cap = std::min<std::size_t>(state.search_history.size(), 15U);
@@ -140,6 +143,9 @@ Result<UiState> DecodeUiState(std::span<const std::byte> data) {
     }
     if (const auto it = dict->find("sort_ascending"); it != dict->end() && it->second.IsInt()) {
         s.sort_ascending = (*it->second.AsInt() != 0);
+    }
+    if (const auto it = dict->find("last_save_dir"); it != dict->end() && it->second.IsBytes()) {
+        s.last_save_dir = *it->second.AsBytes();
     }
     if (const auto it = dict->find("search_history"); it != dict->end() && it->second.IsList()) {
         const auto* list = it->second.AsList();

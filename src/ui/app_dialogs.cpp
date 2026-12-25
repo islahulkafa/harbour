@@ -40,7 +40,7 @@ void HarbourApp::OpenTorrentFromPath(const std::filesystem::path& path) {
     CloseSecondaryHost(add_host_);
     const auto cur_cfg = session_->CurrentSettings();
     add_dialog_.OpenTorrent(path, std::move(*meta), cur_cfg.download_dir, cur_cfg.categories,
-                            cur_cfg.default_auto_tmm);
+                            cur_cfg.default_auto_tmm, last_save_dir_);
     ResetCursorBlink();
 
     Win32Callbacks cb = MakeBaseDialogCallbacks(add_host_, add_dialog_);
@@ -101,7 +101,7 @@ void HarbourApp::OpenTorrentFromPath(const std::filesystem::path& path) {
         return false;
     };
 
-    if (EnsureSecondaryHost(add_host_, L"Add Torrent", 760, 440, std::move(cb), true, 620, 400)) {
+    if (EnsureSecondaryHost(add_host_, L"Add Torrent", 760, 484, std::move(cb), true, 620, 440)) {
         RenderDialogHost(add_host_, add_dialog_);
     }
 }
@@ -121,7 +121,7 @@ void HarbourApp::OpenMagnetWindow(std::string initial_text) {
     CloseSecondaryHost(add_host_);
     const auto cur_cfg = session_->CurrentSettings();
     add_dialog_.OpenMagnet(cur_cfg.download_dir, std::move(initial_text), cur_cfg.categories,
-                           cur_cfg.default_auto_tmm);
+                           cur_cfg.default_auto_tmm, last_save_dir_);
     ResetCursorBlink();
     last_magnet_preview_uri_ = std::string(add_dialog_.MagnetUriText());
     if (!last_magnet_preview_uri_.empty()) {
@@ -209,7 +209,7 @@ void HarbourApp::OpenMagnetWindow(std::string initial_text) {
         return true;
     };
 
-    if (EnsureSecondaryHost(add_host_, L"Add Magnet", 760, 440, std::move(cb), true, 620, 400)) {
+    if (EnsureSecondaryHost(add_host_, L"Add Magnet", 760, 484, std::move(cb), true, 620, 440)) {
         RenderDialogHost(add_host_, add_dialog_);
     }
 }
@@ -633,7 +633,7 @@ void HarbourApp::OpenOptionsWindow(TorrentOptionsDialog::Tab initial_tab) {
         selected_snaps.size() > 1U
             ? (L"Batch Torrent Options (" + std::to_wstring(selected_snaps.size()) + L")")
             : L"Torrent Options";
-    if (EnsureSecondaryHost(options_host_, title, 640, 480, std::move(cb), true, 520, 400)) {
+    if (EnsureSecondaryHost(options_host_, title, 640, 480, std::move(cb), true, 520, 420)) {
         RenderDialogHost(options_host_, options_dialog_);
     }
 }
@@ -1166,25 +1166,28 @@ bool HarbourApp::ApplyPendingDialogSubmissions() {
     if (auto sub = add_dialog_.TakeSubmission()) {
         session_->CancelMagnetMetadataPreview();
         last_magnet_preview_uri_.clear();
-        if (sub->resolved_meta.has_value()) {
-            if (auto res =
-                    session_->AddTorrentMeta(std::move(*sub->resolved_meta), sub->save_dir,
-                                             sub->priorities, sub->category, sub->auto_tmm)) {
-                selected_ids_.clear();
-                selected_ids_.insert(*res);
+        auto add = [&]() -> Result<TorrentId> {
+            if (sub->resolved_meta.has_value()) {
+                return session_->AddTorrentMeta(std::move(*sub->resolved_meta), sub->save_dir,
+                                                std::move(sub->priorities),
+                                                std::move(sub->category), sub->auto_tmm,
+                                                sub->start_paused, sub->completion_mode);
             }
-        } else if (sub->is_magnet) {
-            if (auto res = session_->AddMagnet(sub->magnet_uri, sub->save_dir, sub->category,
-                                               sub->auto_tmm)) {
-                selected_ids_.clear();
-                selected_ids_.insert(*res);
+            if (sub->is_magnet) {
+                return session_->AddMagnet(sub->magnet_uri, sub->save_dir, std::move(sub->category),
+                                           sub->auto_tmm, sub->start_paused, sub->completion_mode);
             }
-        } else {
-            if (auto res =
-                    session_->AddTorrentFile(sub->torrent_path, sub->save_dir, sub->priorities,
-                                             sub->category, sub->auto_tmm)) {
-                selected_ids_.clear();
-                selected_ids_.insert(*res);
+            return session_->AddTorrentFile(sub->torrent_path, sub->save_dir,
+                                            std::move(sub->priorities), std::move(sub->category),
+                                            sub->auto_tmm, sub->start_paused, sub->completion_mode);
+        };
+        if (auto result = add()) {
+            selected_ids_.clear();
+            selected_ids_.insert(*result);
+            if (!sub->auto_tmm && !sub->save_dir.empty()) {
+                const auto dir = sub->save_dir.u8string();
+                last_save_dir_.assign(dir.begin(), dir.end());
+                SaveUiStateNow();
             }
         }
     }
@@ -1237,6 +1240,8 @@ bool HarbourApp::ApplyPendingDialogSubmissions() {
                     session_->SetTorrentSeedingOverrides(id, ratio, tmin);
                 }
             }
+        } else if (osub->manual_peer.has_value()) {
+            session_->AddTorrentPeer(osub->torrent_id, *osub->manual_peer);
         } else {
             session_->SetTorrentRateLimits(osub->torrent_id, osub->download_limit_bps,
                                            osub->upload_limit_bps);
@@ -1247,8 +1252,9 @@ bool HarbourApp::ApplyPendingDialogSubmissions() {
             session_->SetSuperSeeding(osub->torrent_id, osub->super_seeding);
             session_->SetTorrentTrackers(osub->torrent_id, std::move(osub->trackers));
             session_->SetTorrentWebSeeds(osub->torrent_id, std::move(osub->web_seeds));
-            if (osub->manual_peer.has_value()) {
-                session_->AddTorrentPeer(osub->torrent_id, *osub->manual_peer);
+            if (osub->completion_mode_override.has_value()) {
+                session_->SetTorrentCompletionMode(osub->torrent_id,
+                                                   *osub->completion_mode_override);
             }
         }
     }

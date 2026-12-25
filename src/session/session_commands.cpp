@@ -28,6 +28,7 @@ void Session::ProcessCommands() {
             WireTorrentCallbacks(*ts);
             ts->SetCategory(std::move(c->category));
             ts->SetAutoTmm(c->auto_tmm);
+            ts->SetCompletionModeOverride(c->completion_mode);
             ts->SetQueuePosition(NextQueuePosition());
             ts->InitializeWithMeta(std::move(c->meta), std::move(c->priorities));
             if (c->start_paused) {
@@ -49,6 +50,7 @@ void Session::ProcessCommands() {
             auto ts = CreateMagnetTorrentSession(c->id, c->magnet, std::move(c->save_path),
                                                  std::move(c->category));
             ts->SetAutoTmm(c->auto_tmm);
+            ts->SetCompletionModeOverride(c->completion_mode);
             if (c->start_paused) {
                 ts->Pause();
             }
@@ -322,6 +324,11 @@ void Session::ProcessCommands() {
             }
             ApplyEffectiveRateLimits();
             PublishSnapshot();
+        } else if (const auto* c = std::get_if<CmdSetCompletionMode>(&cmd)) {
+            if (auto it = torrents_.find(c->id); it != torrents_.end()) {
+                it->second->SetCompletionModeOverride(c->mode);
+                SaveTorrentFiles(*it->second);
+            }
         } else if (auto* c = std::get_if<CmdSetSeedingOverrides>(&cmd)) {
             if (auto it = torrents_.find(c->id); it != torrents_.end()) {
                 it->second->SetSeedingOverrides(c->ratio, c->time_min);

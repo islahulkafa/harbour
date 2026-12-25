@@ -106,7 +106,10 @@ TEST(AutomationIntegrationTest, WatchFolderAutoIngestsAndRenamesTorrent) {
     std::filesystem::remove_all(root);
 }
 
-TEST(AutomationIntegrationTest, StagesIncompleteDirAndHbExtAndRunsCompletionHook) {
+class CompletionPolicyIntegrationTest
+    : public testing::TestWithParam<harbour::CompletionModeOverride> {};
+
+TEST_P(CompletionPolicyIntegrationTest, FinalizesStagingAndRunsCompletionHook) {
     const auto root = std::filesystem::temp_directory_path() / "harbour_staging_hook_integ";
     const auto seed_dir = root / "seed";
     const auto inc_dir = root / "incomplete";
@@ -149,6 +152,7 @@ TEST(AutomationIntegrationTest, StagesIncompleteDirAndHbExtAndRunsCompletionHook
     dl_cfg.enable_dht = false;
     dl_cfg.enable_lsd = false;
     dl_cfg.enable_port_mapping = false;
+    dl_cfg.pause_on_complete = true;
     dl_cfg.storage_staging.use_incomplete_dir = true;
     dl_cfg.storage_staging.incomplete_dir = inc_dir;
     dl_cfg.storage_staging.append_incomplete_ext = true;
@@ -158,7 +162,11 @@ TEST(AutomationIntegrationTest, StagesIncompleteDirAndHbExtAndRunsCompletionHook
 
     harbour::Session leecher(dl_cfg);
     ASSERT_TRUE(leecher.Start().has_value());
-    const auto tid = leecher.AddTorrentBytes(*torrent, final_dir);
+    const auto tid =
+        leecher.AddTorrentBytes(*torrent, final_dir, {}, {}, std::nullopt, false, GetParam());
+    const auto expected = GetParam() == harbour::CompletionModeOverride::Seed
+                              ? harbour::TorrentState::Seeding
+                              : harbour::TorrentState::Paused;
     ASSERT_TRUE(tid.has_value());
     leecher.AddTorrentPeer(*tid, harbour::Endpoint{harbour::IpAddress::LoopbackV4(), seeder.ListenPort()});
 
@@ -166,8 +174,8 @@ TEST(AutomationIntegrationTest, StagesIncompleteDirAndHbExtAndRunsCompletionHook
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
     while (std::chrono::steady_clock::now() < deadline) {
         const auto snap = leecher.GetSnapshot();
-        if (!snap->torrents.empty() &&
-            snap->torrents[0].state == harbour::TorrentState::Seeding &&
+        if (!snap->torrents.empty() && snap->torrents[0].state == expected &&
+            snap->torrents[0].progress == 1.0 &&
             std::filesystem::exists(final_dir / "pack" / "a.bin") &&
             std::filesystem::exists(final_dir / "pack" / "b.bin") &&
             std::filesystem::exists(marker_file)) {
@@ -185,11 +193,18 @@ TEST(AutomationIntegrationTest, StagesIncompleteDirAndHbExtAndRunsCompletionHook
     const auto notices = leecher.PopCompletionNotices();
     ASSERT_EQ(notices.size(), 1U);
     EXPECT_EQ(notices[0].name, "pack");
+    leecher.ResumeTorrent(*tid);
+    EXPECT_TRUE(WaitUntilSeeding(leecher, std::chrono::seconds(5)));
+    EXPECT_TRUE(leecher.PopCompletionNotices().empty());
 
     leecher.Stop();
     seeder.Stop();
     std::filesystem::remove_all(root);
 }
+
+INSTANTIATE_TEST_SUITE_P(CompletionModes, CompletionPolicyIntegrationTest,
+                         testing::Values(harbour::CompletionModeOverride::Global,
+                                         harbour::CompletionModeOverride::Seed));
 
 TEST(AutomationIntegrationTest, AltSpeedToggleAndPerTorrentSeedingOverridesWork) {
     const auto root = std::filesystem::temp_directory_path() / "harbour_alt_speed_integ";
@@ -235,10 +250,8 @@ TEST(AutomationIntegrationTest, AltSpeedToggleAndPerTorrentSeedingOverridesWork)
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (std::chrono::steady_clock::now() < deadline) {
             const auto snap = session.GetSnapshot();
-            if (snap->alt_speed_active &&
-                snap->effective_download_limit_bps == 128000ULL &&
-                snap->effective_upload_limit_bps == 32000ULL &&
-                !snap->torrents.empty() &&
+            if (snap->alt_speed_active && snap->effective_download_limit_bps == 128000ULL &&
+                snap->effective_upload_limit_bps == 32000ULL && !snap->torrents.empty() &&
                 snap->torrents[0].seed_time_override_minutes == 45) {
                 applied = true;
                 break;
@@ -261,3 +274,100 @@ TEST(AutomationIntegrationTest, AltSpeedToggleAndPerTorrentSeedingOverridesWork)
 
     std::filesystem::remove_all(root);
 }
+
+class SavedSeedingStateIntegrationTest : public testing::TestWithParam<bool> {};
+
+TEST_P(SavedSeedingStateIntegrationTest, AppliesPolicyWithoutDeletingPayload) {
+    const auto root = std::filesystem::temp_directory_path() / "harbour_seed_limit_remove_integ";
+    const auto state = root / "state";
+    const auto downloads = root / "downloads";
+    const auto source = downloads / "sample.bin";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(downloads);
+    const auto payload = MakeBytes(16384U, 53U);
+    {
+        std::ofstream out(source, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(payload.data()),
+                  static_cast<std::streamsize>(payload.size()));
+    }
+    harbour::TorrentCreateOptions options;
+    options.source_path = source;
+    options.piece_length = 16384U;
+    const auto torrent = harbour::CreateTorrentBytes(options);
+    ASSERT_TRUE(torrent.has_value());
+
+    harbour::SessionSettings cfg;
+    cfg.download_dir = downloads;
+    cfg.state_dir = state;
+    cfg.listen_port = 0;
+    cfg.enable_dht = false;
+    cfg.enable_lsd = false;
+    cfg.enable_port_mapping = false;
+    {
+        harbour::Session session(cfg);
+        ASSERT_TRUE(session.Start().has_value());
+        ASSERT_TRUE(session.AddTorrentBytes(*torrent).has_value());
+        ASSERT_TRUE(WaitUntilSeeding(session, std::chrono::seconds(5)));
+        session.Stop();
+    }
+
+    std::filesystem::path resume_path;
+    for (const auto& entry : std::filesystem::directory_iterator(state / "torrents")) {
+        if (entry.path().extension() == ".resume") {
+            resume_path = entry.path();
+        }
+    }
+    ASSERT_FALSE(resume_path.empty());
+    auto resume = harbour::DecodeResumeData(ReadFileAll(resume_path));
+    ASSERT_TRUE(resume.has_value());
+    const bool interrupted_completion = GetParam();
+    resume->completion_pending = interrupted_completion;
+    if (interrupted_completion) {
+        resume->final_save_path = (root / "final").string();
+    } else {
+        resume->seeding_seconds = 60U;
+    }
+    const auto encoded = harbour::EncodeResumeData(*resume);
+    {
+        std::ofstream out(resume_path, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(encoded.data()),
+                  static_cast<std::streamsize>(encoded.size()));
+    }
+
+    if (interrupted_completion) {
+        cfg.pause_on_complete = true;
+    } else {
+        cfg.seed_time_limit_minutes = 1U;
+        cfg.seed_limit_action = harbour::SeedLimitAction::RemoveTorrent;
+    }
+    harbour::Session restarted(cfg);
+    ASSERT_TRUE(restarted.Start().has_value());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    if (interrupted_completion) {
+        bool paused = false;
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto snap = restarted.GetSnapshot();
+            if (!snap->torrents.empty() && snap->torrents.front().state == harbour::TorrentState::Paused) {
+                paused = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        EXPECT_TRUE(paused);
+        EXPECT_EQ(ReadFileAll(root / "final" / "sample.bin"), payload);
+        EXPECT_EQ(restarted.PopCompletionNotices().size(), 1U);
+    } else {
+        while (std::filesystem::exists(resume_path) && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        EXPECT_FALSE(std::filesystem::exists(resume_path));
+        EXPECT_EQ(ReadFileAll(source), payload);
+    }
+    restarted.Stop();
+    std::filesystem::remove_all(root);
+}
+
+INSTANTIATE_TEST_SUITE_P(ResumePolicies, SavedSeedingStateIntegrationTest,
+                         testing::Bool(), [](const testing::TestParamInfo<bool>& info) {
+                             return info.param ? "InterruptedCompletion" : "SeedLimitRemoval";
+                         });

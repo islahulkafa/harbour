@@ -107,9 +107,12 @@ void TorrentSession::InitializeWithMeta(TorrentMeta meta, std::vector<FilePriori
             added_unix_time_ = resume->added_unix_time;
         }
         completed_unix_time_ = resume->completed_unix_time;
+        download_completion_pending_ = resume->completion_pending;
         seeding_seconds_ = resume->seeding_seconds;
         seed_ratio_override_ = resume->seed_ratio_override;
         seed_time_override_minutes_ = resume->seed_time_override_minutes;
+        completion_mode_override_ =
+            static_cast<CompletionModeOverride>(resume->completion_mode_override);
         if (!resume->final_save_path.empty()) {
             final_save_path_ = resume->final_save_path;
         }
@@ -145,7 +148,12 @@ void TorrentSession::InitializeWithMeta(TorrentMeta meta, std::vector<FilePriori
         SetWebSeeds(meta_->web_seeds);
     }
 
-    if (resume.has_value() && resume->paused) {
+    if (download_completion_pending_ && !have_valid_resume) {
+        user_paused_ = resume->paused;
+        resume_after_check_ = !user_paused_;
+        state_ = TorrentState::Checking;
+        disk_->AsyncCheckExistingData(id_);
+    } else if (resume.has_value() && resume->paused) {
         user_paused_ = true;
         state_ = TorrentState::Paused;
     } else if (have_valid_resume) {
@@ -162,6 +170,13 @@ void TorrentSession::InitializeWithMeta(TorrentMeta meta, std::vector<FilePriori
     } else {
         state_ = TorrentState::Checking;
         disk_->AsyncCheckExistingData(id_);
+    }
+
+    if (download_completion_pending_ && have_valid_resume) {
+        download_completion_pending_ = picker_->IsComplete();
+        if (download_completion_pending_) {
+            BeginDownloadFinalization();
+        }
     }
 
     for (auto& [_, p] : peers_) {
@@ -250,6 +265,10 @@ void TorrentSession::Pause() {
 
 void TorrentSession::Resume() {
     user_paused_ = false;
+    if (state_ == TorrentState::Checking && download_completion_pending_) {
+        resume_after_move_ = true;
+        resume_after_check_ = true;
+    }
     if (state_ != TorrentState::Paused && state_ != TorrentState::Queued) {
         return;
     }
@@ -482,7 +501,7 @@ Result<std::vector<std::byte>> TorrentSession::ExportTorrentBytes() const {
 }
 
 void TorrentSession::ForceRecheck() {
-    if (!meta_.has_value() || state_ == TorrentState::Checking) {
+    if (!meta_.has_value() || state_ == TorrentState::Checking || download_completion_pending_) {
         return;
     }
     resume_after_check_ = (state_ != TorrentState::Paused);
@@ -501,25 +520,32 @@ void TorrentSession::ForceReannounce(std::uint16_t listen_port) {
 }
 
 void TorrentSession::MoveStorage(std::filesystem::path new_save_path) {
+    if (!download_completion_pending_) {
+        (void)StartStorageMove(std::move(new_save_path));
+    }
+}
+
+bool TorrentSession::StartStorageMove(std::filesystem::path new_save_path) {
     if (new_save_path.empty() || state_ == TorrentState::Checking) {
-        return;
+        return false;
     }
     std::error_code eq_ec;
     if (new_save_path == save_path_ ||
         (std::filesystem::exists(save_path_, eq_ec) &&
          std::filesystem::exists(new_save_path, eq_ec) &&
          std::filesystem::equivalent(save_path_, new_save_path, eq_ec))) {
-        return;
+        return false;
     }
     if (!meta_.has_value()) {
         save_path_ = std::move(new_save_path);
-        return;
+        return false;
     }
     resume_after_move_ = (state_ != TorrentState::Paused);
     ShutdownAllPeers();
     error_message_.clear();
     state_ = TorrentState::Checking;
     disk_->AsyncMoveTorrent(id_, std::move(new_save_path));
+    return true;
 }
 
 void TorrentSession::OnTick(std::chrono::steady_clock::time_point now, std::uint16_t listen_port,
@@ -530,8 +556,17 @@ void TorrentSession::OnTick(std::chrono::steady_clock::time_point now, std::uint
     dl_limiter_.Refill(now);
     ul_limiter_.Refill(now);
 
+    if (completion_announce_pending_) {
+        completion_announce_pending_ = false;
+        if (!announced_completed_) {
+            announced_completed_ = true;
+            RequestTrackerAnnounce(TrackerEvent::Completed, listen_port);
+        }
+    }
+
     if (state_ == TorrentState::Paused || state_ == TorrentState::Queued ||
-        state_ == TorrentState::Error) {
+        state_ == TorrentState::Error ||
+        (download_completion_pending_ && ShouldPauseOnComplete())) {
         last_tick_ = now;
         return;
     }
@@ -771,7 +806,9 @@ void TorrentSession::OnTick(std::chrono::steady_clock::time_point now, std::uint
         if (eff_time_min > 0ULL && seeding_seconds_ >= eff_time_min * 60ULL) {
             limit_reached = true;
         }
-        if (limit_reached) {
+        if (limit_reached && !download_completion_pending_) {
+            seed_limit_remove_requested_ =
+                settings_->seed_limit_action == SeedLimitAction::RemoveTorrent;
             Pause();
         }
     }
@@ -809,11 +846,32 @@ void TorrentSession::FinalizeCompletedFilesForPiece(std::uint32_t piece) {
     }
 }
 
+bool TorrentSession::ShouldPauseOnComplete() const noexcept {
+    return completion_mode_override_ == CompletionModeOverride::Pause ||
+           (completion_mode_override_ == CompletionModeOverride::Global &&
+            settings_->pause_on_complete);
+}
+
+bool TorrentSession::ConsumeSeedLimitRemoveRequested() noexcept {
+    return std::exchange(seed_limit_remove_requested_, false);
+}
+
 void TorrentSession::EmitCompletionNotice() {
+    if (!download_completion_pending_) {
+        return;
+    }
+    download_completion_pending_ = false;
     if (completion_notified_) {
         return;
     }
     completion_notified_ = true;
+    if (completed_unix_time_ == 0) {
+        completed_unix_time_ = static_cast<std::int64_t>(std::time(nullptr));
+    }
+    if (ShouldPauseOnComplete()) {
+        completion_announce_pending_ = true;
+        Pause();
+    }
     if (!on_completed_) {
         return;
     }
@@ -872,6 +930,8 @@ ResumeData TorrentSession::BuildResumeData() const {
     res.upload_limit_bps = ul_limiter_.LimitBytesPerSec();
     res.seed_ratio_override = seed_ratio_override_;
     res.seed_time_override_minutes = seed_time_override_minutes_;
+    res.completion_mode_override = static_cast<std::uint8_t>(completion_mode_override_);
+    res.completion_pending = download_completion_pending_;
     res.final_save_path = final_save_path_.string();
     res.uses_incomplete_ext = uses_incomplete_ext_;
     for (const auto& ws : web_seeds_) {
@@ -924,6 +984,7 @@ TorrentSnapshot TorrentSession::BuildSnapshot() const {
     snap.upload_limit_bps = ul_limiter_.LimitBytesPerSec();
     snap.seed_ratio_override = seed_ratio_override_;
     snap.seed_time_override_minutes = seed_time_override_minutes_;
+    snap.completion_mode_override = completion_mode_override_;
     snap.sequential = sequential_;
     snap.first_last_piece_priority = first_last_piece_priority_;
     snap.super_seeding = super_seeding_;

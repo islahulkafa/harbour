@@ -40,6 +40,7 @@ struct TorrentOptionsSubmission {
     bool sequential{false};
     bool first_last_piece_priority{false};
     bool super_seeding{false};
+    std::optional<CompletionModeOverride> completion_mode_override;
 };
 
 class TorrentOptionsDialog {
@@ -128,6 +129,12 @@ private:
     SkRect seq_box_{};
     SkRect first_last_box_{};
     SkRect super_seed_box_{};
+    SkRect after_download_btn_{};
+    CompletionModeOverride initial_completion_mode_{CompletionModeOverride::Global};
+    CompletionModeOverride completion_mode_{CompletionModeOverride::Global};
+    DropdownState completion_dropdown_;
+    float win_w_{0.0F};
+    float win_h_{0.0F};
 
     float mouse_x_{0.0F};
     float mouse_y_{0.0F};

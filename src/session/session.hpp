@@ -65,20 +65,23 @@ public:
     [[nodiscard]] Result<TorrentId>
     AddTorrentBytes(std::span<const std::byte> torrent_bytes, std::filesystem::path save_path = {},
                     std::vector<FilePriority> priorities = {}, std::string category = {},
-                    std::optional<bool> auto_tmm = std::nullopt, bool start_paused = false);
+                    std::optional<bool> auto_tmm = std::nullopt, bool start_paused = false,
+                    CompletionModeOverride completion_mode = CompletionModeOverride::Global);
     [[nodiscard]] Result<TorrentId>
     AddTorrentFile(const std::filesystem::path& torrent_path, std::filesystem::path save_path = {},
                    std::vector<FilePriority> priorities = {}, std::string category = {},
-                   std::optional<bool> auto_tmm = std::nullopt, bool start_paused = false);
+                   std::optional<bool> auto_tmm = std::nullopt, bool start_paused = false,
+                   CompletionModeOverride completion_mode = CompletionModeOverride::Global);
     [[nodiscard]] Result<TorrentId>
     AddTorrentMeta(TorrentMeta meta, std::filesystem::path save_path = {},
                    std::vector<FilePriority> priorities = {}, std::string category = {},
-                   std::optional<bool> auto_tmm = std::nullopt, bool start_paused = false);
-    [[nodiscard]] Result<TorrentId> AddMagnet(std::string_view magnet_uri,
-                                              std::filesystem::path save_path = {},
-                                              std::string category = {},
-                                              std::optional<bool> auto_tmm = std::nullopt,
-                                              bool start_paused = false);
+                   std::optional<bool> auto_tmm = std::nullopt, bool start_paused = false,
+                   CompletionModeOverride completion_mode = CompletionModeOverride::Global);
+    [[nodiscard]] Result<TorrentId>
+    AddMagnet(std::string_view magnet_uri, std::filesystem::path save_path = {},
+              std::string category = {}, std::optional<bool> auto_tmm = std::nullopt,
+              bool start_paused = false,
+              CompletionModeOverride completion_mode = CompletionModeOverride::Global);
     void StartMagnetMetadataPreview(std::string magnet_uri);
     void CancelMagnetMetadataPreview();
 
@@ -117,6 +120,7 @@ public:
     void SetGlobalRateLimits(std::optional<std::uint64_t> download_bps,
                              std::optional<std::uint64_t> upload_bps);
     void SetTorrentSeedingOverrides(TorrentId id, double ratio, std::int32_t time_minutes);
+    void SetTorrentCompletionMode(TorrentId id, CompletionModeOverride mode);
     void ClearLog();
     void AppendLog(LogLevel level, LogCategory category, std::string message);
     void ResetLifetimeStats();
@@ -155,6 +159,7 @@ private:
         std::string category;
         bool auto_tmm{false};
         bool start_paused{false};
+        CompletionModeOverride completion_mode{CompletionModeOverride::Global};
     };
     struct CmdAddMagnet {
         TorrentId id{0};
@@ -163,6 +168,7 @@ private:
         std::string category;
         bool auto_tmm{false};
         bool start_paused{false};
+        CompletionModeOverride completion_mode{CompletionModeOverride::Global};
     };
     struct CmdPause {
         TorrentId id{0};
@@ -281,6 +287,10 @@ private:
         std::optional<std::uint64_t> dl_bps;
         std::optional<std::uint64_t> ul_bps;
     };
+    struct CmdSetCompletionMode {
+        TorrentId id;
+        CompletionModeOverride mode;
+    };
     struct CmdSetSeedingOverrides {
         TorrentId id{0};
         double ratio{-1.0};
@@ -324,9 +334,9 @@ private:
         CmdMoveTorrentQueue, CmdAddCategory, CmdRemoveCategory, CmdAddGlobalTag, CmdRemoveGlobalTag,
         CmdSetRateLimits, CmdSetTrackers, CmdSetWebSeeds, CmdAddPeer, CmdRequestHolepunch, CmdBanIp,
         CmdClearBannedIps, CmdSetAltSpeed, CmdSetGlobalRateLimits, CmdSetSeedingOverrides,
-        CmdUpdateSettings, CmdClearLog, CmdResetLifetimeStats, CmdStartMetadataPreview,
-        CmdCancelMetadataPreview, CmdAddRssFeed, CmdRemoveRssFeed, CmdRefreshRssFeed,
-        CmdUpsertRssRule, CmdRemoveRssRule, CmdDownloadRssArticle>;
+        CmdSetCompletionMode, CmdUpdateSettings, CmdClearLog, CmdResetLifetimeStats,
+        CmdStartMetadataPreview, CmdCancelMetadataPreview, CmdAddRssFeed, CmdRemoveRssFeed,
+        CmdRefreshRssFeed, CmdUpsertRssRule, CmdRemoveRssRule, CmdDownloadRssArticle>;
 
     void EnqueueCommand(Command cmd);
     void ReactorLoop(std::stop_token stop_token);

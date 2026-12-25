@@ -94,6 +94,9 @@ struct CompletionHookSettings {
     [[nodiscard]] bool operator==(const CompletionHookSettings&) const = default;
 };
 
+enum class SeedLimitAction : std::uint8_t { Pause, RemoveTorrent };
+enum class CompletionModeOverride : std::uint8_t { Global, Seed, Pause };
+
 struct SessionSettings {
     std::filesystem::path download_dir{"downloads"};
     std::filesystem::path state_dir{};
@@ -113,6 +116,8 @@ struct SessionSettings {
     bool enable_port_mapping{true};
     double seed_ratio_limit{0.0};
     std::uint32_t seed_time_limit_minutes{0};
+    bool pause_on_complete{false};
+    SeedLimitAction seed_limit_action{SeedLimitAction::Pause};
     QueueSettings queue{};
     std::vector<CategoryConfig> categories;
     std::vector<std::string> tags;

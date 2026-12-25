@@ -206,7 +206,8 @@ bool SettingsDialog::OnMouseDown(
                                      (dropdown_.id == 2 && sched_days_btn_.contains(x, y)) ||
                                      (dropdown_.id == 3 && transport_btn_.contains(x, y)) ||
                                      (dropdown_.id == 4 && enc_btn_.contains(x, y)) ||
-                                     (dropdown_.id == 5 && bind_iface_btn_.contains(x, y));
+                                     (dropdown_.id == 5 && bind_iface_btn_.contains(x, y)) ||
+                                     (dropdown_.id == 7 && seed_limit_action_btn_.contains(x, y));
         if (on_same_trigger) {
             dropdown_.Close();
             return true;
@@ -226,6 +227,9 @@ bool SettingsDialog::OnMouseDown(
                 draft_.encryption = static_cast<EncryptionPolicy>(*hit);
             } else if (dropdown_.id == 5 && *hit < iface_names_.size()) {
                 draft_.bind_interface = iface_names_[*hit];
+            } else if (dropdown_.id == 7) {
+                draft_.seed_limit_action =
+                    *hit == 1U ? SeedLimitAction::RemoveTorrent : SeedLimitAction::Pause;
             } else if (dropdown_.id == 6) {
                 draft_.proxy.type = (*hit == 1) ? ProxyType::Http : ProxyType::Socks5;
             }
@@ -491,6 +495,21 @@ bool SettingsDialog::OnMouseDown(
     }
     if (check_updates_box_.contains(x, y)) {
         draft_.check_for_updates_on_startup = !draft_.check_for_updates_on_startup;
+        return true;
+    }
+    if (pause_on_complete_box_.contains(x, y)) {
+        draft_.pause_on_complete = !draft_.pause_on_complete;
+        return true;
+    }
+    if (seed_limit_action_btn_.contains(x, y)) {
+        BlurAllInputs();
+        dropdown_.id = 7;
+        dropdown_.selected_index = static_cast<std::size_t>(draft_.seed_limit_action);
+        dropdown_.options = {"Pause torrent", "Remove torrent (keep files)"};
+        LayoutDropdownPopup(dropdown_,
+                            UiRect{seed_limit_action_btn_.left(), seed_limit_action_btn_.top(),
+                                   seed_limit_action_btn_.width(), seed_limit_action_btn_.height()},
+                            win_w_, win_h_, 24.0F, seed_limit_action_btn_.width());
         return true;
     }
     if (anonymous_mode_box_.contains(x, y)) {

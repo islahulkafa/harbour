@@ -122,6 +122,7 @@ bool HarbourApp::Initialize(const StartupLaunchConfig& launch) {
         visible_cols_[1] = true;
         column_order_ = restored_ui.column_order;
         search_history_ = restored_ui.search_history;
+        last_save_dir_ = restored_ui.last_save_dir;
     }
 
     Win32Callbacks callbacks;
@@ -749,6 +750,7 @@ void HarbourApp::SaveUiStateNow() const noexcept {
     state.visible_cols[1] = true;
     state.column_order = column_order_;
     state.search_history = search_history_;
+    state.last_save_dir = last_save_dir_;
     (void)SaveUiStateAtomic(ui_state_path_, state);
 }
 

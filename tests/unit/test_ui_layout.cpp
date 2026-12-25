@@ -1139,10 +1139,12 @@ TEST(UpdateCheckerTest, ParsesSemVerComparesAndParsesGitHubReleaseJson) {
     EXPECT_FALSE(harbour::ParseGitHubReleaseJson("not json").has_value());
 
     harbour::UiState ui_st;
+    ui_st.last_save_dir = "D:/Downloads";
     ui_st.search_history = {"linux iso", "ubuntu 24.04"};
     const auto ui_dec = harbour::DecodeUiState(harbour::EncodeUiState(ui_st));
     ASSERT_TRUE(ui_dec.has_value());
     EXPECT_EQ(ui_dec->search_history, ui_st.search_history);
+    EXPECT_EQ(ui_dec->last_save_dir, "D:/Downloads");
 
     constexpr std::string_view kMd =
         "## [0.0.1] - 2026-12-16\n\n"

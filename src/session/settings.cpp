@@ -51,6 +51,9 @@ std::vector<std::byte> EncodeSettings(const SessionSettings& settings) {
                  BencodeValue{static_cast<std::int64_t>(settings.seed_ratio_limit * 1000.0)});
     dict.emplace("seed_time_limit_min",
                  BencodeValue{static_cast<std::int64_t>(settings.seed_time_limit_minutes)});
+    dict.emplace("pause_on_complete", BencodeValue{std::int64_t{settings.pause_on_complete}});
+    dict.emplace("seed_limit_action",
+                 BencodeValue{static_cast<std::int64_t>(settings.seed_limit_action)});
     dict.emplace("queue_enabled", BencodeValue{std::int64_t{settings.queue.enabled ? 1 : 0}});
     dict.emplace("queue_max_dl",
                  BencodeValue{static_cast<std::int64_t>(settings.queue.max_active_downloads)});
@@ -255,6 +258,13 @@ Result<SessionSettings> DecodeSettings(std::span<const std::byte> data,
         it != dict->end() && it->second.IsInt()) {
         s.seed_time_limit_minutes =
             static_cast<std::uint32_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
+    }
+    if (const auto it = dict->find("pause_on_complete"); it != dict->end() && it->second.IsInt()) {
+        s.pause_on_complete = *it->second.AsInt() == 1;
+    }
+    if (const auto it = dict->find("seed_limit_action");
+        it != dict->end() && it->second.IsInt() && *it->second.AsInt() == 1) {
+        s.seed_limit_action = SeedLimitAction::RemoveTorrent;
     }
     if (const auto it = dict->find("queue_enabled"); it != dict->end() && it->second.IsInt()) {
         s.queue.enabled = (*it->second.AsInt() != 0);
