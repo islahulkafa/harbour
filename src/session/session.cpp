@@ -1347,6 +1347,7 @@ void Session::PublishSnapshot() {
             .enabled = rt.config.enabled,
             .updating = rt.updating,
             .status = rt.status,
+            .error_seq = rt.error_seq,
             .articles = rt.articles,
         });
     }
@@ -1558,12 +1559,15 @@ void Session::ReactorLoop(std::stop_token stop_token) {
                     break;
                 }
             };
-            auto revert_failed_rss_article = [&](std::string_view feed_url, std::string_view guid) {
+            auto revert_failed_rss_article = [&](std::string_view feed_url, std::string_view guid,
+                                                 std::string_view reason) {
                 for (auto& feed : rss_feeds_) {
                     if (feed.config.url != feed_url) {
                         continue;
                     }
-                    feed.status = "Download failed; see session log";
+                    feed.status = reason.empty() ? "Error: Download failed"
+                                                 : std::format("Error: {}", reason);
+                    ++feed.error_seq;
                     std::erase(feed.config.seen_guids, guid);
                     for (auto& art : feed.articles) {
                         if (art.guid == guid) {
@@ -1581,7 +1585,7 @@ void Session::ReactorLoop(std::stop_token stop_token) {
                     log_.Append(LogLevel::Warning, LogCategory::Session,
                                 std::format("RSS torrent download failed ({}): {}", dl.guid,
                                             dl.target.error().message));
-                    revert_failed_rss_article(dl.feed_url, dl.guid);
+                    revert_failed_rss_article(dl.feed_url, dl.guid, dl.target.error().message);
                     continue;
                 }
                 if (const auto* magnet = std::get_if<std::string>(&*dl.target)) {
@@ -1589,7 +1593,7 @@ void Session::ReactorLoop(std::stop_token stop_token) {
                         log_.Append(
                             LogLevel::Warning, LogCategory::Session,
                             std::format("RSS item '{}' returned an invalid magnet", dl.guid));
-                        revert_failed_rss_article(dl.feed_url, dl.guid);
+                        revert_failed_rss_article(dl.feed_url, dl.guid, "Invalid magnet link");
                     } else {
                         const std::filesystem::path target_dir =
                             dl.save_path.empty()
@@ -1605,7 +1609,7 @@ void Session::ReactorLoop(std::stop_token stop_token) {
                         } else {
                             log_.Append(LogLevel::Warning, LogCategory::Session,
                                         std::format("RSS item '{}' failed to add magnet", dl.guid));
-                            revert_failed_rss_article(dl.feed_url, dl.guid);
+                            revert_failed_rss_article(dl.feed_url, dl.guid, "Failed to add magnet");
                         }
                     }
                     continue;
@@ -1627,7 +1631,7 @@ void Session::ReactorLoop(std::stop_token stop_token) {
                         log_.Append(LogLevel::Warning, LogCategory::Session,
                                     std::format("RSS item '{}' failed to add torrent ({})",
                                                 dl.guid, added.error().message));
-                        revert_failed_rss_article(dl.feed_url, dl.guid);
+                        revert_failed_rss_article(dl.feed_url, dl.guid, added.error().message);
                     }
                 } else {
                     const std::string ct =
@@ -1637,7 +1641,9 @@ void Session::ReactorLoop(std::stop_token stop_token) {
                         std::format(
                             "RSS item '{}' is not a valid .torrent file ({}; url={}, content-type={}, bytes={})",
                             dl.guid, meta.error().message, dl.torrent_url, ct, bytes.size()));
-                    revert_failed_rss_article(dl.feed_url, dl.guid);
+                    revert_failed_rss_article(
+                        dl.feed_url, dl.guid,
+                        std::format("Not a valid .torrent ({})", meta.error().message));
                 }
             }
             if (rss_dirty) {

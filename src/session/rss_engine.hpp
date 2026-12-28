@@ -66,6 +66,7 @@ struct RssFeedSnapshot {
     bool enabled{true};
     bool updating{false};
     std::string status;
+    std::uint64_t error_seq{0};
     std::vector<RssArticle> articles;
 
     [[nodiscard]] bool operator==(const RssFeedSnapshot&) const = default;

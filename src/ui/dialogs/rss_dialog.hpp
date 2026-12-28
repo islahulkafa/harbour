@@ -107,6 +107,10 @@ private:
     std::string selected_article_guid_;
     std::string selected_rule_name_;
     std::string status_error_;
+    std::uint64_t last_seen_error_seq_{0};
+    std::string last_error_feed_url_;
+    std::string temp_url_error_;
+    std::chrono::steady_clock::time_point temp_url_error_until_{};
     std::string last_article_click_guid_;
     std::chrono::steady_clock::time_point last_article_click_time_{};
 

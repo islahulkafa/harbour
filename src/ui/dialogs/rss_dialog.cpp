@@ -471,11 +471,37 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
 
         const SkRect url_rect =
             SkRect::MakeXYWH(right_x, articles_list_rect_.bottom() + 4.0F, right_w, url_preview_h);
+        const auto now_tp = std::chrono::steady_clock::now();
+        if (active_feed != nullptr) {
+            if (active_feed->url != last_error_feed_url_) {
+                last_error_feed_url_ = active_feed->url;
+                last_seen_error_seq_ = active_feed->error_seq;
+                temp_url_error_.clear();
+            } else if (active_feed->error_seq != last_seen_error_seq_) {
+                last_seen_error_seq_ = active_feed->error_seq;
+                if (active_feed->status.starts_with("Error:")) {
+                    temp_url_error_ = active_feed->status;
+                    temp_url_error_until_ = now_tp + std::chrono::seconds(5);
+                }
+            }
+        } else {
+            last_error_feed_url_.clear();
+            last_seen_error_seq_ = 0;
+            temp_url_error_.clear();
+        }
+        const bool show_temp_error = !temp_url_error_.empty() && now_tp < temp_url_error_until_;
+        if (!show_temp_error && !temp_url_error_.empty()) {
+            temp_url_error_.clear();
+        }
         const std::string url_label =
-            selected_art != nullptr
-                ? (selected_art->torrent_url.empty() ? "No link URL" : selected_art->torrent_url)
-                : "Select an article to inspect its link.";
-        DrawTextBox(canvas, url_label, fonts.small, palette.text_muted, url_rect);
+            show_temp_error
+                ? temp_url_error_
+                : (selected_art != nullptr
+                       ? (selected_art->torrent_url.empty() ? "No link URL"
+                                                            : selected_art->torrent_url)
+                       : "Select an article to inspect its link.");
+        DrawTextBox(canvas, url_label, fonts.small,
+                    show_temp_error ? palette.status_error : palette.text_muted, url_rect);
 
         const float action_y = url_rect.bottom() + 6.0F;
         const float btn_gap = 6.0F;

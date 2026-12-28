@@ -377,6 +377,7 @@ private:
         std::vector<RssArticle> articles;
         bool updating{false};
         std::string status{"Idle"};
+        std::uint64_t error_seq{0};
         std::chrono::steady_clock::time_point last_poll{};
     };
     void EvaluateRssRulesForFeed(RssFeedRuntime& feed);
