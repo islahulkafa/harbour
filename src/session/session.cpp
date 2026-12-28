@@ -911,6 +911,10 @@ void Session::DownloadRssArticle(std::string feed_url, std::string guid) {
     EnqueueCommand(CmdDownloadRssArticle{std::move(feed_url), std::move(guid)});
 }
 
+void Session::SetRssArticleDownloaded(std::string feed_url, std::string guid, bool downloaded) {
+    EnqueueCommand(CmdSetRssArticleDownloaded{std::move(feed_url), std::move(guid), downloaded});
+}
+
 std::shared_ptr<const SessionSnapshot> Session::GetSnapshot() const {
     std::scoped_lock lock(snapshot_mutex_);
     return snapshot_;
@@ -1530,6 +1534,30 @@ void Session::ReactorLoop(std::stop_token stop_token) {
             }
 
             const auto rss_dls = rss_->PopDownloadResults();
+            auto mark_rss_article_downloaded = [&](std::string_view feed_url,
+                                                   std::string_view guid) {
+                for (auto& feed : rss_feeds_) {
+                    if (feed.config.url != feed_url) {
+                        continue;
+                    }
+                    if (std::ranges::find(feed.config.seen_guids, guid) ==
+                        feed.config.seen_guids.end()) {
+                        feed.config.seen_guids.emplace_back(guid);
+                        if (feed.config.seen_guids.size() > 500U) {
+                            feed.config.seen_guids.erase(feed.config.seen_guids.begin());
+                        }
+                    }
+                    for (auto& art : feed.articles) {
+                        if (art.guid == guid) {
+                            art.downloaded = true;
+                            break;
+                        }
+                    }
+                    SaveRssState();
+                    rss_dirty = true;
+                    break;
+                }
+            };
             auto revert_failed_rss_article = [&](std::string_view feed_url, std::string_view guid) {
                 for (auto& feed : rss_feeds_) {
                     if (feed.config.url != feed_url) {
@@ -1563,26 +1591,52 @@ void Session::ReactorLoop(std::stop_token stop_token) {
                             std::format("RSS item '{}' returned an invalid magnet", dl.guid));
                         revert_failed_rss_article(dl.feed_url, dl.guid);
                     } else {
-                        IngestRssTarget(dl.feed_url, dl.guid, *magnet, dl.category, dl.save_path,
-                                        dl.add_paused);
+                        const std::filesystem::path target_dir =
+                            dl.save_path.empty()
+                                ? ResolveAutoTmmPath(dl.category, settings_.categories,
+                                                     settings_.download_dir)
+                                : std::filesystem::path(dl.save_path);
+                        const std::optional<bool> tmm_opt =
+                            dl.save_path.empty() ? std::optional<bool>(settings_.default_auto_tmm)
+                                                 : std::optional<bool>(false);
+                        if (AddMagnet(*magnet, target_dir, dl.category, tmm_opt, dl.add_paused)
+                                .has_value()) {
+                            mark_rss_article_downloaded(dl.feed_url, dl.guid);
+                        } else {
+                            log_.Append(LogLevel::Warning, LogCategory::Session,
+                                        std::format("RSS item '{}' failed to add magnet", dl.guid));
+                            revert_failed_rss_article(dl.feed_url, dl.guid);
+                        }
                     }
                     continue;
                 }
-                if (auto meta = ParseTorrentBytes(std::get<std::vector<std::byte>>(*dl.target));
-                    meta.has_value()) {
+                const auto& bytes = std::get<std::vector<std::byte>>(*dl.target);
+                if (auto meta = ParseTorrentBytes(bytes); meta.has_value()) {
                     const std::filesystem::path target_dir =
                         dl.save_path.empty() ? ResolveAutoTmmPath(dl.category, settings_.categories,
                                                                   settings_.download_dir)
                                              : std::filesystem::path(dl.save_path);
-                    (void)AddTorrentMeta(std::move(*meta), target_dir, {}, dl.category,
-                                         dl.save_path.empty()
-                                             ? std::optional<bool>(settings_.default_auto_tmm)
+                    const auto added = AddTorrentMeta(
+                        std::move(*meta), target_dir, {}, dl.category,
+                        dl.save_path.empty() ? std::optional<bool>(settings_.default_auto_tmm)
                                              : std::optional<bool>(false),
-                                         dl.add_paused);
+                        dl.add_paused);
+                    if (added.has_value()) {
+                        mark_rss_article_downloaded(dl.feed_url, dl.guid);
+                    } else {
+                        log_.Append(LogLevel::Warning, LogCategory::Session,
+                                    std::format("RSS item '{}' failed to add torrent ({})",
+                                                dl.guid, added.error().message));
+                        revert_failed_rss_article(dl.feed_url, dl.guid);
+                    }
                 } else {
-                    log_.Append(LogLevel::Warning, LogCategory::Session,
-                                std::format("RSS item '{}' is not a valid .torrent file ({})",
-                                            dl.guid, meta.error().message));
+                    const std::string ct =
+                        dl.content_type.empty() ? "unknown" : dl.content_type;
+                    log_.Append(
+                        LogLevel::Warning, LogCategory::Session,
+                        std::format(
+                            "RSS item '{}' is not a valid .torrent file ({}; url={}, content-type={}, bytes={})",
+                            dl.guid, meta.error().message, dl.torrent_url, ct, bytes.size()));
                     revert_failed_rss_article(dl.feed_url, dl.guid);
                 }
             }

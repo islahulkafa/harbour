@@ -1,0 +1,12 @@
+[package]
+name = "harbour_core_rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+flate2.workspace = true
+num-bigint.workspace = true
+roxmltree.workspace = true
+sha1.workspace = true
+sha2.workspace = true

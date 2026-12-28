@@ -44,6 +44,7 @@ if(WIN32)
 endif()
 
 include(cmake/Dependencies.cmake)
+include(cmake/Rust.cmake)
 
 add_subdirectory(src)
 

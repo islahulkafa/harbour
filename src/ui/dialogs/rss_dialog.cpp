@@ -38,13 +38,103 @@ void RssDialog::BlurAllInputs() noexcept {
     must_not_contain_input_.Blur();
     category_input_.Blur();
     save_path_input_.Blur();
+    article_filter_input_.Blur();
     rule_feed_dropdown_.Close();
 }
 
 bool RssDialog::AnyInputFocused() const noexcept {
-    return feed_url_input_.focused || feed_interval_input_.focused || rule_name_input_.focused ||
+    return feed_url_input_.focused || feed_interval_input_.focused ||
+           article_filter_input_.focused || rule_name_input_.focused ||
            must_contain_input_.focused || must_not_contain_input_.focused ||
            category_input_.focused || save_path_input_.focused;
+}
+
+bool RssDialog::IsDownloadableArticle(const RssArticle& art) noexcept {
+    if (art.torrent_url.empty()) {
+        return false;
+    }
+    std::string lower = art.torrent_url;
+    for (char& ch : lower) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return lower.starts_with("magnet:") || lower.find(".torrent") != std::string::npos;
+}
+
+const RssArticle* RssDialog::SelectedArticle() const noexcept {
+    if (selected_feed_url_.empty() || selected_article_guid_.empty()) {
+        return nullptr;
+    }
+    for (const auto& f : feeds_) {
+        if (f.url != selected_feed_url_) {
+            continue;
+        }
+        for (const auto& a : f.articles) {
+            if (a.guid == selected_article_guid_) {
+                return &a;
+            }
+        }
+    }
+    return nullptr;
+}
+
+void RssDialog::QueueDownloadSelectedArticle() {
+    if (!selected_feed_url_.empty() && !selected_article_guid_.empty()) {
+        RssDialogAction act;
+        act.type = RssDialogAction::Type::DownloadArticle;
+        act.feed_url = selected_feed_url_;
+        act.guid = selected_article_guid_;
+        pending_actions_.push_back(std::move(act));
+    }
+}
+
+void RssDialog::QueueOpenSelectedArticle() {
+    if (const auto* art = SelectedArticle(); art != nullptr && !art->torrent_url.empty()) {
+        RssDialogAction act;
+        act.type = RssDialogAction::Type::OpenUrl;
+        act.text = art->torrent_url;
+        pending_actions_.push_back(std::move(act));
+    }
+}
+
+void RssDialog::QueueCopySelectedArticleUrl() {
+    if (const auto* art = SelectedArticle(); art != nullptr && !art->torrent_url.empty()) {
+        RssDialogAction act;
+        act.type = RssDialogAction::Type::CopyText;
+        act.text = art->torrent_url;
+        pending_actions_.push_back(std::move(act));
+    }
+}
+
+void RssDialog::QueueToggleSelectedArticleDownloaded() {
+    if (const auto* art = SelectedArticle(); art != nullptr) {
+        RssDialogAction act;
+        act.type = RssDialogAction::Type::SetArticleDownloaded;
+        act.feed_url = selected_feed_url_;
+        act.guid = art->guid;
+        act.downloaded = !art->downloaded;
+        pending_actions_.push_back(std::move(act));
+    }
+}
+
+void RssDialog::StartRuleFromSelectedArticle() {
+    const auto* art = SelectedArticle();
+    if (art == nullptr) {
+        return;
+    }
+    ClearRuleEditor();
+    rule_name_input_.SetText(art->title.size() > 48U ? art->title.substr(0, 48U) : art->title);
+    must_contain_input_.SetText(art->title);
+    rule_feed_dropdown_.selected_index = 0;
+    for (std::size_t i = 0; i < feeds_.size(); ++i) {
+        if (feeds_[i].url == selected_feed_url_) {
+            rule_feed_dropdown_.selected_index = i + 1;
+            break;
+        }
+    }
+    active_tab_ = 1;
+    BlurAllInputs();
+    rule_name_input_.Focus();
+    status_error_.clear();
 }
 
 void RssDialog::ClearRuleEditor() {
@@ -269,8 +359,19 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
 
         const float right_x = pad + left_w + 12.0F;
         const float right_w = win_w - pad - right_x;
-        articles_list_rect_ =
-            SkRect::MakeXYWH(right_x, panes_y, right_w, panes_h - btn_row_h - 8.0F);
+        const float filter_h = 24.0F;
+        const float url_preview_h = 18.0F;
+        article_filter_rect_ = SkRect::MakeXYWH(right_x, panes_y, right_w, filter_h);
+        if (article_filter_input_.placeholder.empty()) {
+            article_filter_input_.placeholder = "Filter articles by title or URL...";
+        }
+        DrawSearchInput(canvas, article_filter_rect_, article_filter_input_, fonts.small, palette,
+                        cursor_visible, false, true, false);
+
+        const float list_top = article_filter_rect_.bottom() + 6.0F;
+        const float list_h = std::max(60.0F, panes_h - filter_h - 6.0F - url_preview_h - 4.0F -
+                                                 btn_row_h - 8.0F);
+        articles_list_rect_ = SkRect::MakeXYWH(right_x, list_top, right_w, list_h);
         DrawInsetListFrame(canvas, articles_list_rect_, palette);
 
         const RssFeedSnapshot* active_feed = nullptr;
@@ -281,19 +382,46 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
             }
         }
 
+        auto contains_ci = [](std::string_view hay, std::string_view needle) {
+            if (needle.empty()) {
+                return true;
+            }
+            const auto it = std::search(
+                hay.begin(), hay.end(), needle.begin(), needle.end(),
+                [](unsigned char a, unsigned char b) {
+                    return std::tolower(a) == std::tolower(b);
+                });
+            return it != hay.end();
+        };
+
+        const RssArticle* selected_art = nullptr;
         if (active_feed != nullptr) {
-            articles_scroll_.SetBounds(static_cast<float>(active_feed->articles.size()) *
-                                           kArticleRowH,
+            std::vector<const RssArticle*> filtered;
+            filtered.reserve(active_feed->articles.size());
+            const std::string_view query = article_filter_input_.text;
+            for (const auto& art : active_feed->articles) {
+                if (contains_ci(art.title, query) || contains_ci(art.torrent_url, query)) {
+                    filtered.push_back(&art);
+                    if (art.guid == selected_article_guid_) {
+                        selected_art = &art;
+                    }
+                }
+            }
+
+            articles_scroll_.SetBounds(static_cast<float>(filtered.size()) * kArticleRowH,
                                        articles_list_rect_.height() - 4.0F);
 
             canvas->save();
             canvas->clipRect(articles_list_rect_.makeInset(2.0F, 2.0F));
-            if (active_feed->articles.empty()) {
-                DrawTextBox(canvas, "No articles in this feed.", fonts.small, palette.text_muted,
-                            articles_list_rect_, TextAlign::Center, true);
+            if (filtered.empty()) {
+                DrawTextBox(canvas,
+                            active_feed->articles.empty() ? "No articles in this feed."
+                                                          : "No articles match filter.",
+                            fonts.small, palette.text_muted, articles_list_rect_,
+                            TextAlign::Center, true);
             }
-            for (std::size_t i = 0; i < active_feed->articles.size(); ++i) {
-                const auto& art = active_feed->articles[i];
+            for (std::size_t i = 0; i < filtered.size(); ++i) {
+                const auto& art = *filtered[i];
                 const float ry = articles_list_rect_.top() + 2.0F +
                                  (static_cast<float>(i) * kArticleRowH) - articles_scroll_.offset_y;
                 if (ry + kArticleRowH < articles_list_rect_.top() ||
@@ -317,7 +445,9 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
                 DrawTextBox(canvas, art.title, fonts.body, title_col,
                             SkRect::MakeXYWH(row.left() + 8.0F, row.top() + 3.0F,
                                              row.width() - 16.0F - art_sb, 18.0F));
-                std::string meta = art.downloaded ? "Downloaded" : "Available";
+                const bool downloadable = IsDownloadableArticle(art);
+                std::string meta = downloadable ? (art.downloaded ? "Downloaded" : "Available")
+                                                : (art.downloaded ? "Read" : "Article");
                 if (art.size_bytes > 0ULL) {
                     meta += " - " + FormatBytes(art.size_bytes);
                 }
@@ -339,12 +469,53 @@ void RssDialog::Draw(SkCanvas* canvas, float win_w, float win_h, const DialogFon
                         palette.text_muted, articles_list_rect_, TextAlign::Center);
         }
 
-        const float dl_btn_w = 152.0F;
-        download_article_btn_ = SkRect::MakeXYWH(
-            win_w - pad - dl_btn_w, articles_list_rect_.bottom() + 8.0F, dl_btn_w, btn_row_h);
-        DrawToolbarButton(canvas, download_article_btn_, "Download Selected", fonts.body, palette,
-                          download_article_btn_.contains(mouse_x_, mouse_y_), false,
-                          has_feed && !selected_article_guid_.empty(), true);
+        const SkRect url_rect =
+            SkRect::MakeXYWH(right_x, articles_list_rect_.bottom() + 4.0F, right_w, url_preview_h);
+        const std::string url_label =
+            selected_art != nullptr
+                ? (selected_art->torrent_url.empty() ? "No link URL" : selected_art->torrent_url)
+                : "Select an article to inspect its link.";
+        DrawTextBox(canvas, url_label, fonts.small, palette.text_muted, url_rect);
+
+        const float action_y = url_rect.bottom() + 6.0F;
+        const float btn_gap = 6.0F;
+        const float btn_w = (right_w - btn_gap * 3.0F) / 4.0F;
+        const bool has_art = has_feed && selected_art != nullptr;
+        const bool has_url = has_art && !selected_art->torrent_url.empty();
+        const bool is_downloadable = has_art && IsDownloadableArticle(*selected_art);
+
+        const SkRect primary_btn = SkRect::MakeXYWH(right_x, action_y, btn_w, btn_row_h);
+        if (is_downloadable) {
+            download_article_btn_ = primary_btn;
+            open_article_btn_ = SkRect::MakeEmpty();
+            DrawToolbarButton(canvas, download_article_btn_, "Download", fonts.small, palette,
+                              download_article_btn_.contains(mouse_x_, mouse_y_), false, true,
+                              true);
+        } else {
+            download_article_btn_ = SkRect::MakeEmpty();
+            open_article_btn_ = primary_btn;
+            DrawToolbarButton(canvas, open_article_btn_, "Open Link", fonts.small, palette,
+                              open_article_btn_.contains(mouse_x_, mouse_y_), false, has_url,
+                              false);
+        }
+        copy_article_btn_ =
+            SkRect::MakeXYWH(primary_btn.right() + btn_gap, action_y, btn_w, btn_row_h);
+        toggle_read_btn_ =
+            SkRect::MakeXYWH(copy_article_btn_.right() + btn_gap, action_y, btn_w, btn_row_h);
+        create_rule_btn_ =
+            SkRect::MakeXYWH(toggle_read_btn_.right() + btn_gap, action_y, btn_w, btn_row_h);
+
+        DrawToolbarButton(canvas, copy_article_btn_, "Copy URL", fonts.small, palette,
+                          copy_article_btn_.contains(mouse_x_, mouse_y_), false, has_url, false);
+        const char* toggle_lbl = is_downloadable
+                                     ? ((has_art && selected_art->downloaded) ? "Mark Unread"
+                                                                              : "Mark Downloaded")
+                                     : ((has_art && selected_art->downloaded) ? "Mark Unread"
+                                                                              : "Mark Read");
+        DrawToolbarButton(canvas, toggle_read_btn_, toggle_lbl, fonts.small, palette,
+                          toggle_read_btn_.contains(mouse_x_, mouse_y_), false, has_art, false);
+        DrawToolbarButton(canvas, create_rule_btn_, "Create Rule", fonts.small, palette,
+                          create_rule_btn_.contains(mouse_x_, mouse_y_), false, has_art, false);
     } else {
         const float left_w = 210.0F;
         const float btn_row_h = 28.0F;
@@ -608,9 +779,9 @@ void RssDialog::OnMouseUp() noexcept {
     articles_scroll_.EndScrollbarDrag();
     rules_scroll_.EndScrollbarDrag();
     preview_scroll_.EndScrollbarDrag();
-    for (TextInputState* inp : std::array<TextInputState*, 7>{
-             &feed_url_input_, &feed_interval_input_, &rule_name_input_, &must_contain_input_,
-             &must_not_contain_input_, &category_input_, &save_path_input_}) {
+    for (TextInputState* inp : std::array<TextInputState*, 8>{
+             &feed_url_input_, &feed_interval_input_, &article_filter_input_, &rule_name_input_,
+             &must_contain_input_, &must_not_contain_input_, &category_input_, &save_path_input_}) {
         inp->mouse_selecting = false;
     }
 }
@@ -681,6 +852,10 @@ bool RssDialog::OnMouseDown(float x, float y, const FolderPicker& pick_folder) {
                                      y)) {
             return true;
         }
+        if (HandleTextInputMouseDown(article_filter_input_, article_filter_rect_, input_font_, x,
+                                     y)) {
+            return true;
+        }
         if (add_feed_btn_.contains(x, y)) {
             SubmitAddFeed();
             return true;
@@ -707,13 +882,24 @@ bool RssDialog::OnMouseDown(float x, float y, const FolderPicker& pick_folder) {
             selected_article_guid_.clear();
             return true;
         }
-        if (download_article_btn_.contains(x, y) && !selected_feed_url_.empty() &&
-            !selected_article_guid_.empty()) {
-            RssDialogAction act;
-            act.type = RssDialogAction::Type::DownloadArticle;
-            act.feed_url = selected_feed_url_;
-            act.guid = selected_article_guid_;
-            pending_actions_.push_back(std::move(act));
+        if (download_article_btn_.contains(x, y)) {
+            QueueDownloadSelectedArticle();
+            return true;
+        }
+        if (open_article_btn_.contains(x, y)) {
+            QueueOpenSelectedArticle();
+            return true;
+        }
+        if (copy_article_btn_.contains(x, y)) {
+            QueueCopySelectedArticleUrl();
+            return true;
+        }
+        if (toggle_read_btn_.contains(x, y)) {
+            QueueToggleSelectedArticleDownloaded();
+            return true;
+        }
+        if (create_rule_btn_.contains(x, y)) {
+            StartRuleFromSelectedArticle();
             return true;
         }
         auto to_ui = [](SkRect r) { return UiRect{r.left(), r.top(), r.width(), r.height()}; };
@@ -742,11 +928,14 @@ bool RssDialog::OnMouseDown(float x, float y, const FolderPicker& pick_folder) {
                 last_article_click_guid_ = selected_article_guid_;
                 last_article_click_time_ = now;
                 if (is_double) {
-                    RssDialogAction act;
-                    act.type = RssDialogAction::Type::DownloadArticle;
-                    act.feed_url = selected_feed_url_;
-                    act.guid = selected_article_guid_;
-                    pending_actions_.push_back(std::move(act));
+                    if (const auto* art = SelectedArticle();
+                        art != nullptr && !art->torrent_url.empty()) {
+                        if (IsDownloadableArticle(*art)) {
+                            QueueDownloadSelectedArticle();
+                        } else {
+                            QueueOpenSelectedArticle();
+                        }
+                    }
                 }
                 return true;
             }
@@ -899,7 +1088,8 @@ bool RssDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift, const Clipboa
     }
     if (vk == VK_TAB) {
         if (active_tab_ == 0) {
-            std::array<TextInputState*, 2> tab0{&feed_url_input_, &feed_interval_input_};
+            std::array<TextInputState*, 3> tab0{&feed_url_input_, &feed_interval_input_,
+                                                &article_filter_input_};
             return CycleTextInputFocus(tab0, shift);
         }
         std::array<TextInputState*, 5> tab1{&rule_name_input_, &must_contain_input_,
@@ -920,10 +1110,13 @@ bool RssDialog::OnKeyDown(std::uint32_t vk, bool ctrl, bool shift, const Clipboa
         }
     }
     const TextInputKeyCallbacks clip_cb{get_clip, set_clip};
-    for (TextInputState* inp : std::array<TextInputState*, 7>{
-             &feed_url_input_, &feed_interval_input_, &rule_name_input_, &must_contain_input_,
-             &must_not_contain_input_, &category_input_, &save_path_input_}) {
+    for (TextInputState* inp : std::array<TextInputState*, 8>{
+             &feed_url_input_, &feed_interval_input_, &article_filter_input_, &rule_name_input_,
+             &must_contain_input_, &must_not_contain_input_, &category_input_, &save_path_input_}) {
         if (inp->focused && HandleTextInputKey(*inp, vk, ctrl, shift, clip_cb)) {
+            if (inp == &article_filter_input_) {
+                articles_scroll_.offset_y = 0.0F;
+            }
             return true;
         }
     }
@@ -944,6 +1137,11 @@ bool RssDialog::OnChar(std::uint32_t codepoint) {
             return true;
         }
         return false;
+    }
+    if (article_filter_input_.focused) {
+        article_filter_input_.InsertChar(codepoint);
+        articles_scroll_.offset_y = 0.0F;
+        return true;
     }
     if (rule_name_input_.focused) {
         rule_name_input_.InsertChar(codepoint);
@@ -979,13 +1177,17 @@ CursorShape RssDialog::CursorForPoint(float x, float y) const noexcept {
                    : CursorShape::Arrow;
     }
     if (active_tab_ == 0) {
-        if (feed_url_rect_.contains(x, y) || feed_interval_rect_.contains(x, y)) {
+        if (feed_url_rect_.contains(x, y) || feed_interval_rect_.contains(x, y) ||
+            article_filter_rect_.contains(x, y)) {
             return CursorShape::IBeam;
         }
         if (add_feed_btn_.contains(x, y) || (!feeds_.empty() && refresh_all_btn_.contains(x, y)) ||
             (!selected_feed_url_.empty() &&
              (refresh_feed_btn_.contains(x, y) || remove_feed_btn_.contains(x, y))) ||
-            (!selected_article_guid_.empty() && download_article_btn_.contains(x, y)) ||
+            (!selected_article_guid_.empty() &&
+             (download_article_btn_.contains(x, y) || open_article_btn_.contains(x, y) ||
+              copy_article_btn_.contains(x, y) || toggle_read_btn_.contains(x, y) ||
+              create_rule_btn_.contains(x, y))) ||
             (!feed_row_rects_.empty() && feeds_list_rect_.contains(x, y)) ||
             (!article_row_rects_.empty() && articles_list_rect_.contains(x, y))) {
             return CursorShape::Hand;
@@ -1016,6 +1218,21 @@ std::vector<RssDialogAction> RssDialog::TakeActions() {
     auto out = std::move(pending_actions_);
     pending_actions_.clear();
     return out;
+}
+
+bool RssDialog::OnRightClick(float x, float y) {
+    if (!open_ || active_tab_ != 0) {
+        return false;
+    }
+    mouse_x_ = x;
+    mouse_y_ = y;
+    for (std::size_t i = 0; i < article_row_rects_.size(); ++i) {
+        if (article_row_rects_[i].contains(x, y)) {
+            selected_article_guid_ = article_row_guids_[i];
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace harbour

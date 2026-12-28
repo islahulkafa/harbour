@@ -50,6 +50,23 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            build/cargo-target
+            build-release/cargo-target
+          key: cargo-win64-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Run Rust tests
+        shell: pwsh
+        run: cargo test --manifest-path rust/Cargo.toml
+
       - name: Cache Skia build
         id: cache-skia
         uses: actions/cache@v4

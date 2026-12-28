@@ -138,6 +138,7 @@ public:
     void UpsertRssRule(RssRule rule);
     void RemoveRssRule(std::string name);
     void DownloadRssArticle(std::string feed_url, std::string guid);
+    void SetRssArticleDownloaded(std::string feed_url, std::string guid, bool downloaded);
     [[nodiscard]] std::vector<CompletionNotice> PopCompletionNotices();
     void UpdateSettings(SessionSettings settings);
 
@@ -325,6 +326,11 @@ private:
         std::string feed_url;
         std::string guid;
     };
+    struct CmdSetRssArticleDownloaded {
+        std::string feed_url;
+        std::string guid;
+        bool downloaded{false};
+    };
 
     using Command = std::variant<
         CmdAddTorrent, CmdAddMagnet, CmdPause, CmdResume, CmdRemove, CmdSetPriorities,
@@ -336,7 +342,8 @@ private:
         CmdClearBannedIps, CmdSetAltSpeed, CmdSetGlobalRateLimits, CmdSetSeedingOverrides,
         CmdSetCompletionMode, CmdUpdateSettings, CmdClearLog, CmdResetLifetimeStats,
         CmdStartMetadataPreview, CmdCancelMetadataPreview, CmdAddRssFeed, CmdRemoveRssFeed,
-        CmdRefreshRssFeed, CmdUpsertRssRule, CmdRemoveRssRule, CmdDownloadRssArticle>;
+        CmdRefreshRssFeed, CmdUpsertRssRule, CmdRemoveRssRule, CmdDownloadRssArticle,
+        CmdSetRssArticleDownloaded>;
 
     void EnqueueCommand(Command cmd);
     void ReactorLoop(std::stop_token stop_token);

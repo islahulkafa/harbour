@@ -4,44 +4,14 @@
 #include <cstring>
 #include <limits>
 
+#include "core/rust_ffi.hpp"
+
 namespace harbour {
 
-namespace {
-
-void WriteBe16(std::byte* dst, std::uint16_t v) noexcept {
-    dst[0] = static_cast<std::byte>((v >> 8U) & 0xFFU);
-    dst[1] = static_cast<std::byte>(v & 0xFFU);
-}
-
-void WriteBe32(std::byte* dst, std::uint32_t v) noexcept {
-    dst[0] = static_cast<std::byte>((v >> 24U) & 0xFFU);
-    dst[1] = static_cast<std::byte>((v >> 16U) & 0xFFU);
-    dst[2] = static_cast<std::byte>((v >> 8U) & 0xFFU);
-    dst[3] = static_cast<std::byte>(v & 0xFFU);
-}
-
-[[nodiscard]] std::uint16_t ReadBe16(const std::byte* src) noexcept {
-    return (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(src[0])) << 8U) |
-           static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(src[1]));
-}
-
-[[nodiscard]] std::uint32_t ReadBe32(const std::byte* src) noexcept {
-    return (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(src[0])) << 24U) |
-           (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(src[1])) << 16U) |
-           (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(src[2])) << 8U) |
-           static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(src[3]));
-}
-
-} // namespace
-
 bool IsLikelyUtpPacket(std::span<const std::byte> data) noexcept {
-    if (data.size() < kUtpHeaderSize) {
-        return false;
-    }
-    const auto b0 = std::to_integer<std::uint8_t>(data[0]);
-    const std::uint8_t ver = b0 & 0x0FU;
-    const std::uint8_t type = (b0 >> 4U) & 0x0FU;
-    return ver == 1U && type <= static_cast<std::uint8_t>(UtpPacketType::Syn);
+    const auto* ptr =
+        data.empty() ? nullptr : reinterpret_cast<const std::uint8_t*>(data.data());
+    return harbour_rs_utp_is_likely(ptr, data.size());
 }
 
 std::vector<std::byte> EncodeUtpPacket(
@@ -49,80 +19,57 @@ std::vector<std::byte> EncodeUtpPacket(
     std::span<const std::uint8_t> sack_bitmask,
     std::span<const std::byte> payload
 ) {
-    const bool has_sack = !sack_bitmask.empty();
-    const std::size_t ext_len = has_sack ? (2U + sack_bitmask.size()) : 0U;
-    std::vector<std::byte> out(kUtpHeaderSize + ext_len + payload.size());
-
-    const std::uint8_t type_ver = static_cast<std::uint8_t>(
-        ((static_cast<std::uint8_t>(header.type) & 0x0FU) << 4U) | (header.version & 0x0FU)
-    );
-    out[0] = static_cast<std::byte>(type_ver);
-    out[1] = static_cast<std::byte>(has_sack ? 1U : header.extension);
-    WriteBe16(&out[2], header.connection_id);
-    WriteBe32(&out[4], header.timestamp_us);
-    WriteBe32(&out[8], header.timestamp_diff_us);
-    WriteBe32(&out[12], header.wnd_size);
-    WriteBe16(&out[16], header.seq_nr);
-    WriteBe16(&out[18], header.ack_nr);
-
-    std::size_t pos = kUtpHeaderSize;
-    if (has_sack) {
-        out[pos] = std::byte{0};
-        out[pos + 1U] = static_cast<std::byte>(sack_bitmask.size());
-        std::memcpy(&out[pos + 2U], sack_bitmask.data(), sack_bitmask.size());
-        pos += ext_len;
+    const HarbourUtpHeader ffi_hdr{
+        .type = static_cast<std::uint8_t>(header.type),
+        .version = header.version,
+        .extension = header.extension,
+        .connection_id = header.connection_id,
+        .timestamp_us = header.timestamp_us,
+        .timestamp_diff_us = header.timestamp_diff_us,
+        .wnd_size = header.wnd_size,
+        .seq_nr = header.seq_nr,
+        .ack_nr = header.ack_nr,
+    };
+    ffi::ScopedFfiBytes out;
+    ffi::ScopedFfiBytes err;
+    const auto* sack_ptr = sack_bitmask.empty() ? nullptr : sack_bitmask.data();
+    const auto* pay_ptr =
+        payload.empty() ? nullptr : reinterpret_cast<const std::uint8_t*>(payload.data());
+    if (harbour_rs_utp_encode(&ffi_hdr, sack_ptr, sack_bitmask.size(), pay_ptr, payload.size(),
+                              &out.raw, &err.raw) != HARBOUR_FFI_OK) {
+        return {};
     }
-    if (!payload.empty()) {
-        std::memcpy(&out[pos], payload.data(), payload.size());
-    }
-    return out;
+    return out.ToVector();
 }
 
 Result<UtpDecodedPacket> DecodeUtpPacket(std::span<const std::byte> data) {
-    if (data.size() < kUtpHeaderSize) {
-        return MakeError(ErrorCode::ParseError, "uTP packet shorter than 20 bytes");
-    }
-    const auto b0 = std::to_integer<std::uint8_t>(data[0]);
-    const std::uint8_t raw_type = (b0 >> 4U) & 0x0FU;
-    const std::uint8_t version = b0 & 0x0FU;
-    if (version != 1U || raw_type > static_cast<std::uint8_t>(UtpPacketType::Syn)) {
-        return MakeError(ErrorCode::ProtocolError, "Invalid uTP version or packet type");
+    HarbourUtpDecodedPacket ffi_pkt{};
+    ffi::ScopedFfiBytes err;
+    const auto* ptr =
+        data.empty() ? nullptr : reinterpret_cast<const std::uint8_t*>(data.data());
+    const auto status = harbour_rs_utp_decode(ptr, data.size(), &ffi_pkt, &err.raw);
+    ffi::ScopedFfiBytes sack_guard(ffi_pkt.sack_bitmask);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, err);
     }
 
     UtpDecodedPacket pkt;
-    pkt.header.type = static_cast<UtpPacketType>(raw_type);
-    pkt.header.version = version;
-    pkt.header.extension = std::to_integer<std::uint8_t>(data[1]);
-    pkt.header.connection_id = ReadBe16(&data[2]);
-    pkt.header.timestamp_us = ReadBe32(&data[4]);
-    pkt.header.timestamp_diff_us = ReadBe32(&data[8]);
-    pkt.header.wnd_size = ReadBe32(&data[12]);
-    pkt.header.seq_nr = ReadBe16(&data[16]);
-    pkt.header.ack_nr = ReadBe16(&data[18]);
-
-    std::size_t pos = kUtpHeaderSize;
-    std::uint8_t next_ext = pkt.header.extension;
-    while (next_ext != 0U) {
-        if (pos + 2U > data.size()) {
-            return MakeError(ErrorCode::ParseError, "Truncated uTP extension header");
-        }
-        const std::uint8_t ext_next = std::to_integer<std::uint8_t>(data[pos]);
-        const std::uint8_t ext_len = std::to_integer<std::uint8_t>(data[pos + 1U]);
-        pos += 2U;
-        if (pos + ext_len > data.size()) {
-            return MakeError(ErrorCode::ParseError, "Truncated uTP extension payload");
-        }
-        if (next_ext == 1U) {
-            pkt.sack_bitmask.resize(ext_len);
-            for (std::size_t i = 0; i < ext_len; ++i) {
-                pkt.sack_bitmask[i] = std::to_integer<std::uint8_t>(data[pos + i]);
-            }
-        }
-        pos += ext_len;
-        next_ext = ext_next;
+    pkt.header.type = static_cast<UtpPacketType>(ffi_pkt.header.type);
+    pkt.header.version = ffi_pkt.header.version;
+    pkt.header.extension = ffi_pkt.header.extension;
+    pkt.header.connection_id = ffi_pkt.header.connection_id;
+    pkt.header.timestamp_us = ffi_pkt.header.timestamp_us;
+    pkt.header.timestamp_diff_us = ffi_pkt.header.timestamp_diff_us;
+    pkt.header.wnd_size = ffi_pkt.header.wnd_size;
+    pkt.header.seq_nr = ffi_pkt.header.seq_nr;
+    pkt.header.ack_nr = ffi_pkt.header.ack_nr;
+    if (sack_guard.raw.len > 0 && sack_guard.raw.data != nullptr) {
+        pkt.sack_bitmask.assign(sack_guard.raw.data, sack_guard.raw.data + sack_guard.raw.len);
     }
-
-    pkt.payload = data.subspan(pos);
+    if (ffi_pkt.payload_offset <= data.size() &&
+        ffi_pkt.payload_len <= data.size() - ffi_pkt.payload_offset) {
+        pkt.payload = data.subspan(ffi_pkt.payload_offset, ffi_pkt.payload_len);
+    }
     return pkt;
 }
 

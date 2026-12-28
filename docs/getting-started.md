@@ -1,7 +1,7 @@
 # Get started with Harbour
 
 Configure dependencies, build Debug and Release binaries on Windows, and run the automated test suite.
-Requires Windows 10/11 (x64), Clang/LLVM, CMake 3.25+, Ninja, and Python 3.
+Requires Windows 10/11 (x64), Clang/LLVM, CMake 3.25+, Ninja, Rust (`rustc`/`cargo`), and Python 3.
 
 ## Clone submodules and bootstrap Skia
 
@@ -32,9 +32,11 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ```
 
-2. Run the unit and integration test suites via CTest:
+2. Run the unit and integration test suites via CTest (and optionally Rust checks directly):
 
 ```powershell
+cargo test --manifest-path rust/Cargo.toml
+cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 ctest --test-dir build --output-on-failure
 ```
 

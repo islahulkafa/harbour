@@ -29,6 +29,9 @@ struct RssDialogAction {
         RefreshFeed,
         RefreshAll,
         DownloadArticle,
+        OpenUrl,
+        CopyText,
+        SetArticleDownloaded,
         UpsertRule,
         RemoveRule,
     };
@@ -36,6 +39,8 @@ struct RssDialogAction {
     Type type{Type::RefreshAll};
     std::string feed_url;
     std::string guid;
+    std::string text;
+    bool downloaded{false};
     std::uint32_t refresh_minutes{15};
     RssRule rule;
     std::string rule_name;
@@ -59,6 +64,7 @@ public:
 
     bool OnMouseMove(float x, float y);
     bool OnMouseDown(float x, float y, const FolderPicker& pick_folder = {});
+    bool OnRightClick(float x, float y);
     void OnMouseUp() noexcept;
     bool OnMouseWheel(float delta_y);
     bool OnKeyDown(std::uint32_t vk, bool ctrl, bool shift, const ClipboardGetter& get_clip,
@@ -66,6 +72,14 @@ public:
     bool OnChar(std::uint32_t codepoint);
     [[nodiscard]] CursorShape CursorForPoint(float x, float y) const noexcept;
     [[nodiscard]] std::vector<RssDialogAction> TakeActions();
+    [[nodiscard]] const RssArticle* SelectedArticle() const noexcept;
+    [[nodiscard]] static bool IsDownloadableArticle(const RssArticle& art) noexcept;
+    [[nodiscard]] const std::string& SelectedFeedUrl() const noexcept { return selected_feed_url_; }
+    void QueueOpenSelectedArticle();
+    void QueueCopySelectedArticleUrl();
+    void QueueDownloadSelectedArticle();
+    void QueueToggleSelectedArticleDownloaded();
+    void StartRuleFromSelectedArticle();
 
 private:
     void BlurAllInputs() noexcept;
@@ -98,6 +112,7 @@ private:
 
     TextInputState feed_url_input_;
     TextInputState feed_interval_input_;
+    TextInputState article_filter_input_;
     ScrollState feeds_scroll_;
     ScrollState articles_scroll_;
     ScrollState rules_scroll_;
@@ -123,8 +138,13 @@ private:
     SkRect feeds_list_rect_{};
     SkRect refresh_feed_btn_{};
     SkRect remove_feed_btn_{};
+    SkRect article_filter_rect_{};
     SkRect articles_list_rect_{};
     SkRect download_article_btn_{};
+    SkRect open_article_btn_{};
+    SkRect copy_article_btn_{};
+    SkRect toggle_read_btn_{};
+    SkRect create_rule_btn_{};
 
     SkRect rules_list_rect_{};
     SkRect new_rule_btn_{};

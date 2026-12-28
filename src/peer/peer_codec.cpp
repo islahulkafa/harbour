@@ -1,427 +1,272 @@
 #include "peer/peer_codec.hpp"
 
-#include <algorithm>
 #include <cstring>
 
-#include "crypto/sha1.hpp"
-#include <string_view>
+#include "core/rust_ffi.hpp"
 
 namespace harbour {
 
 namespace {
 
-constexpr std::string_view kProtocolStr = "BitTorrent protocol";
-
-constexpr void WriteBe32(std::byte* p, std::uint32_t v) noexcept {
-    p[0] = static_cast<std::byte>((v >> 24U) & 0xFFU);
-    p[1] = static_cast<std::byte>((v >> 16U) & 0xFFU);
-    p[2] = static_cast<std::byte>((v >> 8U) & 0xFFU);
-    p[3] = static_cast<std::byte>(v & 0xFFU);
-}
-
-constexpr void WriteBe16(std::byte* p, std::uint16_t v) noexcept {
-    p[0] = static_cast<std::byte>((v >> 8U) & 0xFFU);
-    p[1] = static_cast<std::byte>(v & 0xFFU);
-}
-
-[[nodiscard]] constexpr std::uint32_t ReadBe32(const std::byte* p) noexcept {
-    return (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[0])) << 24U) |
-           (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[1])) << 16U) |
-           (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[2])) << 8U) |
-           static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[3]));
-}
-
-[[nodiscard]] constexpr std::uint16_t ReadBe16(const std::byte* p) noexcept {
-    return static_cast<std::uint16_t>(
-        (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[0])) << 8U) |
-        static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[1])));
-}
-
-std::vector<std::byte> MakeSimpleMsg(std::uint8_t id) {
-    std::vector<std::byte> out(5);
-    WriteBe32(out.data(), 1U);
-    out[4] = static_cast<std::byte>(id);
+[[nodiscard]] HarbourIpAddr ToFfiIp(const IpAddress& ip) noexcept {
+    HarbourIpAddr out{};
+    if (ip.IsV4()) {
+        out.is_v6 = false;
+        const auto& v4 = ip.AsV4();
+        std::memcpy(out.bytes, v4.data(), 4U);
+    } else {
+        out.is_v6 = true;
+        const auto& v6 = ip.AsV6();
+        std::memcpy(out.bytes, v6.data(), 16U);
+    }
     return out;
 }
 
 } // namespace
 
 std::array<std::byte, kHandshakeSize> EncodeHandshake(const PeerHandshake& hs) noexcept {
+    HarbourPeerHandshake ffi_hs{};
+    std::memcpy(ffi_hs.reserved, hs.reserved.data(), 8U);
+    std::memcpy(ffi_hs.info_hash, hs.info_hash.data(), 20U);
+    std::memcpy(ffi_hs.peer_id, hs.peer_id.data(), 20U);
+
     std::array<std::byte, kHandshakeSize> out{};
-    out[0] = std::byte{19};
-    std::memcpy(out.data() + 1, kProtocolStr.data(), 19U);
-    std::memcpy(out.data() + 20, hs.reserved.data(), 8U);
-    std::memcpy(out.data() + 28, hs.info_hash.data(), 20U);
-    std::memcpy(out.data() + 48, hs.peer_id.data(), 20U);
+    harbour_rs_peer_encode_handshake(&ffi_hs, reinterpret_cast<std::uint8_t*>(out.data()));
     return out;
 }
 
 Result<bool> TryDecodeHandshake(std::span<const std::byte> buffer, PeerHandshake& out) {
-    if (buffer.empty()) {
+    bool complete = false;
+    HarbourPeerHandshake ffi_hs{};
+    ffi::ScopedFfiBytes err;
+    const auto* ptr =
+        buffer.empty() ? nullptr : reinterpret_cast<const std::uint8_t*>(buffer.data());
+    const auto status =
+        harbour_rs_peer_try_decode_handshake(ptr, buffer.size(), &complete, &ffi_hs, &err.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, err);
+    }
+    if (!complete) {
         return false;
     }
-    if (buffer[0] != std::byte{19}) {
-        return MakeError(ErrorCode::ProtocolError, "Invalid BitTorrent handshake pstrlen");
-    }
-    if (buffer.size() < kHandshakeSize) {
-        return false;
-    }
-    if (std::memcmp(buffer.data() + 1, kProtocolStr.data(), 19U) != 0) {
-        return MakeError(ErrorCode::ProtocolError, "Invalid BitTorrent handshake protocol string");
-    }
-    std::memcpy(out.reserved.data(), buffer.data() + 20, 8U);
-    std::memcpy(out.info_hash.data(), buffer.data() + 28, 20U);
-    std::memcpy(out.peer_id.data(), buffer.data() + 48, 20U);
+    std::memcpy(out.reserved.data(), ffi_hs.reserved, 8U);
+    std::memcpy(out.info_hash.data(), ffi_hs.info_hash, 20U);
+    std::memcpy(out.peer_id.data(), ffi_hs.peer_id, 20U);
     return true;
 }
 
 std::vector<std::byte> EncodeWireMessage(const WireMessage& msg) {
+    HarbourWireMessage ffi_msg{};
+    const std::uint8_t* payload_ptr = nullptr;
+    std::size_t payload_len = 0U;
+    std::vector<std::uint8_t> hashes_flat;
+
     if (std::holds_alternative<WireKeepAlive>(msg)) {
-        return std::vector<std::byte>(4, std::byte{0});
+        ffi_msg.tag = HARBOUR_WIRE_KEEP_ALIVE;
+    } else if (std::holds_alternative<WireChoke>(msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_CHOKE;
+    } else if (std::holds_alternative<WireUnchoke>(msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_UNCHOKE;
+    } else if (std::holds_alternative<WireInterested>(msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_INTERESTED;
+    } else if (std::holds_alternative<WireNotInterested>(msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_NOT_INTERESTED;
+    } else if (const auto* m = std::get_if<WireHave>(&msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_HAVE;
+        ffi_msg.piece_index = m->piece_index;
+    } else if (const auto* m = std::get_if<WireBitfield>(&msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_BITFIELD;
+        payload_ptr = m->bitfield.empty()
+                          ? nullptr
+                          : reinterpret_cast<const std::uint8_t*>(m->bitfield.data());
+        payload_len = m->bitfield.size();
+    } else if (const auto* m = std::get_if<WireRequest>(&msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_REQUEST;
+        ffi_msg.index = m->index;
+        ffi_msg.begin = m->begin;
+        ffi_msg.length = m->length;
+    } else if (const auto* m = std::get_if<WirePiece>(&msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_PIECE;
+        ffi_msg.index = m->index;
+        ffi_msg.begin = m->begin;
+        payload_ptr =
+            m->block.empty() ? nullptr : reinterpret_cast<const std::uint8_t*>(m->block.data());
+        payload_len = m->block.size();
+    } else if (const auto* m = std::get_if<WireCancel>(&msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_CANCEL;
+        ffi_msg.index = m->index;
+        ffi_msg.begin = m->begin;
+        ffi_msg.length = m->length;
+    } else if (const auto* m = std::get_if<WirePort>(&msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_PORT;
+        ffi_msg.listen_port = m->listen_port;
+    } else if (const auto* m = std::get_if<WireSuggestPiece>(&msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_SUGGEST_PIECE;
+        ffi_msg.piece_index = m->piece_index;
+    } else if (std::holds_alternative<WireHaveAll>(msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_HAVE_ALL;
+    } else if (std::holds_alternative<WireHaveNone>(msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_HAVE_NONE;
+    } else if (const auto* m = std::get_if<WireRejectRequest>(&msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_REJECT_REQUEST;
+        ffi_msg.index = m->index;
+        ffi_msg.begin = m->begin;
+        ffi_msg.length = m->length;
+    } else if (const auto* m = std::get_if<WireAllowedFast>(&msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_ALLOWED_FAST;
+        ffi_msg.piece_index = m->piece_index;
+    } else if (const auto* m = std::get_if<WireExtended>(&msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_EXTENDED;
+        ffi_msg.ext_id = m->ext_id;
+        payload_ptr =
+            m->payload.empty() ? nullptr : reinterpret_cast<const std::uint8_t*>(m->payload.data());
+        payload_len = m->payload.size();
+    } else if (const auto* m = std::get_if<WireHashRequest>(&msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_HASH_REQUEST;
+        std::memcpy(ffi_msg.pieces_root, m->pieces_root.data(), 32U);
+        ffi_msg.base_layer = m->base_layer;
+        ffi_msg.index = m->index;
+        ffi_msg.length = m->length;
+        ffi_msg.proof_layers = m->proof_layers;
+    } else if (const auto* m = std::get_if<WireHashes>(&msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_HASHES;
+        std::memcpy(ffi_msg.pieces_root, m->pieces_root.data(), 32U);
+        ffi_msg.base_layer = m->base_layer;
+        ffi_msg.index = m->index;
+        ffi_msg.length = m->length;
+        ffi_msg.proof_layers = m->proof_layers;
+        if (!m->hashes.empty()) {
+            hashes_flat.resize(m->hashes.size() * 32U);
+            std::memcpy(hashes_flat.data(), m->hashes.data(), hashes_flat.size());
+            payload_ptr = hashes_flat.data();
+            payload_len = hashes_flat.size();
+        }
+    } else if (const auto* m = std::get_if<WireHashReject>(&msg)) {
+        ffi_msg.tag = HARBOUR_WIRE_HASH_REJECT;
+        std::memcpy(ffi_msg.pieces_root, m->pieces_root.data(), 32U);
+        ffi_msg.base_layer = m->base_layer;
+        ffi_msg.index = m->index;
+        ffi_msg.length = m->length;
+        ffi_msg.proof_layers = m->proof_layers;
     }
-    if (std::holds_alternative<WireChoke>(msg))
-        return MakeSimpleMsg(0U);
-    if (std::holds_alternative<WireUnchoke>(msg))
-        return MakeSimpleMsg(1U);
-    if (std::holds_alternative<WireInterested>(msg))
-        return MakeSimpleMsg(2U);
-    if (std::holds_alternative<WireNotInterested>(msg))
-        return MakeSimpleMsg(3U);
-    if (std::holds_alternative<WireHaveAll>(msg))
-        return MakeSimpleMsg(14U);
-    if (std::holds_alternative<WireHaveNone>(msg))
-        return MakeSimpleMsg(15U);
 
-    if (const auto* m = std::get_if<WireSuggestPiece>(&msg)) {
-        std::vector<std::byte> out(9);
-        WriteBe32(out.data(), 5U);
-        out[4] = std::byte{13};
-        WriteBe32(out.data() + 5, m->piece_index);
-        return out;
+    ffi::ScopedFfiBytes out;
+    ffi::ScopedFfiBytes err;
+    if (harbour_rs_peer_encode_message(&ffi_msg, payload_ptr, payload_len, &out.raw, &err.raw) !=
+        HARBOUR_FFI_OK) {
+        return {};
     }
-    if (const auto* m = std::get_if<WireRejectRequest>(&msg)) {
-        std::vector<std::byte> out(17);
-        WriteBe32(out.data(), 13U);
-        out[4] = std::byte{16};
-        WriteBe32(out.data() + 5, m->index);
-        WriteBe32(out.data() + 9, m->begin);
-        WriteBe32(out.data() + 13, m->length);
-        return out;
-    }
-    if (const auto* m = std::get_if<WireAllowedFast>(&msg)) {
-        std::vector<std::byte> out(9);
-        WriteBe32(out.data(), 5U);
-        out[4] = std::byte{17};
-        WriteBe32(out.data() + 5, m->piece_index);
-        return out;
-    }
-
-    if (const auto* m = std::get_if<WireHave>(&msg)) {
-        std::vector<std::byte> out(9);
-        WriteBe32(out.data(), 5U);
-        out[4] = std::byte{4};
-        WriteBe32(out.data() + 5, m->piece_index);
-        return out;
-    }
-    if (const auto* m = std::get_if<WireBitfield>(&msg)) {
-        std::vector<std::byte> out(5 + m->bitfield.size());
-        WriteBe32(out.data(), static_cast<std::uint32_t>(1U + m->bitfield.size()));
-        out[4] = std::byte{5};
-        if (!m->bitfield.empty()) {
-            std::memcpy(out.data() + 5, m->bitfield.data(), m->bitfield.size());
-        }
-        return out;
-    }
-    if (const auto* m = std::get_if<WireRequest>(&msg)) {
-        std::vector<std::byte> out(17);
-        WriteBe32(out.data(), 13U);
-        out[4] = std::byte{6};
-        WriteBe32(out.data() + 5, m->index);
-        WriteBe32(out.data() + 9, m->begin);
-        WriteBe32(out.data() + 13, m->length);
-        return out;
-    }
-    if (const auto* m = std::get_if<WirePiece>(&msg)) {
-        std::vector<std::byte> out(13 + m->block.size());
-        WriteBe32(out.data(), static_cast<std::uint32_t>(9U + m->block.size()));
-        out[4] = std::byte{7};
-        WriteBe32(out.data() + 5, m->index);
-        WriteBe32(out.data() + 9, m->begin);
-        if (!m->block.empty()) {
-            std::memcpy(out.data() + 13, m->block.data(), m->block.size());
-        }
-        return out;
-    }
-    if (const auto* m = std::get_if<WireCancel>(&msg)) {
-        std::vector<std::byte> out(17);
-        WriteBe32(out.data(), 13U);
-        out[4] = std::byte{8};
-        WriteBe32(out.data() + 5, m->index);
-        WriteBe32(out.data() + 9, m->begin);
-        WriteBe32(out.data() + 13, m->length);
-        return out;
-    }
-    if (const auto* m = std::get_if<WirePort>(&msg)) {
-        std::vector<std::byte> out(7);
-        WriteBe32(out.data(), 3U);
-        out[4] = std::byte{9};
-        WriteBe16(out.data() + 5, m->listen_port);
-        return out;
-    }
-    if (const auto* m = std::get_if<WireHashRequest>(&msg)) {
-        std::vector<std::byte> out(53);
-        WriteBe32(out.data(), 49U);
-        out[4] = std::byte{21};
-        std::memcpy(out.data() + 5, m->pieces_root.data(), 32U);
-        WriteBe32(out.data() + 37, m->base_layer);
-        WriteBe32(out.data() + 41, m->index);
-        WriteBe32(out.data() + 45, m->length);
-        WriteBe32(out.data() + 49, m->proof_layers);
-        return out;
-    }
-    if (const auto* m = std::get_if<WireHashes>(&msg)) {
-        const std::size_t hashes_bytes = m->hashes.size() * 32U;
-        std::vector<std::byte> out(53U + hashes_bytes);
-        WriteBe32(out.data(), static_cast<std::uint32_t>(49U + hashes_bytes));
-        out[4] = std::byte{22};
-        std::memcpy(out.data() + 5, m->pieces_root.data(), 32U);
-        WriteBe32(out.data() + 37, m->base_layer);
-        WriteBe32(out.data() + 41, m->index);
-        WriteBe32(out.data() + 45, m->length);
-        WriteBe32(out.data() + 49, m->proof_layers);
-        for (std::size_t i = 0; i < m->hashes.size(); ++i) {
-            std::memcpy(out.data() + 53U + i * 32U, m->hashes[i].data(), 32U);
-        }
-        return out;
-    }
-    if (const auto* m = std::get_if<WireHashReject>(&msg)) {
-        std::vector<std::byte> out(53);
-        WriteBe32(out.data(), 49U);
-        out[4] = std::byte{23};
-        std::memcpy(out.data() + 5, m->pieces_root.data(), 32U);
-        WriteBe32(out.data() + 37, m->base_layer);
-        WriteBe32(out.data() + 41, m->index);
-        WriteBe32(out.data() + 45, m->length);
-        WriteBe32(out.data() + 49, m->proof_layers);
-        return out;
-    }
-    const auto& m = std::get<WireExtended>(msg);
-    std::vector<std::byte> out(6 + m.payload.size());
-    WriteBe32(out.data(), static_cast<std::uint32_t>(2U + m.payload.size()));
-    out[4] = std::byte{20};
-    out[5] = static_cast<std::byte>(m.ext_id);
-    if (!m.payload.empty()) {
-        std::memcpy(out.data() + 6, m.payload.data(), m.payload.size());
-    }
-    return out;
+    return out.ToVector();
 }
 
 Result<std::optional<WireMessage>> TryDecodeWireMessage(std::span<const std::byte> buffer,
                                                         std::size_t& consumed) {
     consumed = 0;
-    if (buffer.size() < 4U) {
+    bool has_msg = false;
+    ffi::ScopedWireMessage decoded;
+    ffi::ScopedFfiBytes err;
+    const auto* ptr =
+        buffer.empty() ? nullptr : reinterpret_cast<const std::uint8_t*>(buffer.data());
+    const auto status = harbour_rs_peer_try_decode_message(
+        ptr, buffer.size(), &consumed, &has_msg, &decoded.raw, &err.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, err);
+    }
+    if (!has_msg) {
         return std::optional<WireMessage>{std::nullopt};
     }
 
-    const std::uint32_t length = ReadBe32(buffer.data());
-    if (length > kMaxWireFrameBytes) {
-        return MakeError(ErrorCode::ProtocolError, "Wire frame length exceeds maximum");
-    }
-    if (buffer.size() < 4U + length) {
-        return std::optional<WireMessage>{std::nullopt};
-    }
-
-    consumed = 4U + length;
-    if (length == 0U) {
+    const auto& m = decoded.raw;
+    switch (static_cast<HarbourWireMessageTag>(m.tag)) {
+    case HARBOUR_WIRE_KEEP_ALIVE:
         return std::optional<WireMessage>{WireKeepAlive{}};
-    }
-
-    const std::uint8_t id = std::to_integer<std::uint8_t>(buffer[4]);
-    const auto payload = buffer.subspan(5U, length - 1U);
-
-    switch (id) {
-    case 0:
-        if (!payload.empty())
-            return MakeError(ErrorCode::ProtocolError, "Invalid Choke length");
+    case HARBOUR_WIRE_CHOKE:
         return std::optional<WireMessage>{WireChoke{}};
-    case 1:
-        if (!payload.empty())
-            return MakeError(ErrorCode::ProtocolError, "Invalid Unchoke length");
+    case HARBOUR_WIRE_UNCHOKE:
         return std::optional<WireMessage>{WireUnchoke{}};
-    case 2:
-        if (!payload.empty())
-            return MakeError(ErrorCode::ProtocolError, "Invalid Interested length");
+    case HARBOUR_WIRE_INTERESTED:
         return std::optional<WireMessage>{WireInterested{}};
-    case 3:
-        if (!payload.empty())
-            return MakeError(ErrorCode::ProtocolError, "Invalid NotInterested length");
+    case HARBOUR_WIRE_NOT_INTERESTED:
         return std::optional<WireMessage>{WireNotInterested{}};
-    case 4:
-        if (payload.size() != 4U)
-            return MakeError(ErrorCode::ProtocolError, "Invalid Have length");
-        return std::optional<WireMessage>{WireHave{ReadBe32(payload.data())}};
-    case 5:
+    case HARBOUR_WIRE_HAVE:
+        return std::optional<WireMessage>{WireHave{m.piece_index}};
+    case HARBOUR_WIRE_BITFIELD:
+        return std::optional<WireMessage>{WireBitfield{ffi::FfiBytesToVector(m.payload)}};
+    case HARBOUR_WIRE_REQUEST:
+        return std::optional<WireMessage>{WireRequest{m.index, m.begin, m.length}};
+    case HARBOUR_WIRE_PIECE:
         return std::optional<WireMessage>{
-            WireBitfield{std::vector<std::byte>(payload.begin(), payload.end())}};
-    case 6:
-        if (payload.size() != 12U)
-            return MakeError(ErrorCode::ProtocolError, "Invalid Request length");
-        return std::optional<WireMessage>{WireRequest{
-            ReadBe32(payload.data()), ReadBe32(payload.data() + 4), ReadBe32(payload.data() + 8)}};
-    case 7:
-        if (payload.size() < 8U)
-            return MakeError(ErrorCode::ProtocolError, "Invalid Piece length");
-        return std::optional<WireMessage>{
-            WirePiece{ReadBe32(payload.data()), ReadBe32(payload.data() + 4),
-                      std::vector<std::byte>(payload.begin() + 8, payload.end())}};
-    case 8:
-        if (payload.size() != 12U)
-            return MakeError(ErrorCode::ProtocolError, "Invalid Cancel length");
-        return std::optional<WireMessage>{WireCancel{
-            ReadBe32(payload.data()), ReadBe32(payload.data() + 4), ReadBe32(payload.data() + 8)}};
-    case 9:
-        if (payload.size() != 2U)
-            return MakeError(ErrorCode::ProtocolError, "Invalid Port length");
-        return std::optional<WireMessage>{WirePort{ReadBe16(payload.data())}};
-    case 13:
-        if (payload.size() != 4U)
-            return MakeError(ErrorCode::ProtocolError, "Invalid SuggestPiece length");
-        return std::optional<WireMessage>{WireSuggestPiece{ReadBe32(payload.data())}};
-    case 14:
-        if (!payload.empty())
-            return MakeError(ErrorCode::ProtocolError, "Invalid HaveAll length");
+            WirePiece{m.index, m.begin, ffi::FfiBytesToVector(m.payload)}};
+    case HARBOUR_WIRE_CANCEL:
+        return std::optional<WireMessage>{WireCancel{m.index, m.begin, m.length}};
+    case HARBOUR_WIRE_PORT:
+        return std::optional<WireMessage>{WirePort{m.listen_port}};
+    case HARBOUR_WIRE_SUGGEST_PIECE:
+        return std::optional<WireMessage>{WireSuggestPiece{m.piece_index}};
+    case HARBOUR_WIRE_HAVE_ALL:
         return std::optional<WireMessage>{WireHaveAll{}};
-    case 15:
-        if (!payload.empty())
-            return MakeError(ErrorCode::ProtocolError, "Invalid HaveNone length");
+    case HARBOUR_WIRE_HAVE_NONE:
         return std::optional<WireMessage>{WireHaveNone{}};
-    case 16:
-        if (payload.size() != 12U)
-            return MakeError(ErrorCode::ProtocolError, "Invalid RejectRequest length");
-        return std::optional<WireMessage>{WireRejectRequest{
-            ReadBe32(payload.data()), ReadBe32(payload.data() + 4), ReadBe32(payload.data() + 8)}};
-    case 17:
-        if (payload.size() != 4U)
-            return MakeError(ErrorCode::ProtocolError, "Invalid AllowedFast length");
-        return std::optional<WireMessage>{WireAllowedFast{ReadBe32(payload.data())}};
-    case 20:
-        if (payload.empty())
-            return MakeError(ErrorCode::ProtocolError, "Invalid Extended length");
-        return std::optional<WireMessage>{
-            WireExtended{std::to_integer<std::uint8_t>(payload[0]),
-                         std::vector<std::byte>(payload.begin() + 1, payload.end())}};
-    case 21: {
-        if (payload.size() != 48U) {
-            return MakeError(ErrorCode::ProtocolError, "Invalid HashRequest length");
-        }
+    case HARBOUR_WIRE_REJECT_REQUEST:
+        return std::optional<WireMessage>{WireRejectRequest{m.index, m.begin, m.length}};
+    case HARBOUR_WIRE_ALLOWED_FAST:
+        return std::optional<WireMessage>{WireAllowedFast{m.piece_index}};
+    case HARBOUR_WIRE_EXTENDED:
+        return std::optional<WireMessage>{WireExtended{m.ext_id, ffi::FfiBytesToVector(m.payload)}};
+    case HARBOUR_WIRE_HASH_REQUEST: {
         WireHashRequest hr;
-        std::memcpy(hr.pieces_root.data(), payload.data(), 32U);
-        hr.base_layer = ReadBe32(payload.data() + 32);
-        hr.index = ReadBe32(payload.data() + 36);
-        hr.length = ReadBe32(payload.data() + 40);
-        hr.proof_layers = ReadBe32(payload.data() + 44);
-        if (hr.length == 0U || hr.length > 512U) {
-            return MakeError(ErrorCode::ProtocolError, "Invalid HashRequest block count");
-        }
+        std::memcpy(hr.pieces_root.data(), m.pieces_root, 32U);
+        hr.base_layer = m.base_layer;
+        hr.index = m.index;
+        hr.length = m.length;
+        hr.proof_layers = m.proof_layers;
         return std::optional<WireMessage>{std::move(hr)};
     }
-    case 22: {
-        if (payload.size() < 48U || ((payload.size() - 48U) % 32U) != 0U) {
-            return MakeError(ErrorCode::ProtocolError, "Invalid Hashes length");
-        }
+    case HARBOUR_WIRE_HASHES: {
         WireHashes hs;
-        std::memcpy(hs.pieces_root.data(), payload.data(), 32U);
-        hs.base_layer = ReadBe32(payload.data() + 32);
-        hs.index = ReadBe32(payload.data() + 36);
-        hs.length = ReadBe32(payload.data() + 40);
-        hs.proof_layers = ReadBe32(payload.data() + 44);
-        const std::size_t n = (payload.size() - 48U) / 32U;
-        if (hs.length == 0U || hs.length > 512U || n < hs.length) {
-            return MakeError(ErrorCode::ProtocolError, "Invalid Hashes count");
-        }
+        std::memcpy(hs.pieces_root.data(), m.pieces_root, 32U);
+        hs.base_layer = m.base_layer;
+        hs.index = m.index;
+        hs.length = m.length;
+        hs.proof_layers = m.proof_layers;
+        const std::size_t n = m.payload.len / 32U;
         hs.hashes.resize(n);
-        for (std::size_t i = 0; i < n; ++i) {
-            std::memcpy(hs.hashes[i].data(), payload.data() + 48U + i * 32U, 32U);
+        if (n > 0 && m.payload.data != nullptr) {
+            std::memcpy(hs.hashes.data(), m.payload.data, n * 32U);
         }
         return std::optional<WireMessage>{std::move(hs)};
     }
-    case 23: {
-        if (payload.size() != 48U) {
-            return MakeError(ErrorCode::ProtocolError, "Invalid HashReject length");
-        }
+    case HARBOUR_WIRE_HASH_REJECT: {
         WireHashReject hr;
-        std::memcpy(hr.pieces_root.data(), payload.data(), 32U);
-        hr.base_layer = ReadBe32(payload.data() + 32);
-        hr.index = ReadBe32(payload.data() + 36);
-        hr.length = ReadBe32(payload.data() + 40);
-        hr.proof_layers = ReadBe32(payload.data() + 44);
+        std::memcpy(hr.pieces_root.data(), m.pieces_root, 32U);
+        hr.base_layer = m.base_layer;
+        hr.index = m.index;
+        hr.length = m.length;
+        hr.proof_layers = m.proof_layers;
         return std::optional<WireMessage>{std::move(hr)};
     }
-    default:
-        return std::optional<WireMessage>{std::nullopt};
     }
+    return std::optional<WireMessage>{std::nullopt};
 }
 
 bool ValidateBitfield(std::span<const std::byte> bitfield, std::uint32_t piece_count) noexcept {
-    const std::size_t expected_bytes = (static_cast<std::size_t>(piece_count) + 7U) / 8U;
-    if (bitfield.size() != expected_bytes) {
-        return false;
-    }
-    if (piece_count == 0U || bitfield.empty()) {
-        return true;
-    }
-    const std::uint32_t rem = piece_count % 8U;
-    if (rem != 0U) {
-        const auto spare_mask = static_cast<std::uint8_t>((1U << (8U - rem)) - 1U);
-        if ((std::to_integer<std::uint8_t>(bitfield.back()) & spare_mask) != 0U) {
-            return false;
-        }
-    }
-    return true;
+    const auto* ptr =
+        bitfield.empty() ? nullptr : reinterpret_cast<const std::uint8_t*>(bitfield.data());
+    return harbour_rs_peer_validate_bitfield(ptr, bitfield.size(), piece_count);
 }
 
 std::vector<std::uint32_t> GenerateAllowedFastSet(const IpAddress& peer_ip,
                                                   const InfoHash& info_hash,
                                                   std::uint32_t piece_count,
                                                   std::uint32_t max_count) {
-    std::vector<std::uint32_t> out;
-    if (piece_count == 0U || max_count == 0U) {
-        return out;
+    const HarbourIpAddr ip = ToFfiIp(peer_ip);
+    ffi::ScopedFfiLimbs out;
+    if (harbour_rs_peer_allowed_fast_set(
+            &ip, reinterpret_cast<const std::uint8_t*>(info_hash.data()),
+            piece_count, max_count, &out.raw) != HARBOUR_FFI_OK) {
+        return {};
     }
-    const std::uint32_t target = std::min(piece_count, max_count);
-    out.reserve(target);
-
-    std::vector<std::byte> x;
-    if (peer_ip.IsV4()) {
-        const auto& v4 = peer_ip.AsV4();
-        x.reserve(4U + info_hash.size());
-        x.push_back(static_cast<std::byte>(v4[0]));
-        x.push_back(static_cast<std::byte>(v4[1]));
-        x.push_back(static_cast<std::byte>(v4[2]));
-        x.push_back(std::byte{0});
-    } else {
-        const auto& v6 = peer_ip.AsV6();
-        x.reserve(8U + info_hash.size());
-        for (std::size_t i = 0U; i < 8U; ++i) {
-            x.push_back(static_cast<std::byte>(v6[i]));
-        }
-    }
-    x.insert(x.end(), info_hash.begin(), info_hash.end());
-
-    std::array<std::byte, 20> hash = Sha1Digest(x);
-    for (std::uint32_t iter = 0U; iter < 1000U && out.size() < target; ++iter) {
-        for (std::size_t i = 0U; i < 5U && out.size() < target; ++i) {
-            const std::uint32_t val = ReadBe32(hash.data() + i * 4U);
-            const std::uint32_t idx = val % piece_count;
-            if (std::find(out.begin(), out.end(), idx) == out.end()) {
-                out.push_back(idx);
-            }
-        }
-        if (out.size() < target) {
-            hash = Sha1Digest(hash);
-        }
-    }
-    return out;
+    return out.ToVector();
 }
 
 } // namespace harbour

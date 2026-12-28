@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/harbour_core_rs",
+    "crates/harbour_ffi",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+num-bigint = "0.4"
+roxmltree = "0.20"
+sha1 = { version = "0.10", features = ["compress"] }
+sha2 = { version = "0.10", features = ["compress"] }

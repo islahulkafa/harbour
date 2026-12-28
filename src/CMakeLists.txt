@@ -98,6 +98,7 @@ target_link_libraries(harbour_core
     PUBLIC
         harbour_platform
     PRIVATE
+        harbour_rs
         harbour_warnings
         harbour_sanitizers
         $<$<BOOL:${WIN32}>:bcrypt>

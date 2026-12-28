@@ -1029,6 +1029,75 @@ void HarbourApp::OpenRssWindow() {
 
     Win32Callbacks cb = MakeBaseDialogCallbacks(rss_host_, rss_dialog_);
     cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
+        const float dpi = std::max(1.0F, rss_host_.window.DpiScale());
+        if (btn == MouseButton::Right) {
+            if (!down) {
+                return;
+            }
+            if (!rss_dialog_.OnRightClick(px / dpi, py / dpi)) {
+                return;
+            }
+            rss_host_.window.RequestRedraw();
+            const auto* art = rss_dialog_.SelectedArticle();
+            if (art == nullptr) {
+                return;
+            }
+            HMENU menu = CreatePopupMenu();
+            if (menu == nullptr) {
+                return;
+            }
+            constexpr UINT kCmdDownload = 1;
+            constexpr UINT kCmdOpen = 2;
+            constexpr UINT kCmdCopy = 3;
+            constexpr UINT kCmdToggleRead = 4;
+            constexpr UINT kCmdCreateRule = 5;
+            const bool has_url = !art->torrent_url.empty();
+            const bool is_downloadable = RssDialog::IsDownloadableArticle(*art);
+            if (is_downloadable) {
+                AppendMenuW(menu, MF_STRING, kCmdDownload, L"Download Torrent");
+            } else {
+                AppendMenuW(menu, has_url ? MF_STRING : (MF_STRING | MF_GRAYED), kCmdOpen,
+                            L"Open Link in Browser");
+            }
+            AppendMenuW(menu, has_url ? MF_STRING : (MF_STRING | MF_GRAYED), kCmdCopy,
+                        L"Copy Link URL");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, kCmdToggleRead,
+                        is_downloadable
+                            ? (art->downloaded ? L"Mark as Unread / Available"
+                                               : L"Mark as Downloaded")
+                            : (art->downloaded ? L"Mark as Unread" : L"Mark as Read"));
+            AppendMenuW(menu, MF_STRING, kCmdCreateRule, L"Create Rule from Article...");
+
+            POINT pt{static_cast<LONG>(px), static_cast<LONG>(py)};
+            ClientToScreen(rss_host_.window.Hwnd(), &pt);
+            const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0,
+                                            rss_host_.window.Hwnd(), nullptr);
+            DestroyMenu(menu);
+            switch (cmd) {
+            case kCmdDownload:
+                rss_dialog_.QueueDownloadSelectedArticle();
+                break;
+            case kCmdOpen:
+                rss_dialog_.QueueOpenSelectedArticle();
+                break;
+            case kCmdCopy:
+                rss_dialog_.QueueCopySelectedArticleUrl();
+                break;
+            case kCmdToggleRead:
+                rss_dialog_.QueueToggleSelectedArticleDownloaded();
+                break;
+            case kCmdCreateRule:
+                rss_dialog_.StartRuleFromSelectedArticle();
+                break;
+            default:
+                break;
+            }
+            ApplyPendingDialogSubmissions();
+            ResetCursorBlink();
+            rss_host_.window.RequestRedraw();
+            return;
+        }
         if (btn != MouseButton::Left) {
             return;
         }
@@ -1037,7 +1106,6 @@ void HarbourApp::OpenRssWindow() {
             rss_host_.window.RequestRedraw();
             return;
         }
-        const float dpi = std::max(1.0F, rss_host_.window.DpiScale());
         auto pick_folder = [this]() {
             return Win32Window::BrowseFolderDialog(rss_host_.window.Hwnd());
         };
@@ -1335,6 +1403,32 @@ bool HarbourApp::ApplyPendingDialogSubmissions() {
             break;
         case RssDialogAction::Type::DownloadArticle:
             session_->DownloadRssArticle(std::move(act.feed_url), std::move(act.guid));
+            break;
+        case RssDialogAction::Type::OpenUrl: {
+            std::string lower = act.text.substr(0, std::min<std::size_t>(8U, act.text.size()));
+            for (char& ch : lower) {
+                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            }
+            if (lower.starts_with("http://") || lower.starts_with("https://") ||
+                lower.starts_with("magnet:")) {
+                HWND owner = rss_host_.active && rss_host_.window.Hwnd() != nullptr
+                                 ? rss_host_.window.Hwnd()
+                                 : window_.Hwnd();
+                ShellExecuteW(owner, L"open", ToWide(act.text).c_str(), nullptr, nullptr,
+                              SW_SHOWNORMAL);
+            }
+            break;
+        }
+        case RssDialogAction::Type::CopyText: {
+            HWND owner = rss_host_.active && rss_host_.window.Hwnd() != nullptr
+                             ? rss_host_.window.Hwnd()
+                             : window_.Hwnd();
+            Win32Window::SetClipboardText(owner, act.text);
+            break;
+        }
+        case RssDialogAction::Type::SetArticleDownloaded:
+            session_->SetRssArticleDownloaded(std::move(act.feed_url), std::move(act.guid),
+                                              act.downloaded);
             break;
         case RssDialogAction::Type::UpsertRule:
             session_->UpsertRssRule(std::move(act.rule));

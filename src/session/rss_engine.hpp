@@ -122,6 +122,8 @@ struct RssFetchResult {
 struct RssTorrentDownloadResult {
     std::string feed_url;
     std::string guid;
+    std::string torrent_url;
+    std::string content_type;
     std::string category;
     std::string save_path;
     bool add_paused{false};

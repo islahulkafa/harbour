@@ -4,6 +4,8 @@
 #include <bit>
 #include <stdexcept>
 
+#include "core/rust_ffi.hpp"
+
 namespace harbour {
 
 void BigUint::Trim() noexcept {
@@ -123,49 +125,35 @@ void BigUint::SubtractInPlace(const BigUint& rhs) noexcept {
 }
 
 BigUint BigUint::Multiply(const BigUint& lhs, const BigUint& rhs) {
-    if (lhs.IsZero() || rhs.IsZero()) {
-        return {};
+    ffi::ScopedFfiLimbs out;
+    const auto* a = lhs.limbs_.empty() ? nullptr : lhs.limbs_.data();
+    const auto* b = rhs.limbs_.empty() ? nullptr : rhs.limbs_.data();
+    if (harbour_rs_bigint_multiply(a, lhs.limbs_.size(), b, rhs.limbs_.size(), &out.raw) !=
+        HARBOUR_FFI_OK) {
+        throw std::runtime_error("BigUint::Multiply FFI call failed");
     }
-    BigUint out;
-    out.limbs_.assign(lhs.limbs_.size() + rhs.limbs_.size(), 0U);
-    for (std::size_t i = 0; i < lhs.limbs_.size(); ++i) {
-        std::uint64_t carry = 0ULL;
-        for (std::size_t j = 0; j < rhs.limbs_.size(); ++j) {
-            const std::uint64_t cur = out.limbs_[i + j] +
-                static_cast<std::uint64_t>(lhs.limbs_[i]) * rhs.limbs_[j] + carry;
-            out.limbs_[i + j] = static_cast<std::uint32_t>(cur & 0xFFFFFFFFULL);
-            carry = cur >> 32ULL;
-        }
-        out.limbs_[i + rhs.limbs_.size()] += static_cast<std::uint32_t>(carry);
-    }
-    out.Trim();
-    return out;
+    BigUint result;
+    result.limbs_ = out.ToVector();
+    result.Trim();
+    return result;
 }
 
 BigUint BigUint::Modulo(const BigUint& dividend, const BigUint& divisor) {
-    if (divisor.IsZero()) {
+    ffi::ScopedFfiLimbs out;
+    const auto* a = dividend.limbs_.empty() ? nullptr : dividend.limbs_.data();
+    const auto* b = divisor.limbs_.empty() ? nullptr : divisor.limbs_.data();
+    const auto status =
+        harbour_rs_bigint_modulo(a, dividend.limbs_.size(), b, divisor.limbs_.size(), &out.raw);
+    if (status == HARBOUR_FFI_INVALID_ARGUMENT) {
         throw std::invalid_argument("BigUint::Modulo divisor cannot be zero");
     }
-    if (dividend < divisor) {
-        return dividend;
+    if (status != HARBOUR_FFI_OK) {
+        throw std::runtime_error("BigUint::Modulo FFI call failed");
     }
-
-    BigUint remainder;
-    const std::size_t bits = dividend.BitLength();
-    for (std::size_t i = bits; i > 0U; --i) {
-        remainder.ShiftLeftOne();
-        if (dividend.TestBit(i - 1U)) {
-            if (remainder.limbs_.empty()) {
-                remainder.limbs_.push_back(1U);
-            } else {
-                remainder.limbs_[0] |= 1U;
-            }
-        }
-        if (remainder >= divisor) {
-            remainder.SubtractInPlace(divisor);
-        }
-    }
-    return remainder;
+    BigUint result;
+    result.limbs_ = out.ToVector();
+    result.Trim();
+    return result;
 }
 
 BigUint BigUint::ModPow(
@@ -173,24 +161,25 @@ BigUint BigUint::ModPow(
     const BigUint& exponent,
     const BigUint& modulus
 ) {
-    if (modulus.IsZero()) {
+    ffi::ScopedFfiLimbs out;
+    const auto* b = base.limbs_.empty() ? nullptr : base.limbs_.data();
+    const auto* e = exponent.limbs_.empty() ? nullptr : exponent.limbs_.data();
+    const auto* m = modulus.limbs_.empty() ? nullptr : modulus.limbs_.data();
+    const auto status = harbour_rs_bigint_modpow(
+        b, base.limbs_.size(),
+        e, exponent.limbs_.size(),
+        m, modulus.limbs_.size(),
+        &out.raw
+    );
+    if (status == HARBOUR_FFI_INVALID_ARGUMENT) {
         throw std::invalid_argument("BigUint::ModPow modulus cannot be zero");
     }
-    if (modulus == FromUint64(1ULL)) {
-        return {};
+    if (status != HARBOUR_FFI_OK) {
+        throw std::runtime_error("BigUint::ModPow FFI call failed");
     }
-
-    BigUint result = FromUint64(1ULL);
-    BigUint cur = Modulo(base, modulus);
-    const std::size_t exp_bits = exponent.BitLength();
-    for (std::size_t i = 0; i < exp_bits; ++i) {
-        if (exponent.TestBit(i)) {
-            result = Modulo(Multiply(result, cur), modulus);
-        }
-        if (i + 1U < exp_bits) {
-            cur = Modulo(Multiply(cur, cur), modulus);
-        }
-    }
+    BigUint result;
+    result.limbs_ = out.ToVector();
+    result.Trim();
     return result;
 }
 

@@ -1,16 +1,18 @@
 # AGENTS.md
 
 ## Tech Stack & Environment
-- Language: C++23 (`CMAKE_CXX_STANDARD 23`), Clang/LLVM on Windows 10/11 (x64)
-- Build System: CMake 3.25+ with Ninja (`build/`, `build-release/`, `build-asan/`)
-- Compiler Flags: `-Wall -Wextra -Wpedantic -Werror` (`/W4 /WX /utf-8` on MSVC)
+- Language: C++23 (`CMAKE_CXX_STANDARD 23`) + Rust 2024 (`rust/` workspace), Clang/LLVM on Windows 10/11 (x64)
+- Build System: CMake 3.25+ with Ninja (`build/`, `build-release/`, `build-asan/`) invoking Cargo via `cmake/Rust.cmake`
+- Compiler Flags: `-Wall -Wextra -Wpedantic -Werror` (`/W4 /WX /utf-8` on MSVC); `cargo clippy -- -D warnings`
 - UI & Layout: Win32, Direct3D 12, Skia (`SK_GANESH`, `SK_DIRECT3D`), Yoga Flexbox
-- Testing & Tooling: GoogleTest + CTest (`unit_tests`, `integration_tests`), `.clang-format`, `.clang-tidy`
+- Testing & Tooling: GoogleTest + CTest (`unit_tests`, `integration_tests`), `cargo test`, `.clang-format`, `.clang-tidy`, `rustfmt`
 - Extended Docs: [Getting Started](docs/getting-started.md), [Architecture](docs/architecture.md), [Configuration](docs/configuration.md), [CLI Reference](docs/cli-reference.md)
 
 | Path | Responsibility |
 | :--- | :--- |
-| `src/bencode/`, `src/crypto/` | Canonical bencode parser, SHA-1/SHA-256, BEP 52 Merkle trees, RC4/MSE, `Result<T>` |
+| `rust/crates/harbour_core_rs/` | Pure safe Rust (`#![forbid(unsafe_code)]`) inflate, canonical bencode, SHA-1/SHA-256, BEP 52 Merkle trees, RC4, BigUint |
+| `rust/crates/harbour_ffi/`, `rust/include/harbour_ffi.h` | Panic-safe `extern "C"` staticlib (`harbour_rs`) linked into `harbour_core` |
+| `src/bencode/`, `src/crypto/`, `src/core/inflate.*` | Drop-in C++23 wrappers delegating to `harbour_rs` via `src/core/rust_ffi.hpp` |
 | `src/torrent/`, `src/storage/` | Metadata/magnet/resume codecs, piece mapping, pad skipping, `DiskManager` |
 | `src/net/`, `src/peer/`, `src/dht/`, `src/tracker/` | Sockets, uTP/TCP, peer wire codec, DHT, HTTP/UDP trackers |
 | `src/swarm/`, `src/session/` | Piece picker, choker, rate limiter, `Session`, `SessionSettings`, RSS and Torznab |
@@ -42,6 +44,7 @@
   - Staging or creating git commits (`git add`, `git commit`).
 - **Never:**
   - Never suppress compiler warnings or remove `-Werror` / `/WX` from `cmake/CompilerWarnings.cmake`.
+  - Keep `#![forbid(unsafe_code)]` in `rust/crates/harbour_core_rs`; isolate all `unsafe` FFI and `catch_unwind` guards inside `rust/crates/harbour_ffi`.
   - Never materialize virtual BEP 47/52 pad files on disk in `storage/` or display them in file lists.
   - Never introduce `TODO`, `FIXME`, stub handlers, or mock bypasses in production code under `src/`.
   - Never block the Win32 UI thread on network or disk I/O; communicate via `SessionSnapshot` and `PostWake()`.

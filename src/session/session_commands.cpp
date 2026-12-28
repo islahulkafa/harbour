@@ -455,17 +455,59 @@ void Session::ProcessCommands() {
                 }
                 for (auto& art : feed.articles) {
                     if (art.guid == c->guid && !art.torrent_url.empty()) {
-                        art.downloaded = true;
-                        if (std::ranges::find(feed.config.seen_guids, art.guid) ==
-                            feed.config.seen_guids.end()) {
-                            feed.config.seen_guids.push_back(art.guid);
+                        std::string prefix =
+                            art.torrent_url.substr(0, std::min<std::size_t>(7U, art.torrent_url.size()));
+                        for (char& ch : prefix) {
+                            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
                         }
-                        IngestRssTarget(feed.config.url, art.guid, art.torrent_url, {}, {}, false);
-                        SaveRssState();
-                        PublishSnapshot();
+                        if (prefix == "magnet:") {
+                            const auto target_dir = ResolveAutoTmmPath({}, settings_.categories,
+                                                                       settings_.download_dir);
+                            if (AddMagnet(art.torrent_url, target_dir, {},
+                                          settings_.default_auto_tmm, false)
+                                    .has_value()) {
+                                art.downloaded = true;
+                                if (std::ranges::find(feed.config.seen_guids, art.guid) ==
+                                    feed.config.seen_guids.end()) {
+                                    feed.config.seen_guids.push_back(art.guid);
+                                }
+                                SaveRssState();
+                                PublishSnapshot();
+                            }
+                        } else {
+                            // Only mark downloaded after the HTTP download parses and adds cleanly.
+                            IngestRssTarget(feed.config.url, art.guid, art.torrent_url, {}, {},
+                                            false);
+                        }
                         break;
                     }
                 }
+                break;
+            }
+        } else if (const auto* c = std::get_if<CmdSetRssArticleDownloaded>(&cmd)) {
+            for (auto& feed : rss_feeds_) {
+                if (feed.config.url != c->feed_url) {
+                    continue;
+                }
+                if (c->downloaded) {
+                    if (std::ranges::find(feed.config.seen_guids, c->guid) ==
+                        feed.config.seen_guids.end()) {
+                        feed.config.seen_guids.push_back(c->guid);
+                        if (feed.config.seen_guids.size() > 500U) {
+                            feed.config.seen_guids.erase(feed.config.seen_guids.begin());
+                        }
+                    }
+                } else {
+                    std::erase(feed.config.seen_guids, c->guid);
+                }
+                for (auto& art : feed.articles) {
+                    if (art.guid == c->guid) {
+                        art.downloaded = c->downloaded;
+                        break;
+                    }
+                }
+                SaveRssState();
+                PublishSnapshot();
                 break;
             }
         }
@@ -516,21 +558,57 @@ void Session::EvaluateRssRulesForFeed(RssFeedRuntime& feed) {
             if (!MatchesRssRule(rule, feed.config.url, art)) {
                 continue;
             }
-            art.downloaded = true;
-            feed.config.seen_guids.push_back(art.guid);
-            if (feed.config.seen_guids.size() > 500U) {
-                feed.config.seen_guids.erase(feed.config.seen_guids.begin());
+            std::string lower_url = art.torrent_url;
+            for (char& ch : lower_url) {
+                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
             }
-            if (rule.smart_episode_filter) {
-                if (const auto ep = ExtractEpisodeId(art.title); ep.has_value()) {
-                    rule.downloaded_episodes.push_back(*ep);
-                    if (rule.downloaded_episodes.size() > 500U) {
-                        rule.downloaded_episodes.erase(rule.downloaded_episodes.begin());
+            const bool is_magnet = lower_url.starts_with("magnet:");
+            const bool is_torrent_url = lower_url.find(".torrent") != std::string::npos;
+            if (!is_magnet && !is_torrent_url) {
+                continue;
+            }
+            if (is_magnet) {
+                const std::filesystem::path target_dir =
+                    rule.save_path.empty()
+                        ? ResolveAutoTmmPath(rule.category, settings_.categories,
+                                             settings_.download_dir)
+                        : std::filesystem::path(rule.save_path);
+                const std::optional<bool> tmm_opt =
+                    rule.save_path.empty() ? std::optional<bool>(settings_.default_auto_tmm)
+                                           : std::optional<bool>(false);
+                if (!AddMagnet(art.torrent_url, target_dir, rule.category, tmm_opt, rule.add_paused)
+                         .has_value()) {
+                    continue;
+                }
+                art.downloaded = true;
+                feed.config.seen_guids.push_back(art.guid);
+                if (feed.config.seen_guids.size() > 500U) {
+                    feed.config.seen_guids.erase(feed.config.seen_guids.begin());
+                }
+                if (rule.smart_episode_filter) {
+                    if (const auto ep = ExtractEpisodeId(art.title); ep.has_value()) {
+                        rule.downloaded_episodes.push_back(*ep);
+                        if (rule.downloaded_episodes.size() > 500U) {
+                            rule.downloaded_episodes.erase(rule.downloaded_episodes.begin());
+                        }
                     }
                 }
+            } else {
+                // Record smart-episode match immediately to avoid duplicate downloads in the same
+                // refresh, while leaving art.downloaded false until the download succeeds.
+                if (rule.smart_episode_filter) {
+                    if (const auto ep = ExtractEpisodeId(art.title); ep.has_value()) {
+                        rule.downloaded_episodes.push_back(*ep);
+                        if (rule.downloaded_episodes.size() > 500U) {
+                            rule.downloaded_episodes.erase(rule.downloaded_episodes.begin());
+                        }
+                    }
+                }
+                if (rss_) {
+                    rss_->RequestTorrentDownload(feed.config.url, art.guid, art.torrent_url,
+                                                 rule.category, rule.save_path, rule.add_paused);
+                }
             }
-            IngestRssTarget(feed.config.url, art.guid, art.torrent_url, rule.category,
-                            rule.save_path, rule.add_paused);
             log_.Append(LogLevel::Info, LogCategory::Session,
                         std::format("RSS rule '{}' matched: {}", rule.name, art.title));
             break;

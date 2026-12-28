@@ -1,0 +1,12 @@
+[package]
+name = "harbour_ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "harbour_rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+harbour_core_rs = { path = "../harbour_core_rs" }
