@@ -123,6 +123,67 @@ TEST(MagnetUriTest, ParsesHexAndBase32InfoHashes) {
     EXPECT_FALSE(harbour::ParseMagnetUri("magnet:?xt=urn:btih:1234").has_value());
 }
 
+TEST(TorrentMetaTest, RejectsDuplicateV1Paths) {
+    const std::string info = "d5:filesld6:lengthi0e4:pathl1:aeed6:lengthi0e4:pathl1:aeee"
+                             "4:name1:x12:piece lengthi1e6:pieces0:e";
+    const auto result = harbour::ParseInfoDictionary(std::as_bytes(std::span(info)));
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, harbour::ErrorCode::ParseError);
+    EXPECT_EQ(result.error().message, "Duplicate file path in torrent");
+}
+
+TEST(TorrentMetaTest, RejectsV2PieceCountBeyondRepresentation) {
+    const std::string raw_info =
+        "d9:file treed1:xd0:d6:lengthi70368744177664e11:pieces root32:"
+        "01234567890123456789012345678901"
+        "eee12:meta versioni2e4:name1:x12:piece lengthi16384ee";
+    const auto result = harbour::ParseInfoDictionary(std::as_bytes(std::span(raw_info)));
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, harbour::ErrorCode::OutOfRange);
+}
+
+TEST(TorrentMetaTest, PreservesLastDuplicateInfoVerbatimOnExport) {
+    const std::string last_info = "d6:pieces0:4:name1:x6:lengthi0e12:piece lengthi1ee";
+    const std::string input = "d4:infode4:info" + last_info + "e";
+    const auto meta = harbour::ParseTorrentBytes(std::as_bytes(std::span(input)));
+    ASSERT_TRUE(meta.has_value());
+    EXPECT_EQ(BytesToStr(meta->raw_info_bytes), last_info);
+    EXPECT_EQ(meta->info_hash, harbour::Sha1Digest(last_info));
+    const auto encoded = harbour::ExportTorrentBytes(*meta);
+    ASSERT_TRUE(encoded.has_value());
+    EXPECT_TRUE(BytesToStr(*encoded).ends_with("4:info" + last_info + "e"));
+}
+
+TEST(ResumeDataTest, RoundTripsLargeBackedBitfield) {
+    harbour::ResumeData input;
+    input.have_pieces.resize(16777217U);
+    input.have_pieces.back() = true;
+    const auto decoded = harbour::DecodeResumeData(harbour::EncodeResumeData(input));
+    ASSERT_TRUE(decoded.has_value());
+    ASSERT_EQ(decoded->have_pieces.size(), input.have_pieces.size());
+    EXPECT_FALSE(decoded->have_pieces[16777215U]);
+    EXPECT_TRUE(decoded->have_pieces.back());
+}
+
+TEST(ResumeDataTest, RejectsPieceCountAboveAllocationCap) {
+    const std::string data = "d9:info_hash20:01234567890123456789"
+                             "11:piece_counti16777217e6:pieces0:e";
+    const auto result = harbour::DecodeResumeData(std::as_bytes(std::span(data)));
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, harbour::ErrorCode::OutOfRange);
+}
+
+TEST(ResumeDataTest, ZeroFillsShortBitfieldAndAcceptsUnknownKeys) {
+    const std::string data = "d9:info_hash20:01234567890123456789"
+                             "11:piece_counti9e6:pieces1:\xA0" "7:unknowni4ee";
+    const auto result = harbour::DecodeResumeData(std::as_bytes(std::span(data)));
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->have_pieces,
+              (std::vector<bool>{true, false, true, false, false, false, false, false, false}));
+    EXPECT_DOUBLE_EQ(result->seed_ratio_override, -1.0);
+    EXPECT_EQ(result->seed_time_override_minutes, -1);
+}
+
 TEST(ResumeDataTest, RoundTripsBitfieldPrioritiesAndStats) {
     harbour::ResumeData orig;
     orig.info_hash.fill(std::byte{0x42});

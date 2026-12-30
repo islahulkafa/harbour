@@ -4,6 +4,7 @@
 #include <format>
 #include <string>
 
+#include "core/rust_ffi.hpp"
 #include "platform/endpoint.hpp"
 #include "platform/poller.hpp"
 #include "platform/socket.hpp"
@@ -18,31 +19,6 @@
 namespace harbour {
 
 namespace {
-
-constexpr void WriteBe16(std::byte* p, std::uint16_t v) noexcept {
-    p[0] = static_cast<std::byte>((v >> 8U) & 0xFFU);
-    p[1] = static_cast<std::byte>(v & 0xFFU);
-}
-
-constexpr void WriteBe32(std::byte* p, std::uint32_t v) noexcept {
-    p[0] = static_cast<std::byte>((v >> 24U) & 0xFFU);
-    p[1] = static_cast<std::byte>((v >> 16U) & 0xFFU);
-    p[2] = static_cast<std::byte>((v >> 8U) & 0xFFU);
-    p[3] = static_cast<std::byte>(v & 0xFFU);
-}
-
-[[nodiscard]] constexpr std::uint16_t ReadBe16(const std::byte* p) noexcept {
-    return static_cast<std::uint16_t>(
-        (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[0])) << 8U) |
-        static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[1])));
-}
-
-[[nodiscard]] constexpr std::uint32_t ReadBe32(const std::byte* p) noexcept {
-    return (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[0])) << 24U) |
-           (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[1])) << 16U) |
-           (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[2])) << 8U) |
-           static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[3]));
-}
 
 [[nodiscard]] std::optional<IpAddress> DefaultGatewayV4() {
 #ifdef _WIN32
@@ -93,41 +69,25 @@ void TryUpnpMap(std::uint16_t port, bool add) {
     auto rec = sock->RecvFrom(buf);
     if (!rec || !rec->has_value())
         return;
-    const std::string_view resp(reinterpret_cast<const char*>(buf.data()), (*rec)->first);
-    const std::size_t loc_pos = resp.find("LOCATION:");
-    const std::size_t loc_pos_ci =
-        loc_pos == std::string_view::npos ? resp.find("Location:") : loc_pos;
-    if (loc_pos_ci == std::string_view::npos)
+    const auto response = std::span<const std::byte>(buf.data(), (*rec)->first);
+    ffi::ScopedFfiBytes location;
+    if (harbour_rs_upnp_ssdp_location(ffi::FfiByteView(response), &location.raw) != HARBOUR_FFI_OK ||
+        location.raw.len == 0U) {
         return;
-    std::size_t start = loc_pos_ci + 9U;
-    while (start < resp.size() && resp[start] == ' ')
-        ++start;
-    const std::size_t end = resp.find("\r\n", start);
-    if (end == std::string_view::npos)
-        return;
-    const std::string desc_url(resp.substr(start, end - start));
-
+    }
+    const auto desc_url = location.ToString();
     auto desc = HttpClient::Get(desc_url, std::chrono::milliseconds(1500));
-    if (!desc)
+    if (!desc) {
         return;
-    const std::string_view xml(reinterpret_cast<const char*>(desc->body.data()), desc->body.size());
-    const std::size_t wan_pos = xml.find("WANIPConnection");
-    if (wan_pos == std::string_view::npos)
+    }
+    // The existing SOAP action is specifically for WANIPConnection:1.
+    ffi::ScopedFfiBytes control;
+    if (harbour_rs_upnp_wanip_v1_control_url(ffi::FfiByteView(desc->body), ffi::FfiByteView(desc_url),
+                                            &control.raw) != HARBOUR_FFI_OK ||
+        control.raw.len == 0U) {
         return;
-    const std::size_t ctrl_pos = xml.find("<controlURL>", wan_pos);
-    const std::size_t ctrl_end = xml.find("</controlURL>", ctrl_pos);
-    if (ctrl_pos == std::string_view::npos || ctrl_end == std::string_view::npos)
-        return;
-
-    const std::string_view ctrl_path = xml.substr(ctrl_pos + 12U, ctrl_end - (ctrl_pos + 12U));
-    const std::size_t scheme_end = desc_url.find("://");
-    const std::size_t path_start = desc_url.find('/', scheme_end + 3U);
-    const std::string base =
-        path_start == std::string::npos ? desc_url : desc_url.substr(0, path_start);
-    const std::string ctrl_url =
-        ctrl_path.starts_with("http")
-            ? std::string(ctrl_path)
-            : (base + (ctrl_path.starts_with("/") ? "" : "/") + std::string(ctrl_path));
+    }
+    const auto ctrl_url = control.ToString();
 
     const std::string action = add ? "AddPortMapping" : "DeletePortMapping";
     const std::string soap =
@@ -215,25 +175,21 @@ std::array<std::byte, 12> PortMapper::BuildNatPmpMapRequest(std::uint16_t intern
                                                             std::uint32_t lifetime_sec,
                                                             bool tcp) noexcept {
     std::array<std::byte, 12> pkt{};
-    pkt[0] = std::byte{0};
-    pkt[1] = static_cast<std::byte>(tcp ? 2U : 1U);
-    WriteBe16(pkt.data() + 4, internal_port);
-    WriteBe16(pkt.data() + 6, external_port);
-    WriteBe32(pkt.data() + 8, lifetime_sec);
+    (void)harbour_rs_natpmp_encode(internal_port, external_port, lifetime_sec, tcp,
+                                   reinterpret_cast<std::uint8_t*>(pkt.data()));
     return pkt;
 }
 
 Result<NatPmpMapping> PortMapper::ParseNatPmpMapResponse(std::span<const std::byte> data) {
-    if (data.size() < 16U) {
-        return MakeError(ErrorCode::ParseError, "NAT-PMP response too short");
+    HarbourNatPmpMapping out{};
+    ffi::ScopedFfiBytes error;
+    const auto status = harbour_rs_natpmp_parse(ffi::FfiByteView(data), &out, &error.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, error);
     }
-    const std::uint16_t result_code = ReadBe16(data.data() + 2);
-    if (result_code != 0U) {
-        return MakeError(ErrorCode::NetworkError, std::format("NAT-PMP error {}", result_code));
-    }
-    return NatPmpMapping{.internal_port = ReadBe16(data.data() + 8),
-                         .external_port = ReadBe16(data.data() + 10),
-                         .lifetime_sec = ReadBe32(data.data() + 12)};
+    return NatPmpMapping{.internal_port = out.internal_port,
+                         .external_port = out.external_port,
+                         .lifetime_sec = out.lifetime_sec};
 }
 
 } // namespace harbour

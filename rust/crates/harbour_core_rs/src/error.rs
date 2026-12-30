@@ -8,6 +8,9 @@ pub enum ErrorCode {
     ProtocolError,
     HashMismatch,
     InternalFault,
+    NetworkError,
+    NotFound,
+    PermissionDenied,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +37,22 @@ impl Error {
 
     pub fn out_of_range(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::OutOfRange, message)
+    }
+
+    pub fn protocol(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::ProtocolError, message)
+    }
+
+    pub fn network(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::NetworkError, message)
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::NotFound, message)
+    }
+
+    pub fn permission_denied(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::PermissionDenied, message)
     }
 }
 

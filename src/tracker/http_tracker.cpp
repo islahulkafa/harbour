@@ -1,138 +1,34 @@
 #include "tracker/http_tracker.hpp"
 
-#include <cstring>
+#include <algorithm>
 #include <format>
 
-#include "bencode/bencode.hpp"
 #include "tracker/http_client.hpp"
+#include "tracker/tracker_ffi.hpp"
 #include "tracker/url.hpp"
 
 namespace harbour {
 
-namespace {
-
-[[nodiscard]] std::string_view EventString(TrackerEvent ev) noexcept {
-    switch (ev) {
-    case TrackerEvent::Started:
-        return "started";
-    case TrackerEvent::Stopped:
-        return "stopped";
-    case TrackerEvent::Completed:
-        return "completed";
-    case TrackerEvent::None:
-        return "";
-    }
-    return "";
-}
-
-void AppendCompactV4(std::string_view raw, std::vector<Endpoint>& peers) {
-    for (std::size_t i = 0; i + 6U <= raw.size(); i += 6U) {
-        IpAddress::V4Bytes ip{
-            static_cast<std::uint8_t>(raw[i]), static_cast<std::uint8_t>(raw[i + 1U]),
-            static_cast<std::uint8_t>(raw[i + 2U]), static_cast<std::uint8_t>(raw[i + 3U])};
-        const auto port = static_cast<std::uint16_t>(
-            (static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 4U])) << 8U) |
-            static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 5U])));
-        if (port != 0U) {
-            peers.push_back(Endpoint{IpAddress(ip), port});
-        }
-    }
-}
-
-void AppendCompactV6(std::string_view raw, std::vector<Endpoint>& peers) {
-    for (std::size_t i = 0; i + 18U <= raw.size(); i += 18U) {
-        IpAddress::V6Bytes ip{};
-        std::memcpy(ip.data(), raw.data() + i, 16U);
-        const auto port = static_cast<std::uint16_t>(
-            (static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 16U])) << 8U) |
-            static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 17U])));
-        if (port != 0U) {
-            peers.push_back(Endpoint{IpAddress(ip), port});
-        }
-    }
-}
-
-} // namespace
-
 std::string BuildHttpAnnounceUrl(std::string_view base_url, const TrackerAnnounceRequest& req) {
-    const char sep = base_url.find('?') == std::string_view::npos ? '?' : '&';
-    std::string out = std::format("{}{}info_hash={}&peer_id={}&port={}&uploaded={}&downloaded={}&"
-                                  "left={}&compact=1&numwant={}",
-                                  base_url, sep, PercentEncodeBytes(req.info_hash),
-                                  PercentEncodeBytes(req.peer_id), req.port, req.uploaded,
-                                  req.downloaded, req.left, req.numwant);
-    const std::string_view ev = EventString(req.event);
-    if (!ev.empty()) {
-        out += std::format("&event={}", ev);
+    const auto request = tracker_ffi::ToFfi(req);
+    ffi::ScopedFfiBytes out;
+    if (harbour_rs_http_announce_url(tracker_ffi::ByteView(base_url), &request, &out.raw) !=
+        HARBOUR_FFI_OK) {
+        return {};
     }
-    if (req.ipv6_hint.has_value() && !req.ipv6_hint->empty()) {
-        out += std::format("&ipv6={}", PercentEncodeString(*req.ipv6_hint));
-    }
-    if (req.ipv4_hint.has_value() && !req.ipv4_hint->empty()) {
-        out += std::format("&ipv4={}", PercentEncodeString(*req.ipv4_hint));
-    }
-    return out;
+    return out.ToString();
 }
 
 Result<TrackerResponse> ParseHttpTrackerResponse(std::span<const std::byte> bencode_body) {
-    auto decoded = DecodeBencode(bencode_body);
-    if (!decoded) {
-        return std::unexpected(decoded.error());
+    HarbourTrackerResponse response{};
+    ffi::ScopedFfiBytes error;
+    const auto status =
+        harbour_rs_http_tracker_parse(tracker_ffi::ByteView(bencode_body), &response, &error.raw);
+    const ffi::ScopedEndpointList peers(response.peers);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, error);
     }
-    const auto* dict = decoded->AsDict();
-    if (dict == nullptr) {
-        return MakeError(ErrorCode::ParseError, "Tracker response is not a Bencode dictionary");
-    }
-
-    TrackerResponse resp;
-    if (const auto it = dict->find("failure reason"); it != dict->end() && it->second.IsBytes()) {
-        resp.failure_reason = *it->second.AsBytes();
-        return MakeError(ErrorCode::ProtocolError,
-                         std::format("Tracker error: {}", resp.failure_reason));
-    }
-
-    if (const auto it = dict->find("interval"); it != dict->end() && it->second.IsInt()) {
-        resp.interval_sec =
-            static_cast<std::uint32_t>(std::max<std::int64_t>(1, *it->second.AsInt()));
-    }
-    if (const auto it = dict->find("min interval"); it != dict->end() && it->second.IsInt()) {
-        resp.min_interval_sec =
-            static_cast<std::uint32_t>(std::max<std::int64_t>(1, *it->second.AsInt()));
-    }
-    if (const auto it = dict->find("complete"); it != dict->end() && it->second.IsInt()) {
-        resp.seeders = static_cast<std::uint32_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
-    }
-    if (const auto it = dict->find("incomplete"); it != dict->end() && it->second.IsInt()) {
-        resp.leechers = static_cast<std::uint32_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
-    }
-
-    if (const auto it = dict->find("peers"); it != dict->end()) {
-        if (const auto* compact = it->second.AsBytes()) {
-            AppendCompactV4(*compact, resp.peers);
-        } else if (const auto* list = it->second.AsList()) {
-            for (const auto& peer_val : *list) {
-                const auto* pd = peer_val.AsDict();
-                if (pd == nullptr)
-                    continue;
-                const auto ip_it = pd->find("ip");
-                const auto port_it = pd->find("port");
-                if (ip_it == pd->end() || port_it == pd->end() || !ip_it->second.IsBytes() ||
-                    !port_it->second.IsInt()) {
-                    continue;
-                }
-                const auto ip = IpAddress::Parse(*ip_it->second.AsBytes());
-                const std::int64_t p = *port_it->second.AsInt();
-                if (ip.has_value() && p > 0 && p <= 65535) {
-                    resp.peers.push_back(Endpoint{*ip, static_cast<std::uint16_t>(p)});
-                }
-            }
-        }
-    }
-    if (const auto it = dict->find("peers6"); it != dict->end() && it->second.IsBytes()) {
-        AppendCompactV6(*it->second.AsBytes(), resp.peers);
-    }
-
-    return resp;
+    return tracker_ffi::FromFfi(response);
 }
 
 void MergeTrackerResponses(TrackerResponse& base, TrackerResponse&& extra) {
@@ -226,78 +122,40 @@ Result<TrackerResponse> AnnounceHttpTracker(std::string_view url, const TrackerA
     return single_announce(req_v4, AddressFamilyFilter::Ipv4Only);
 }
 
+namespace {
+
+std::optional<std::string> ScrapeUrl(std::string_view announce_url, const std::uint8_t* hash) {
+    ffi::ScopedFfiBytes out;
+    if (harbour_rs_http_scrape_url(tracker_ffi::ByteView(announce_url), hash, &out.raw) !=
+            HARBOUR_FFI_OK ||
+        out.raw.len == 0U) {
+        return std::nullopt;
+    }
+    return out.ToString();
+}
+
+} // namespace
+
 std::optional<std::string> DeriveHttpScrapeUrl(std::string_view announce_url) {
-    const std::size_t scheme_pos = announce_url.find("://");
-    const std::size_t auth_start = (scheme_pos == std::string_view::npos) ? 0U : scheme_pos + 3U;
-    const std::size_t path_start = announce_url.find('/', auth_start);
-    if (path_start == std::string_view::npos) {
-        return std::nullopt;
-    }
-    const std::size_t path_end = announce_url.find_first_of("?#", path_start);
-    const std::size_t effective_end =
-        (path_end == std::string_view::npos) ? announce_url.size() : path_end;
-    const std::string_view path = announce_url.substr(path_start, effective_end - path_start);
-    const std::size_t last_slash = path.rfind('/');
-    if (last_slash == std::string_view::npos) {
-        return std::nullopt;
-    }
-    if (path.substr(last_slash + 1U) != "announce") {
-        return std::nullopt;
-    }
-    const std::size_t announce_offset = path_start + last_slash + 1U;
-    std::string out(announce_url.substr(0U, announce_offset));
-    out += "scrape";
-    out += announce_url.substr(effective_end);
-    return out;
+    return ScrapeUrl(announce_url, nullptr);
 }
 
 std::optional<std::string> BuildHttpScrapeUrl(std::string_view announce_url,
                                               const InfoHash& info_hash) {
-    auto base = DeriveHttpScrapeUrl(announce_url);
-    if (!base.has_value()) {
-        return std::nullopt;
-    }
-    const char sep = base->find('?') == std::string::npos ? '?' : '&';
-    return std::format("{}{}info_hash={}", *base, sep, PercentEncodeBytes(info_hash));
+    return ScrapeUrl(announce_url, reinterpret_cast<const std::uint8_t*>(info_hash.data()));
 }
 
 Result<TrackerScrapeStats> ParseHttpScrapeResponse(std::span<const std::byte> bencode_body,
                                                    const InfoHash& info_hash) {
-    auto decoded = DecodeBencode(bencode_body);
-    if (!decoded) {
-        return std::unexpected(decoded.error());
+    HarbourScrapeStats out{};
+    ffi::ScopedFfiBytes error;
+    const auto status = harbour_rs_http_scrape_parse(
+        tracker_ffi::ByteView(bencode_body),
+        reinterpret_cast<const std::uint8_t*>(info_hash.data()), &out, &error.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, error);
     }
-    const auto* dict = decoded->AsDict();
-    if (dict == nullptr) {
-        return MakeError(ErrorCode::ParseError, "Scrape response is not a Bencode dictionary");
-    }
-    if (const auto it = dict->find("failure reason"); it != dict->end() && it->second.IsBytes()) {
-        return MakeError(ErrorCode::ProtocolError,
-                         std::format("Tracker scrape error: {}", *it->second.AsBytes()));
-    }
-    const auto files_it = dict->find("files");
-    if (files_it == dict->end() || files_it->second.AsDict() == nullptr) {
-        return MakeError(ErrorCode::ParseError, "Scrape response missing 'files' dictionary");
-    }
-    const auto* files_dict = files_it->second.AsDict();
-    const std::string key(reinterpret_cast<const char*>(info_hash.data()), info_hash.size());
-    const auto entry_it = files_dict->find(key);
-    if (entry_it == files_dict->end() || entry_it->second.AsDict() == nullptr) {
-        return MakeError(ErrorCode::NotFound, "Info hash missing from scrape response");
-    }
-    const auto* entry = entry_it->second.AsDict();
-    TrackerScrapeStats stats;
-    if (const auto it = entry->find("complete"); it != entry->end() && it->second.IsInt()) {
-        stats.seeders = static_cast<std::uint32_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
-    }
-    if (const auto it = entry->find("incomplete"); it != entry->end() && it->second.IsInt()) {
-        stats.leechers = static_cast<std::uint32_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
-    }
-    if (const auto it = entry->find("downloaded"); it != entry->end() && it->second.IsInt()) {
-        stats.completed =
-            static_cast<std::uint32_t>(std::max<std::int64_t>(0, *it->second.AsInt()));
-    }
-    return stats;
+    return tracker_ffi::FromFfi(out);
 }
 
 Result<TrackerScrapeStats> ScrapeHttpTracker(std::string_view announce_url,

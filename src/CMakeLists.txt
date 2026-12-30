@@ -123,6 +123,7 @@ add_library(harbour_ui_layout STATIC
     ui/layout/yoga_node.cpp
     ui/layout/widget_state.cpp
     ui/layout/file_tree.cpp
+    ui/layout/ipc_codec.cpp
     ui/layout/update_checker.cpp
 )
 target_compile_features(harbour_ui_layout PUBLIC cxx_std_23)
@@ -132,6 +133,7 @@ target_link_libraries(harbour_ui_layout
         yogacore
     PRIVATE
         harbour_core
+        harbour_rs
         harbour_warnings
         harbour_sanitizers
 )

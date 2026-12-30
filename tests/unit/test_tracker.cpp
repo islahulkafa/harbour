@@ -27,6 +27,12 @@ std::span<const std::byte> AsBytes(std::string_view sv) {
 
 } // namespace
 
+TEST(TrackerScrapeTest, MissingHashReturnsNotFoundAcrossFfi) {
+    const auto result = harbour::ParseHttpScrapeResponse(AsBytes("d5:filesdee"), {});
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code, harbour::ErrorCode::NotFound);
+}
+
 TEST(TrackerUrlTest, ParsesHttpHttpsUdpAndPercentEncodesBinary) {
     const auto u1 = harbour::ParseUrl("http://tracker.example.com:6969/announce?pass=1");
     ASSERT_TRUE(u1.has_value());

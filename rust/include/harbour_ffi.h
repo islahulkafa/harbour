@@ -16,6 +16,9 @@ typedef enum HarbourFfiStatus {
     HARBOUR_FFI_PROTOCOL_ERROR = 4,
     HARBOUR_FFI_HASH_MISMATCH = 5,
     HARBOUR_FFI_INTERNAL_FAULT = 6,
+    HARBOUR_FFI_NETWORK_ERROR = 7,
+    HARBOUR_FFI_NOT_FOUND = 8,
+    HARBOUR_FFI_PERMISSION_DENIED = 9,
 } HarbourFfiStatus;
 
 typedef struct HarbourFfiBytes {
@@ -26,7 +29,6 @@ typedef struct HarbourFfiBytes {
 
 void harbour_rs_free_bytes(HarbourFfiBytes buf);
 
-/* --- Inflate --- */
 HarbourFfiStatus harbour_rs_inflate_raw(
     const uint8_t* input, size_t input_len, size_t max_output_bytes,
     HarbourFfiBytes* out_bytes, HarbourFfiBytes* out_error);
@@ -37,7 +39,6 @@ HarbourFfiStatus harbour_rs_inflate_gzip(
     const uint8_t* input, size_t input_len, size_t max_output_bytes,
     HarbourFfiBytes* out_bytes, HarbourFfiBytes* out_error);
 
-/* --- Bencode --- */
 typedef enum HarbourBencodeTag {
     HARBOUR_BENCODE_INT = 0,
     HARBOUR_BENCODE_BYTES = 1,
@@ -74,7 +75,6 @@ HarbourFfiStatus harbour_rs_bencode_encode(
     const uint8_t* byte_slab, size_t byte_slab_len,
     HarbourFfiBytes* out_bytes, HarbourFfiBytes* out_error);
 
-/* --- Crypto: SHA-1 & SHA-256 (stack-allocated POD state) --- */
 typedef struct HarbourSha1State {
     uint32_t state[5];
     uint8_t buffer[64];
@@ -99,7 +99,6 @@ void harbour_rs_sha256_update(HarbourSha256State* st, const uint8_t* data, size_
 void harbour_rs_sha256_finalize(HarbourSha256State* st, uint8_t out_digest[32]);
 void harbour_rs_sha256_digest(const uint8_t* data, size_t len, uint8_t out_digest[32]);
 
-/* --- Crypto: BEP 52 Merkle Tree --- */
 void harbour_rs_merkle_zero_hash(uint32_t height, uint8_t out_hash[32]);
 void harbour_rs_merkle_hash_pair(const uint8_t left[32], const uint8_t right[32], uint8_t out_hash[32]);
 HarbourFfiStatus harbour_rs_merkle_compute_block_hashes(
@@ -123,7 +122,6 @@ bool harbour_rs_merkle_verify_proof(
     const uint8_t* hashes, size_t hash_count,
     const uint8_t* uncles, size_t uncle_count);
 
-/* --- Crypto: RC4 --- */
 typedef struct HarbourRc4State {
     uint8_t sbox[256];
     uint8_t i;
@@ -134,7 +132,6 @@ void harbour_rs_rc4_init(HarbourRc4State* st, const uint8_t* key, size_t key_len
 void harbour_rs_rc4_discard(HarbourRc4State* st, size_t count);
 void harbour_rs_rc4_apply(HarbourRc4State* st, uint8_t* data, size_t len);
 
-/* --- Crypto: BigUint (little-endian base 2^32 limbs) --- */
 typedef struct HarbourFfiLimbs {
     uint32_t* data;
     size_t len;
@@ -157,7 +154,6 @@ HarbourFfiStatus harbour_rs_bigint_modpow(
     const uint32_t* modulus, size_t modulus_len,
     HarbourFfiLimbs* out);
 
-/* --- Shared Byte-Slice / String List --- */
 typedef struct HarbourFfiBytesList {
     HarbourFfiBytes* items;
     size_t len;
@@ -171,7 +167,6 @@ typedef struct HarbourFfiByteView {
 
 void harbour_rs_free_bytes_list(HarbourFfiBytesList list);
 
-/* --- Shared IP / Endpoint --- */
 typedef struct HarbourIpAddr {
     bool is_v6;
     uint8_t bytes[16];
@@ -182,12 +177,78 @@ typedef struct HarbourEndpoint {
     uint16_t port;
 } HarbourEndpoint;
 
+typedef struct HarbourEndpointList {
+    HarbourEndpoint* items;
+    size_t len;
+    size_t cap;
+} HarbourEndpointList;
+
+void harbour_rs_free_endpoint_list(HarbourEndpointList list);
+
+typedef struct HarbourKeyValue {
+    HarbourFfiBytes key;
+    HarbourFfiBytes value;
+} HarbourKeyValue;
+
+void harbour_rs_free_key_value(HarbourKeyValue pair);
+
 typedef struct HarbourDhtNodeInfo {
     uint8_t id[20];
     HarbourEndpoint ep;
 } HarbourDhtNodeInfo;
 
-/* --- Phase 2: Peer Wire Codec --- */
+typedef struct HarbourSocks5Packet {
+    HarbourEndpoint endpoint;
+    size_t domain_offset; /* Nonzero for a domain in the caller's original bytes. */
+    size_t domain_len;
+    size_t consumed;
+} HarbourSocks5Packet;
+
+HarbourFfiStatus harbour_rs_socks5_greeting_encode(bool user_pass, HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_socks5_method_parse(HarbourFfiByteView data, uint8_t* method,
+    size_t* consumed, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_socks5_auth_encode(HarbourFfiByteView user, HarbourFfiByteView pass,
+    HarbourFfiBytes* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_socks5_auth_parse(HarbourFfiByteView data,
+    size_t* consumed, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_socks5_connect_encode(HarbourFfiByteView host, uint16_t port,
+    const HarbourIpAddr* ip, HarbourFfiBytes* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_socks5_connect_parse(HarbourFfiByteView data,
+    size_t* consumed, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_socks5_udp_associate_encode(HarbourFfiByteView host, uint16_t port,
+    const HarbourIpAddr* ip, HarbourFfiBytes* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_socks5_udp_associate_parse(HarbourFfiByteView data,
+    HarbourSocks5Packet* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_socks5_udp_datagram_encode(const HarbourEndpoint* target,
+    HarbourFfiByteView data, HarbourFfiBytes* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_socks5_udp_datagram_parse(HarbourFfiByteView data,
+    HarbourSocks5Packet* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_proxy_base64_encode(HarbourFfiByteView data, HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_http_connect_encode(HarbourFfiByteView host, uint16_t port,
+    HarbourFfiByteView user, HarbourFfiByteView pass, HarbourFfiBytes* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_http_connect_parse(HarbourFfiByteView data,
+    size_t* consumed, HarbourFfiBytes* error);
+
+typedef struct HarbourNatPmpMapping {
+    uint16_t internal_port;
+    uint16_t external_port;
+    uint32_t lifetime_sec;
+} HarbourNatPmpMapping;
+
+HarbourFfiStatus harbour_rs_lsd_encode(uint16_t port, const uint8_t (*hashes)[20], size_t hashes_len,
+    HarbourFfiByteView cookie, bool ipv6, HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_lsd_parse(HarbourFfiByteView data, HarbourFfiByteView cookie,
+    uint16_t* port, HarbourFfiBytes* hashes);
+HarbourFfiStatus harbour_rs_natpmp_encode(uint16_t internal_port, uint16_t external_port,
+    uint32_t lifetime_sec, bool tcp, uint8_t out[12]);
+HarbourFfiStatus harbour_rs_natpmp_parse(HarbourFfiByteView data,
+    HarbourNatPmpMapping* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_upnp_ssdp_location(HarbourFfiByteView data, HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_upnp_control_url(HarbourFfiByteView xml, HarbourFfiByteView desc_url,
+    HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_upnp_wanip_v1_control_url(HarbourFfiByteView xml,
+    HarbourFfiByteView desc_url, HarbourFfiBytes* out);
+
 typedef struct HarbourPeerHandshake {
     uint8_t reserved[8];
     uint8_t info_hash[20];
@@ -249,7 +310,6 @@ HarbourFfiStatus harbour_rs_peer_allowed_fast_set(
     const HarbourIpAddr* peer_ip, const uint8_t info_hash[20],
     uint32_t piece_count, uint32_t max_count, HarbourFfiLimbs* out);
 
-/* --- Phase 2: uTP Codec --- */
 typedef struct HarbourUtpHeader {
     uint8_t type;
     uint8_t version;
@@ -279,7 +339,6 @@ HarbourFfiStatus harbour_rs_utp_decode(
     const uint8_t* data, size_t len,
     HarbourUtpDecodedPacket* out_packet, HarbourFfiBytes* out_error);
 
-/* --- Phase 2: KRPC Codec --- */
 typedef enum HarbourKrpcType {
     HARBOUR_KRPC_QUERY = 0,
     HARBOUR_KRPC_RESPONSE = 1,
@@ -358,7 +417,6 @@ HarbourFfiStatus harbour_rs_krpc_build_error_response(
     const uint8_t* tx_id, size_t tx_id_len, int64_t code,
     const uint8_t* msg, size_t msg_len, HarbourFfiBytes* out_bytes);
 
-/* --- Phase 2: URL Parser --- */
 typedef struct HarbourParsedUrl {
     HarbourFfiBytes scheme;
     HarbourFfiBytes host;
@@ -377,7 +435,6 @@ HarbourFfiStatus harbour_rs_url_resolve(
 HarbourFfiStatus harbour_rs_url_percent_encode(
     const uint8_t* data, size_t len, HarbourFfiBytes* out_bytes);
 
-/* --- Phase 2: Magnet URI --- */
 typedef struct HarbourMagnetRange {
     size_t first;
     size_t last;
@@ -409,7 +466,6 @@ HarbourFfiStatus harbour_rs_magnet_format(
     const HarbourMagnetRange* select_only, size_t select_only_len,
     HarbourFfiBytes* out_bytes);
 
-/* --- Phase 2: IP Filter --- */
 typedef struct HarbourIpRangeV4 {
     uint32_t start;
     uint32_t end;
@@ -438,7 +494,6 @@ HarbourFfiStatus harbour_rs_ip_filter_finalize(
     const HarbourIpRangeV6* v6, size_t v6_len,
     HarbourIpFilterData* out_data);
 
-/* --- Phase 2: RSS & Torznab XML --- */
 typedef struct HarbourRssArticle {
     HarbourFfiBytes guid;
     HarbourFfiBytes title;
@@ -501,6 +556,293 @@ HarbourFfiStatus harbour_rs_torznab_parse_feed(
 HarbourFfiStatus harbour_rs_torznab_parse_caps(
     const uint8_t* xml, size_t xml_len,
     HarbourTorznabCaps* out_caps, HarbourFfiBytes* out_error);
+
+typedef struct HarbourHttpResponse {
+    int32_t status_code;
+    HarbourKeyValue* headers;
+    size_t headers_len;
+    size_t headers_cap;
+    HarbourFfiBytes body;
+} HarbourHttpResponse;
+
+HarbourFfiStatus harbour_rs_http_response_parse(HarbourFfiByteView data, size_t max_body_bytes,
+    HarbourHttpResponse* out, HarbourFfiBytes* error);
+void harbour_rs_free_http_response(HarbourHttpResponse response);
+bool harbour_rs_retry_after_seconds(HarbourFfiByteView data, uint32_t* out);
+
+typedef struct HarbourTrackerAnnounce {
+    uint8_t info_hash[20];
+    uint8_t peer_id[20];
+    uint16_t port;
+    uint64_t uploaded;
+    uint64_t downloaded;
+    uint64_t left;
+    uint8_t event;
+    uint32_t numwant;
+    HarbourFfiByteView ipv6_hint;
+    HarbourFfiByteView ipv4_hint;
+} HarbourTrackerAnnounce;
+
+typedef struct HarbourTrackerResponse {
+    uint32_t interval_sec;
+    uint32_t min_interval_sec;
+    uint32_t seeders;
+    uint32_t leechers;
+    HarbourEndpointList peers;
+} HarbourTrackerResponse;
+
+typedef struct HarbourScrapeStats {
+    uint32_t seeders;
+    uint32_t leechers;
+    uint32_t completed;
+} HarbourScrapeStats;
+
+typedef struct HarbourScrapeList {
+    HarbourScrapeStats* items;
+    size_t len;
+    size_t cap;
+} HarbourScrapeList;
+
+HarbourFfiStatus harbour_rs_http_announce_url(HarbourFfiByteView base,
+    const HarbourTrackerAnnounce* req, HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_http_scrape_url(HarbourFfiByteView base,
+    const uint8_t hash[20], HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_http_tracker_parse(HarbourFfiByteView data,
+    HarbourTrackerResponse* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_http_scrape_parse(HarbourFfiByteView data,
+    const uint8_t hash[20], HarbourScrapeStats* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_udp_tracker_connect_request(uint32_t transaction, uint8_t out[16]);
+HarbourFfiStatus harbour_rs_udp_tracker_announce_request(uint64_t id, uint32_t transaction,
+    const HarbourTrackerAnnounce* req, uint8_t out[98]);
+HarbourFfiStatus harbour_rs_udp_tracker_scrape_request(uint64_t id, uint32_t transaction,
+    const uint8_t (*hashes)[20], size_t count, HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_udp_tracker_connect_parse(HarbourFfiByteView data,
+    uint32_t transaction, uint64_t* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_udp_tracker_announce_parse(HarbourFfiByteView data,
+    uint32_t transaction, bool ipv6, HarbourTrackerResponse* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_udp_tracker_scrape_parse(HarbourFfiByteView data,
+    uint32_t transaction, size_t count, HarbourScrapeList* out, HarbourFfiBytes* error);
+void harbour_rs_free_scrape_list(HarbourScrapeList list);
+
+typedef struct HarbourPieceLayer {
+    uint8_t root[32];
+    HarbourFfiBytes hashes;
+} HarbourPieceLayer;
+
+typedef struct HarbourTorrentFileEntry {
+    HarbourFfiBytesList path_parts;
+    uint64_t length;
+    uint64_t offset;
+    bool is_pad;
+    bool has_pieces_root;
+    uint8_t pieces_root[32];
+    uint32_t first_piece;
+} HarbourTorrentFileEntry;
+
+typedef struct HarbourTorrentMeta {
+    uint8_t version;
+    bool has_v1;
+    bool has_v2;
+    uint8_t info_hash_v1[20];
+    uint8_t info_hash_v2[32];
+    HarbourFfiBytes name;
+    uint32_t piece_length;
+    uint32_t total_pieces;
+    HarbourFfiBytes piece_hashes;
+    HarbourPieceLayer* piece_layers;
+    size_t piece_layers_len;
+    size_t piece_layers_cap;
+    uint64_t total_length;
+    HarbourTorrentFileEntry* files;
+    size_t files_len;
+    size_t files_cap;
+    HarbourFfiBytesList* tracker_tiers;
+    size_t tracker_tiers_len;
+    size_t tracker_tiers_cap;
+    HarbourFfiBytesList web_seeds;
+    bool is_private;
+    HarbourFfiBytes raw_info;
+} HarbourTorrentMeta;
+
+typedef struct HarbourByteViewList {
+    const HarbourFfiByteView* items;
+    size_t len;
+} HarbourByteViewList;
+
+typedef struct HarbourPieceLayerView {
+    uint8_t root[32];
+    HarbourFfiByteView hashes;
+} HarbourPieceLayerView;
+
+typedef struct HarbourTorrentExportInput {
+    HarbourFfiByteView raw_info;
+    const HarbourByteViewList* tracker_tiers;
+    size_t tracker_tiers_len;
+    const HarbourPieceLayerView* piece_layers;
+    size_t piece_layers_len;
+    HarbourByteViewList web_seeds;
+} HarbourTorrentExportInput;
+
+/* Optional native path key, invoked synchronously for v1/Hybrid path comparisons.
+ * Parts are borrowed only during the call. On success, `key` borrows caller-owned
+ * scratch valid until the next callback or the parse function returns. */
+typedef HarbourFfiStatus (*HarbourTorrentPathKey)(void* context, HarbourByteViewList parts,
+    HarbourFfiByteView* key);
+HarbourFfiStatus harbour_rs_torrent_parse_bytes(HarbourFfiByteView input,
+    HarbourTorrentPathKey path_key, void* context, HarbourTorrentMeta* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_torrent_parse_info(HarbourFfiByteView input,
+    HarbourTorrentPathKey path_key, void* context, HarbourTorrentMeta* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_torrent_export_bytes(const HarbourTorrentExportInput* input,
+    HarbourFfiByteView created_by, HarbourFfiBytes* out, HarbourFfiBytes* error);
+void harbour_rs_free_torrent_meta(HarbourTorrentMeta meta);
+
+typedef struct HarbourFileRename {
+    size_t index;
+    HarbourFfiBytes path;
+} HarbourFileRename;
+
+typedef struct HarbourResumeData {
+    uint8_t info_hash[20];
+    bool has_info_hash_v2;
+    uint8_t info_hash_v2[32];
+    HarbourFfiBytes name;
+    HarbourFfiBytes save_path;
+    size_t piece_count;
+    HarbourFfiBytes pieces;
+    HarbourFfiBytes file_priorities;
+    uint64_t uploaded_bytes;
+    uint64_t downloaded_bytes;
+    bool paused;
+    bool sequential;
+    HarbourFfiBytesList trackers;
+    int64_t added_unix_time;
+    int64_t completed_unix_time;
+    int64_t saved_unix_time;
+    HarbourFfiBytes category;
+    HarbourFfiBytesList tags;
+    uint32_t queue_position;
+    uint64_t seeding_seconds;
+    uint64_t download_limit_bps;
+    uint64_t upload_limit_bps;
+    HarbourFfiBytesList web_seeds;
+    double seed_ratio_override;
+    int32_t seed_time_override_minutes;
+    uint8_t completion_mode_override;
+    bool completion_pending;
+    HarbourFfiBytes final_save_path;
+    bool uses_incomplete_ext;
+    bool first_last_piece_priority;
+    bool super_seeding;
+    bool auto_tmm;
+    HarbourFileRename* file_renames;
+    size_t file_renames_len;
+    size_t file_renames_cap;
+    HarbourPieceLayer* piece_layers;
+    size_t piece_layers_len;
+    size_t piece_layers_cap;
+} HarbourResumeData;
+
+/* Encode borrows input; only a successful decode result is owned by Rust. */
+HarbourFfiStatus harbour_rs_resume_encode(const HarbourResumeData* input,
+    HarbourFfiBytes* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_resume_decode(HarbourFfiByteView input,
+    HarbourResumeData* out, HarbourFfiBytes* error);
+void harbour_rs_free_resume_data(HarbourResumeData resume);
+
+typedef struct HarbourExtendedHandshake {
+    uint8_t ut_metadata_id;
+    uint8_t ut_pex_id;
+    uint8_t ut_holepunch_id;
+    uint32_t metadata_size;
+    uint16_t listen_port;
+    HarbourFfiBytes client_version;
+    HarbourIpAddr your_ip;
+    bool has_your_ip;
+    uint32_t reqq;
+    bool upload_only;
+} HarbourExtendedHandshake;
+
+typedef struct HarbourMetadataMessage {
+    uint8_t kind;
+    uint32_t piece;
+    uint32_t total_size;
+    size_t payload_offset;
+} HarbourMetadataMessage;
+
+typedef struct HarbourPexMessage {
+    HarbourEndpointList added;
+    HarbourEndpointList dropped;
+} HarbourPexMessage;
+
+typedef struct HarbourHolepunchMessage {
+    uint8_t kind;
+    HarbourEndpoint endpoint;
+    uint32_t error;
+} HarbourHolepunchMessage;
+
+HarbourFfiStatus harbour_rs_ext_handshake_encode(const HarbourExtendedHandshake* input,
+    HarbourFfiByteView client, HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_ext_handshake_parse(HarbourFfiByteView input,
+    HarbourExtendedHandshake* out, HarbourFfiBytes* error);
+void harbour_rs_free_extended_handshake(HarbourExtendedHandshake value);
+HarbourFfiStatus harbour_rs_ext_metadata_encode(uint8_t kind, uint32_t piece, uint32_t total_size,
+    HarbourFfiByteView input, HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_ext_metadata_parse(HarbourFfiByteView input,
+    HarbourMetadataMessage* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_ext_pex_encode(const HarbourEndpoint* added, size_t added_len,
+    const HarbourEndpoint* dropped, size_t dropped_len, HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_ext_pex_parse(HarbourFfiByteView input,
+    HarbourPexMessage* out, HarbourFfiBytes* error);
+void harbour_rs_free_pex_message(HarbourPexMessage value);
+HarbourFfiStatus harbour_rs_ext_holepunch_encode(const HarbourHolepunchMessage* input,
+    HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_ext_holepunch_parse(HarbourFfiByteView input,
+    HarbourHolepunchMessage* out, HarbourFfiBytes* error);
+
+typedef struct HarbourSemVer {
+    uint32_t major, minor, patch;
+    HarbourFfiBytes prerelease;
+} HarbourSemVer;
+
+typedef struct HarbourGitHubReleaseInfo {
+    HarbourFfiBytes tag_name, version, name, html_url, body, installer_url, portable_url;
+    bool draft, prerelease;
+} HarbourGitHubReleaseInfo;
+
+typedef struct HarbourMarkdownSpan {
+    HarbourFfiBytes text;
+    uint8_t style;
+} HarbourMarkdownSpan;
+
+typedef struct HarbourMarkdownBlock {
+    uint8_t kind;
+    HarbourMarkdownSpan* spans;
+    size_t len, cap;
+} HarbourMarkdownBlock;
+
+typedef struct HarbourMarkdownBlockList {
+    HarbourMarkdownBlock* items;
+    size_t len, cap;
+} HarbourMarkdownBlockList;
+
+HarbourFfiStatus harbour_rs_semver_parse(HarbourFfiByteView text, bool* out_found,
+    HarbourSemVer* out);
+int32_t harbour_rs_semver_compare(const HarbourSemVer* a, const HarbourSemVer* b);
+bool harbour_rs_semver_is_update_available(HarbourFfiByteView current,
+    HarbourFfiByteView latest_tag);
+HarbourFfiStatus harbour_rs_github_release_parse(HarbourFfiByteView json,
+    HarbourFfiByteView default_url, HarbourGitHubReleaseInfo* out, HarbourFfiBytes* error);
+HarbourFfiStatus harbour_rs_release_notes_parse(HarbourFfiByteView markdown,
+    HarbourMarkdownBlockList* out);
+void harbour_rs_free_semver(HarbourSemVer result);
+void harbour_rs_free_github_release_info(HarbourGitHubReleaseInfo result);
+void harbour_rs_free_markdown_blocks(HarbourMarkdownBlockList result);
+HarbourFfiStatus harbour_rs_peer_decode_client_name(const uint8_t peer_id[20],
+    HarbourFfiByteView ext_client_version, HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_ipc_encode_args(const HarbourFfiByteView* args, size_t args_len,
+    size_t max_bytes, HarbourFfiBytes* out);
+HarbourFfiStatus harbour_rs_ipc_decode_args(HarbourFfiByteView payload, size_t max_bytes,
+    HarbourFfiBytesList* out);
 
 #ifdef __cplusplus
 }

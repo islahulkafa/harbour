@@ -11,30 +11,12 @@
 #include "platform/poller.hpp"
 #include "platform/socket.hpp"
 #include "tracker/http_client.hpp"
+#include "tracker/tracker_ffi.hpp"
 #include "tracker/url.hpp"
 
 namespace harbour {
 
 namespace {
-
-constexpr std::uint64_t kUdpProtocolId = 0x41727101980ULL;
-
-constexpr void WriteBe32(std::byte* p, std::uint32_t v) noexcept {
-    p[0] = static_cast<std::byte>((v >> 24U) & 0xFFU);
-    p[1] = static_cast<std::byte>((v >> 16U) & 0xFFU);
-    p[2] = static_cast<std::byte>((v >> 8U) & 0xFFU);
-    p[3] = static_cast<std::byte>(v & 0xFFU);
-}
-
-constexpr void WriteBe64(std::byte* p, std::uint64_t v) noexcept {
-    WriteBe32(p, static_cast<std::uint32_t>(v >> 32U));
-    WriteBe32(p + 4, static_cast<std::uint32_t>(v & 0xFFFFFFFFU));
-}
-
-constexpr void WriteBe16(std::byte* p, std::uint16_t v) noexcept {
-    p[0] = static_cast<std::byte>((v >> 8U) & 0xFFU);
-    p[1] = static_cast<std::byte>(v & 0xFFU);
-}
 
 [[nodiscard]] constexpr std::uint32_t ReadBe32(const std::byte* p) noexcept {
     return (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[0])) << 24U) |
@@ -43,179 +25,88 @@ constexpr void WriteBe16(std::byte* p, std::uint16_t v) noexcept {
            static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(p[3]));
 }
 
-[[nodiscard]] constexpr std::uint64_t ReadBe64(const std::byte* p) noexcept {
-    return (static_cast<std::uint64_t>(ReadBe32(p)) << 32ULL) | ReadBe32(p + 4);
-}
-
-[[nodiscard]] constexpr std::uint16_t ReadBe16(const std::byte* p) noexcept {
-    return static_cast<std::uint16_t>(
-        (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[0])) << 8U) |
-        static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(p[1])));
-}
-
 [[nodiscard]] std::uint32_t RandomTxId() noexcept {
     std::array<std::byte, 4> buf{};
     (void)FillRandomBytes(buf);
     return ReadBe32(buf.data());
 }
 
-[[nodiscard]] std::uint32_t UdpEventCode(TrackerEvent ev) noexcept {
-    switch (ev) {
-    case TrackerEvent::None:
-        return 0U;
-    case TrackerEvent::Completed:
-        return 1U;
-    case TrackerEvent::Started:
-        return 2U;
-    case TrackerEvent::Stopped:
-        return 3U;
-    }
-    return 0U;
-}
-
 } // namespace
 
 std::array<std::byte, 16>
 UdpTrackerCodec::BuildConnectRequest(std::uint32_t transaction_id) noexcept {
-    std::array<std::byte, 16> pkt{};
-    WriteBe64(pkt.data(), kUdpProtocolId);
-    WriteBe32(pkt.data() + 8, 0U);
-    WriteBe32(pkt.data() + 12, transaction_id);
-    return pkt;
+    std::array<std::byte, 16> packet{};
+    (void)harbour_rs_udp_tracker_connect_request(transaction_id,
+                                                 reinterpret_cast<std::uint8_t*>(packet.data()));
+    return packet;
 }
 
 Result<std::uint64_t> UdpTrackerCodec::ParseConnectResponse(std::span<const std::byte> data,
                                                             std::uint32_t expected_transaction_id) {
-    if (data.size() < 16U) {
-        return MakeError(ErrorCode::ParseError, "UDP tracker connect response too short");
+    std::uint64_t out = 0;
+    ffi::ScopedFfiBytes error;
+    const auto status = harbour_rs_udp_tracker_connect_parse(
+        tracker_ffi::ByteView(data), expected_transaction_id, &out, &error.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, error);
     }
-    const std::uint32_t action = ReadBe32(data.data());
-    const std::uint32_t tx_id = ReadBe32(data.data() + 4);
-    if (tx_id != expected_transaction_id) {
-        return MakeError(ErrorCode::ProtocolError, "UDP tracker transaction_id mismatch");
-    }
-    if (action == 3U) {
-        const std::string msg(reinterpret_cast<const char*>(data.data() + 8), data.size() - 8U);
-        return MakeError(ErrorCode::ProtocolError, std::format("UDP tracker error: {}", msg));
-    }
-    if (action != 0U) {
-        return MakeError(ErrorCode::ProtocolError, "Invalid UDP tracker connect action");
-    }
-    return ReadBe64(data.data() + 8);
+    return out;
 }
 
 std::array<std::byte, 98>
 UdpTrackerCodec::BuildAnnounceRequest(std::uint64_t connection_id, std::uint32_t transaction_id,
                                       const TrackerAnnounceRequest& req) noexcept {
-    std::array<std::byte, 98> pkt{};
-    WriteBe64(pkt.data(), connection_id);
-    WriteBe32(pkt.data() + 8, 1U); // announce
-    WriteBe32(pkt.data() + 12, transaction_id);
-    std::memcpy(pkt.data() + 16, req.info_hash.data(), 20U);
-    std::memcpy(pkt.data() + 36, req.peer_id.data(), 20U);
-    WriteBe64(pkt.data() + 56, req.downloaded);
-    WriteBe64(pkt.data() + 64, req.left);
-    WriteBe64(pkt.data() + 72, req.uploaded);
-    WriteBe32(pkt.data() + 80, UdpEventCode(req.event));
-    WriteBe32(pkt.data() + 84, 0U);          // IP address 0 = default
-    WriteBe32(pkt.data() + 88, 0x48425255U); // key
-    WriteBe32(pkt.data() + 92, req.numwant);
-    WriteBe16(pkt.data() + 96, req.port);
-    return pkt;
+    const auto wire = tracker_ffi::ToFfi(req);
+    std::array<std::byte, 98> packet{};
+    (void)harbour_rs_udp_tracker_announce_request(connection_id, transaction_id, &wire,
+                                                  reinterpret_cast<std::uint8_t*>(packet.data()));
+    return packet;
 }
 
 Result<TrackerResponse>
 UdpTrackerCodec::ParseAnnounceResponse(std::span<const std::byte> data,
                                        std::uint32_t expected_transaction_id, bool ipv6) {
-    if (data.size() < 8U) {
-        return MakeError(ErrorCode::ParseError, "UDP tracker response too short");
+    HarbourTrackerResponse response{};
+    ffi::ScopedFfiBytes error;
+    const auto status = harbour_rs_udp_tracker_announce_parse(
+        tracker_ffi::ByteView(data), expected_transaction_id, ipv6, &response, &error.raw);
+    const ffi::ScopedEndpointList peers(response.peers);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, error);
     }
-    const std::uint32_t action = ReadBe32(data.data());
-    const std::uint32_t tx_id = ReadBe32(data.data() + 4);
-    if (tx_id != expected_transaction_id) {
-        return MakeError(ErrorCode::ProtocolError, "UDP tracker announce transaction_id mismatch");
-    }
-    if (action == 3U) {
-        const std::string msg(reinterpret_cast<const char*>(data.data() + 8), data.size() - 8U);
-        return MakeError(ErrorCode::ProtocolError, std::format("UDP tracker error: {}", msg));
-    }
-    if (action != 1U || data.size() < 20U) {
-        return MakeError(ErrorCode::ParseError, "Invalid UDP tracker announce response");
-    }
-
-    TrackerResponse resp;
-    resp.interval_sec = std::max<std::uint32_t>(1U, ReadBe32(data.data() + 8));
-    resp.leechers = ReadBe32(data.data() + 12);
-    resp.seeders = ReadBe32(data.data() + 16);
-
-    if (ipv6) {
-        for (std::size_t off = 20U; off + 18U <= data.size(); off += 18U) {
-            IpAddress::V6Bytes ip{};
-            std::memcpy(ip.data(), data.data() + off, 16U);
-            const std::uint16_t port = ReadBe16(data.data() + off + 16U);
-            if (port != 0U) {
-                resp.peers.push_back(Endpoint{IpAddress(ip), port});
-            }
-        }
-    } else {
-        for (std::size_t off = 20U; off + 6U <= data.size(); off += 6U) {
-            IpAddress::V4Bytes ip{std::to_integer<std::uint8_t>(data[off]),
-                                  std::to_integer<std::uint8_t>(data[off + 1U]),
-                                  std::to_integer<std::uint8_t>(data[off + 2U]),
-                                  std::to_integer<std::uint8_t>(data[off + 3U])};
-            const std::uint16_t port = ReadBe16(data.data() + off + 4U);
-            if (port != 0U) {
-                resp.peers.push_back(Endpoint{IpAddress(ip), port});
-            }
-        }
-    }
-    return resp;
+    return tracker_ffi::FromFfi(response);
 }
 
 std::vector<std::byte> UdpTrackerCodec::BuildScrapeRequest(std::uint64_t connection_id,
                                                            std::uint32_t transaction_id,
                                                            std::span<const InfoHash> info_hashes) {
-    std::vector<std::byte> pkt(16U + info_hashes.size() * 20U);
-    WriteBe64(pkt.data(), connection_id);
-    WriteBe32(pkt.data() + 8, 2U); // scrape
-    WriteBe32(pkt.data() + 12, transaction_id);
-    for (std::size_t i = 0; i < info_hashes.size(); ++i) {
-        std::memcpy(pkt.data() + 16U + i * 20U, info_hashes[i].data(), 20U);
+    static_assert(sizeof(InfoHash) == 20U);
+    ffi::ScopedFfiBytes out;
+    const auto* wire = reinterpret_cast<const std::uint8_t (*)[20]>(info_hashes.data());
+    if (harbour_rs_udp_tracker_scrape_request(connection_id, transaction_id, wire,
+                                              info_hashes.size(), &out.raw) != HARBOUR_FFI_OK) {
+        return {};
     }
-    return pkt;
+    return out.ToVector();
 }
 
 Result<std::vector<TrackerScrapeStats>>
 UdpTrackerCodec::ParseScrapeResponse(std::span<const std::byte> data,
                                      std::uint32_t expected_transaction_id,
                                      std::size_t expected_count) {
-    if (data.size() < 8U) {
-        return MakeError(ErrorCode::ProtocolError, "UDP tracker scrape response too short");
+    ffi::ScopedFfiHandle<HarbourScrapeList, harbour_rs_free_scrape_list> out;
+    ffi::ScopedFfiBytes error;
+    const auto status = harbour_rs_udp_tracker_scrape_parse(
+        tracker_ffi::ByteView(data), expected_transaction_id, expected_count, &out.raw, &error.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, error);
     }
-    const std::uint32_t action = ReadBe32(data.data());
-    const std::uint32_t tx_id = ReadBe32(data.data() + 4);
-    if (tx_id != expected_transaction_id) {
-        return MakeError(ErrorCode::ProtocolError, "UDP tracker scrape transaction_id mismatch");
+    std::vector<TrackerScrapeStats> result;
+    result.reserve(out.raw.len);
+    for (std::size_t i = 0; i < out.raw.len; ++i) {
+        result.push_back(tracker_ffi::FromFfi(out.raw.items[i]));
     }
-    if (action == 3U) {
-        const std::string msg(reinterpret_cast<const char*>(data.data() + 8), data.size() - 8U);
-        return MakeError(ErrorCode::ProtocolError, std::format("UDP tracker error: {}", msg));
-    }
-    if (action != 2U || data.size() < 8U + expected_count * 12U) {
-        return MakeError(ErrorCode::ProtocolError, "Invalid UDP tracker scrape response");
-    }
-
-    std::vector<TrackerScrapeStats> out;
-    out.reserve(expected_count);
-    for (std::size_t i = 0; i < expected_count; ++i) {
-        const std::size_t off = 8U + i * 12U;
-        TrackerScrapeStats stats;
-        stats.seeders = ReadBe32(data.data() + off);
-        stats.completed = ReadBe32(data.data() + off + 4U);
-        stats.leechers = ReadBe32(data.data() + off + 8U);
-        out.push_back(stats);
-    }
-    return out;
+    return result;
 }
 
 namespace {

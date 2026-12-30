@@ -4,7 +4,9 @@
 #include <cstdint>
 #include <cstring>
 #include <source_location>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "crypto/error.hpp"
@@ -119,6 +121,23 @@ struct ScopedBencodeResult {
     return out;
 }
 
+[[nodiscard]] inline HarbourFfiByteView FfiByteView(std::span<const std::byte> bytes) noexcept {
+    return {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()};
+}
+
+[[nodiscard]] inline HarbourFfiByteView FfiByteView(std::string_view bytes) noexcept {
+    return FfiByteView(std::as_bytes(std::span(bytes)));
+}
+
+template <typename Hash>
+[[nodiscard]] std::vector<Hash> FfiFlatHashes(const HarbourFfiBytes& bytes) {
+    std::vector<Hash> hashes(bytes.len / sizeof(Hash));
+    if (!hashes.empty()) {
+        std::memcpy(hashes.data(), bytes.data, hashes.size() * sizeof(Hash));
+    }
+    return hashes;
+}
+
 template <typename T, void (*FreeFn)(T)>
 struct ScopedFfiHandle {
     T raw{};
@@ -140,6 +159,16 @@ struct ScopedFfiHandle {
     }
 };
 
+using ScopedBytesList = ScopedFfiHandle<HarbourFfiBytesList, harbour_rs_free_bytes_list>;
+using ScopedSemVer = ScopedFfiHandle<HarbourSemVer, harbour_rs_free_semver>;
+using ScopedGitHubReleaseInfo =
+    ScopedFfiHandle<HarbourGitHubReleaseInfo, harbour_rs_free_github_release_info>;
+using ScopedMarkdownBlockList =
+    ScopedFfiHandle<HarbourMarkdownBlockList, harbour_rs_free_markdown_blocks>;
+using ScopedEndpointList = ScopedFfiHandle<HarbourEndpointList, harbour_rs_free_endpoint_list>;
+using ScopedKeyValue = ScopedFfiHandle<HarbourKeyValue, harbour_rs_free_key_value>;
+using ScopedTorrentMeta = ScopedFfiHandle<HarbourTorrentMeta, harbour_rs_free_torrent_meta>;
+using ScopedResumeData = ScopedFfiHandle<HarbourResumeData, harbour_rs_free_resume_data>;
 using ScopedWireMessage = ScopedFfiHandle<HarbourWireMessage, harbour_rs_free_wire_message>;
 using ScopedKrpcMessage = ScopedFfiHandle<HarbourKrpcMessage, harbour_rs_free_krpc_message>;
 using ScopedParsedUrl = ScopedFfiHandle<HarbourParsedUrl, harbour_rs_free_parsed_url>;
@@ -161,6 +190,12 @@ using ScopedTorznabCaps = ScopedFfiHandle<HarbourTorznabCaps, harbour_rs_free_to
         return ErrorCode::ProtocolError;
     case HARBOUR_FFI_HASH_MISMATCH:
         return ErrorCode::HashMismatch;
+    case HARBOUR_FFI_NETWORK_ERROR:
+        return ErrorCode::NetworkError;
+    case HARBOUR_FFI_NOT_FOUND:
+        return ErrorCode::NotFound;
+    case HARBOUR_FFI_PERMISSION_DENIED:
+        return ErrorCode::PermissionDenied;
     case HARBOUR_FFI_INTERNAL_FAULT:
     case HARBOUR_FFI_OK:
     default:

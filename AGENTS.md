@@ -10,14 +10,14 @@
 
 | Path | Responsibility |
 | :--- | :--- |
-| `rust/crates/harbour_core_rs/` | Pure safe Rust (`#![forbid(unsafe_code)]`) inflate, canonical bencode, SHA-1/SHA-256, BEP 52 Merkle trees, RC4, BigUint |
+| `rust/crates/harbour_core_rs/` | Pure safe Rust (`#![forbid(unsafe_code)]`): bencode, compression and crypto primitives; torrent metadata, magnets and fast-resume codecs; peer, extension, uTP, KRPC, tracker, HTTP, proxy and LAN codecs; URL, IP filter, RSS and Torznab parsers; peer client IDs, GitHub release metadata and notes, and single-instance IPC framing |
 | `rust/crates/harbour_ffi/`, `rust/include/harbour_ffi.h` | Panic-safe `extern "C"` staticlib (`harbour_rs`) linked into `harbour_core` |
 | `src/bencode/`, `src/crypto/`, `src/core/inflate.*` | Drop-in C++23 wrappers delegating to `harbour_rs` via `src/core/rust_ffi.hpp` |
-| `src/torrent/`, `src/storage/` | Metadata/magnet/resume codecs, piece mapping, pad skipping, `DiskManager` |
-| `src/net/`, `src/peer/`, `src/dht/`, `src/tracker/` | Sockets, uTP/TCP, peer wire codec, DHT, HTTP/UDP trackers |
+| `src/torrent/`, `src/storage/` | C++ metadata/magnet/resume interfaces, native path handling, torrent creation, piece mapping, pad skipping, `DiskManager` |
+| `src/net/`, `src/peer/`, `src/dht/`, `src/tracker/` | Socket and DNS I/O, uTP/TCP and proxy transports, peer and DHT state, HTTP/UDP tracker orchestration, Rust codec adapters |
 | `src/swarm/`, `src/session/` | Piece picker, choker, rate limiter, `Session`, `SessionSettings`, RSS and Torznab |
 | `src/ui/` (`layout/`, `platform/`, `widgets/`, `dialogs/`), `src/cli/` | Win32 + D3D12 + Skia + Yoga desktop UI (`harbour`), local CLI (`harbour_cli`) |
-| `tests/unit/`, `tests/integration/` | Unit tests (`177`) and integration tests (`38`) |
+| `tests/unit/`, `tests/integration/`, `tests/fuzz/` | C++ unit and integration tests plus offline libFuzzer harnesses and seed corpora |
 
 ## Key Commands
 - Bootstrap Skia (one-time): `./scripts/bootstrap-skia.ps1`

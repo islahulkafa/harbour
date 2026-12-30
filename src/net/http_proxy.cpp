@@ -1,10 +1,8 @@
 #include "net/http_proxy.hpp"
 
 #include <array>
-#include <charconv>
-#include <cstring>
-#include <format>
 
+#include "core/rust_ffi.hpp"
 #include "platform/endpoint.hpp"
 #include "platform/poller.hpp"
 
@@ -71,98 +69,36 @@ namespace {
 } // namespace
 
 std::string Base64Encode(std::span<const std::byte> data) {
-    static constexpr std::string_view kAlphabet =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve(((data.size() + 2U) / 3U) * 4U);
-    for (std::size_t i = 0; i < data.size(); i += 3U) {
-        const std::uint32_t b0 = static_cast<std::uint8_t>(data[i]);
-        const std::uint32_t b1 =
-            (i + 1U < data.size()) ? static_cast<std::uint8_t>(data[i + 1U]) : 0U;
-        const std::uint32_t b2 =
-            (i + 2U < data.size()) ? static_cast<std::uint8_t>(data[i + 2U]) : 0U;
-        const std::uint32_t triple = (b0 << 16U) | (b1 << 8U) | b2;
-        out.push_back(kAlphabet[(triple >> 18U) & 0x3FU]);
-        out.push_back(kAlphabet[(triple >> 12U) & 0x3FU]);
-        out.push_back((i + 1U < data.size()) ? kAlphabet[(triple >> 6U) & 0x3FU] : '=');
-        out.push_back((i + 2U < data.size()) ? kAlphabet[triple & 0x3FU] : '=');
+    ffi::ScopedFfiBytes out;
+    if (harbour_rs_proxy_base64_encode(ffi::FfiByteView(data), &out.raw) != HARBOUR_FFI_OK) {
+        return {};
     }
-    return out;
+    return out.ToString();
 }
 
 Result<std::vector<std::byte>> EncodeHttpConnectRequest(std::string_view target_host,
                                                         std::uint16_t target_port,
                                                         std::string_view username,
                                                         std::string_view password) {
-    if (target_host.empty() || target_port == 0U) {
-        return MakeError(ErrorCode::InvalidArgument, "HTTP CONNECT target host/port invalid");
+    ffi::ScopedFfiBytes out;
+    ffi::ScopedFfiBytes error;
+    const auto status = harbour_rs_http_connect_encode(
+        ffi::FfiByteView(target_host), target_port, ffi::FfiByteView(username),
+        ffi::FfiByteView(password), &out.raw, &error.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, error);
     }
-    if (target_host.find('\r') != std::string_view::npos ||
-        target_host.find('\n') != std::string_view::npos ||
-        username.find('\r') != std::string_view::npos ||
-        username.find('\n') != std::string_view::npos ||
-        password.find('\r') != std::string_view::npos ||
-        password.find('\n') != std::string_view::npos) {
-        return MakeError(ErrorCode::InvalidArgument, "HTTP CONNECT header contains CR/LF");
-    }
-
-    const bool is_ipv6_literal =
-        target_host.find(':') != std::string_view::npos && target_host.front() != '[';
-    const std::string authority = is_ipv6_literal ? std::format("[{}]:{}", target_host, target_port)
-                                                  : std::format("{}:{}", target_host, target_port);
-
-    std::string req = std::format("CONNECT {} HTTP/1.1\r\nHost: {}\r\n", authority, authority);
-    if (!username.empty() || !password.empty()) {
-        const std::string creds = std::format("{}:{}", username, password);
-        const std::string encoded =
-            Base64Encode(std::as_bytes(std::span<const char>(creds.data(), creds.size())));
-        req += std::format("Proxy-Authorization: Basic {}\r\n", encoded);
-    }
-    req += "\r\n";
-
-    std::vector<std::byte> out(req.size());
-    std::memcpy(out.data(), req.data(), req.size());
-    return out;
+    return out.ToVector();
 }
 
 Result<std::optional<std::size_t>> ParseHttpConnectResponse(std::span<const std::byte> data) {
-    const std::string_view text(reinterpret_cast<const char*>(data.data()), data.size());
-    const std::size_t header_end = text.find("\r\n\r\n");
-    if (header_end == std::string_view::npos) {
-        if (text.size() > 16384U) {
-            return MakeError(ErrorCode::ProtocolError, "HTTP CONNECT response headers too large");
-        }
-        return std::optional<std::size_t>{std::nullopt};
+    std::size_t consumed{};
+    ffi::ScopedFfiBytes error;
+    const auto status = harbour_rs_http_connect_parse(ffi::FfiByteView(data), &consumed, &error.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, error);
     }
-
-    const std::size_t line_end = text.find("\r\n");
-    const std::string_view status_line = text.substr(0, line_end);
-    if (!status_line.starts_with("HTTP/1.")) {
-        return MakeError(ErrorCode::ProtocolError, "Invalid HTTP CONNECT status line");
-    }
-    const std::size_t sp1 = status_line.find(' ');
-    if (sp1 == std::string_view::npos) {
-        return MakeError(ErrorCode::ProtocolError, "Malformed HTTP CONNECT status line");
-    }
-    std::size_t code_start = sp1 + 1U;
-    while (code_start < status_line.size() && status_line[code_start] == ' ') {
-        ++code_start;
-    }
-    int status_code = 0;
-    const auto [ptr, ec] = std::from_chars(status_line.data() + code_start,
-                                           status_line.data() + status_line.size(), status_code);
-    if (ec != std::errc{} || ptr == status_line.data() + code_start) {
-        return MakeError(ErrorCode::ProtocolError, "Invalid HTTP CONNECT status code");
-    }
-    if (status_code == 407) {
-        return MakeError(ErrorCode::PermissionDenied, "HTTP proxy authentication required (407)");
-    }
-    if (status_code < 200 || status_code >= 300) {
-        return MakeError(ErrorCode::NetworkError,
-                         std::format("HTTP CONNECT failed with status {}", status_code));
-    }
-
-    return std::optional<std::size_t>{header_end + 4U};
+    return consumed == 0U ? std::optional<std::size_t>{} : std::optional{consumed};
 }
 
 Result<NativeSocket> HttpProxyConnectBlocking(const ProxySettings& proxy,

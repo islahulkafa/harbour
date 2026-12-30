@@ -3,6 +3,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
+#include <string_view>
 #include <vector>
 
 #include "bencode/bencode.hpp"
@@ -130,6 +132,23 @@ TEST(ExtensionProtocolTest, EncodesAndParsesBep55HolepunchMessages) {
     auto bad_addr = v4_raw;
     bad_addr[1] = std::byte{2};
     EXPECT_FALSE(harbour::ParseHolepunchMessage(bad_addr).has_value());
+}
+
+TEST(ExtensionProtocolTest, PreservesMetadataBytesAfterBencodePrefix) {
+    constexpr std::string_view prefix = "d8:msg_typei1e5:piecei2e10:total_sizei32771ee";
+    constexpr std::array payload{std::byte{0}, std::byte{'e'}, std::byte{0xff}};
+    const auto prefix_bytes = std::as_bytes(std::span(prefix));
+    std::vector<std::byte> packet(prefix_bytes.begin(), prefix_bytes.end());
+    packet.insert(packet.end(), payload.begin(), payload.end());
+
+    const auto parsed = harbour::ParseMetadataMessage(packet);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(parsed->type, harbour::MetadataMsgType::Data);
+    EXPECT_EQ(parsed->piece, 2U);
+    EXPECT_EQ(parsed->total_size, 32771U);
+    EXPECT_EQ(parsed->data, (std::vector<std::byte>{payload.begin(), payload.end()}));
+
+    EXPECT_EQ(harbour::EncodeMetadataData(2U, 32771U, payload), packet);
 }
 
 TEST(PeerClientIdTest, DecodesBep10AzureusShadowAndMainlineIds) {

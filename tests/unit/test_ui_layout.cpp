@@ -374,6 +374,15 @@ TEST(UiIpcCodecTest, RoundTripsEmptyAndSpecialCharacterArgs) {
         harbour::DecodeIpcArgs(std::string_view(encoded).substr(0, encoded.size() - 3U)).empty());
 }
 
+TEST(UiIpcCodecTest, EncodesOnlyWholeArgumentsAndRejectsTrailingBytes) {
+    const std::vector<std::string> args{"open", std::string(harbour::kMaxIpcPayloadBytes, 'a')};
+    auto encoded = harbour::EncodeIpcArgs(args);
+    EXPECT_EQ(encoded, std::string("\x01\0\0\0\x04\0\0\0open", 12));
+    EXPECT_EQ(harbour::DecodeIpcArgs(encoded), (std::vector<std::string>{"open"}));
+    encoded.push_back('\0');
+    EXPECT_TRUE(harbour::DecodeIpcArgs(encoded).empty());
+}
+
 TEST(SettingsTest, RoundTripsThemeModeAndCloseToTrayAndLegacyDarkTheme) {
     harbour::SessionSettings cfg;
     cfg.theme_mode = harbour::ThemeMode::Light;
@@ -1163,6 +1172,15 @@ TEST(UpdateCheckerTest, ParsesSemVerComparesAndParsesGitHubReleaseJson) {
     EXPECT_EQ(md[3].spans[2], (harbour::MarkdownSpan{"BEP 52", harbour::MarkdownSpanStyle::Code}));
     EXPECT_EQ(md[3].spans[3],
               (harbour::MarkdownSpan{" and Docs.", harbour::MarkdownSpanStyle::Normal}));
+}
+
+TEST(UpdateCheckerTest, DecodesSurrogatePairsAndRejectsMalformedReleaseDocuments) {
+    const auto release = harbour::ParseGitHubReleaseJson(
+        R"({"tag_name":"v1.2.3","body":"\ud83d\ude80"})");
+    ASSERT_TRUE(release.has_value());
+    EXPECT_EQ(release->body, "\xF0\x9F\x9A\x80");
+    EXPECT_FALSE(harbour::ParseGitHubReleaseJson(R"({"tag_name":"v1.2.3"} extra)"));
+    EXPECT_FALSE(harbour::ParseGitHubReleaseJson(R"({"tag_name":"v1.2.3","assets":[null]})"));
 }
 
 TEST(UiLayoutTest, IsTrackerErrorStatusTreatsSkippedAsNeutral) {

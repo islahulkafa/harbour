@@ -1,9 +1,8 @@
 #include "peer/extension_protocol.hpp"
 
 #include <algorithm>
-#include <cstring>
 
-#include "bencode/bencode.hpp"
+#include "core/rust_ffi.hpp"
 #include "core/version.hpp"
 #include "crypto/sha1.hpp"
 
@@ -13,31 +12,59 @@ namespace {
 
 constexpr std::uint32_t kMaxMetadataBytes = 16U * 1024U * 1024U;
 
-void ParseCompactV4List(std::string_view raw, std::vector<Endpoint>& out) {
-    for (std::size_t i = 0; i + 6U <= raw.size(); i += 6U) {
-        IpAddress::V4Bytes ip{
-            static_cast<std::uint8_t>(raw[i]), static_cast<std::uint8_t>(raw[i + 1U]),
-            static_cast<std::uint8_t>(raw[i + 2U]), static_cast<std::uint8_t>(raw[i + 3U])};
-        const auto port = static_cast<std::uint16_t>(
-            (static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 4U])) << 8U) |
-            static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 5U])));
-        if (port != 0U) {
-            out.push_back(Endpoint{IpAddress(ip), port});
-        }
-    }
+HarbourFfiByteView ByteView(std::span<const std::byte> data) noexcept {
+    return {reinterpret_cast<const std::uint8_t*>(data.data()), data.size()};
 }
 
-void ParseCompactV6List(std::string_view raw, std::vector<Endpoint>& out) {
-    for (std::size_t i = 0; i + 18U <= raw.size(); i += 18U) {
-        IpAddress::V6Bytes ip{};
-        std::memcpy(ip.data(), raw.data() + i, 16U);
-        const auto port = static_cast<std::uint16_t>(
-            (static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 16U])) << 8U) |
-            static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[i + 17U])));
-        if (port != 0U) {
-            out.push_back(Endpoint{IpAddress(ip), port});
-        }
+HarbourIpAddr ToFfiIp(const IpAddress& ip) {
+    HarbourIpAddr result{};
+    result.is_v6 = ip.IsV6();
+    if (ip.IsV6()) {
+        std::ranges::copy(ip.AsV6(), result.bytes);
+    } else {
+        std::ranges::copy(ip.AsV4(), result.bytes);
     }
+    return result;
+}
+
+IpAddress FromFfiIp(const HarbourIpAddr& ip) {
+    if (ip.is_v6) {
+        IpAddress::V6Bytes bytes{};
+        std::copy_n(ip.bytes, bytes.size(), bytes.begin());
+        return IpAddress(bytes);
+    }
+    IpAddress::V4Bytes bytes{};
+    std::copy_n(ip.bytes, bytes.size(), bytes.begin());
+    return IpAddress(bytes);
+}
+
+std::vector<HarbourEndpoint> ToFfiEndpoints(std::span<const Endpoint> endpoints) {
+    std::vector<HarbourEndpoint> result;
+    result.reserve(endpoints.size());
+    for (const auto& ep : endpoints) {
+        result.push_back({ToFfiIp(ep.ip), ep.port});
+    }
+    return result;
+}
+
+std::vector<Endpoint> FromFfiEndpoints(const HarbourEndpointList& endpoints) {
+    std::vector<Endpoint> result;
+    result.reserve(endpoints.len);
+    for (std::size_t i = 0; i < endpoints.len; ++i) {
+        const auto& ep = endpoints.items[i];
+        result.push_back({FromFfiIp(ep.ip), ep.port});
+    }
+    return result;
+}
+
+std::vector<std::byte> EncodeMetadata(MetadataMsgType type, std::uint32_t piece,
+                                      std::uint32_t total_size, std::span<const std::byte> data) {
+    ffi::ScopedFfiBytes out;
+    if (harbour_rs_ext_metadata_encode(static_cast<std::uint8_t>(type), piece, total_size,
+                                       ByteView(data), &out.raw) != HARBOUR_FFI_OK) {
+        return {};
+    }
+    return out.ToVector();
 }
 
 } // namespace
@@ -47,175 +74,82 @@ std::vector<std::byte> EncodeExtendedHandshake(std::uint16_t listen_port,
                                                bool enable_pex, bool enable_holepunch,
                                                std::optional<IpAddress> your_ip, std::uint32_t reqq,
                                                bool upload_only, bool anonymous_mode) {
-    BencodeDict m;
-    m.emplace("ut_metadata", BencodeValue{static_cast<std::int64_t>(kLocalUtMetadataId)});
-    if (!is_private && enable_pex) {
-        m.emplace("ut_pex", BencodeValue{static_cast<std::int64_t>(kLocalUtPexId)});
+    HarbourExtendedHandshake input{};
+    input.ut_metadata_id = kLocalUtMetadataId;
+    input.ut_pex_id = !is_private && enable_pex ? kLocalUtPexId : 0U;
+    input.ut_holepunch_id = !is_private && enable_holepunch ? kLocalUtHolepunchId : 0U;
+    input.metadata_size = metadata_size;
+    input.listen_port = anonymous_mode ? 0U : listen_port;
+    if (your_ip) {
+        input.your_ip = ToFfiIp(*your_ip);
+        input.has_your_ip = true;
     }
-    if (!is_private && enable_holepunch) {
-        m.emplace("ut_holepunch", BencodeValue{static_cast<std::int64_t>(kLocalUtHolepunchId)});
+    input.reqq = reqq;
+    input.upload_only = upload_only;
+    const auto client = anonymous_mode ? std::string{} : "Harbour " + std::string(CoreVersion());
+    ffi::ScopedFfiBytes out;
+    if (harbour_rs_ext_handshake_encode(&input, ByteView(std::as_bytes(std::span(client))),
+                                        &out.raw) != HARBOUR_FFI_OK) {
+        return {};
     }
-
-    BencodeDict root;
-    root.emplace("m", BencodeValue{std::move(m)});
-    if (metadata_size > 0U) {
-        root.emplace("metadata_size", BencodeValue{static_cast<std::int64_t>(metadata_size)});
-    }
-    if (!anonymous_mode && listen_port > 0U) {
-        root.emplace("p", BencodeValue{static_cast<std::int64_t>(listen_port)});
-    }
-    if (reqq > 0U) {
-        root.emplace("reqq", BencodeValue{static_cast<std::int64_t>(reqq)});
-    }
-    if (upload_only) {
-        root.emplace("upload_only", BencodeValue{std::int64_t{1}});
-    }
-    if (your_ip.has_value()) {
-        if (your_ip->IsV4()) {
-            const auto& v4 = your_ip->AsV4();
-            root.emplace("yourip",
-                         BencodeValue{std::string(reinterpret_cast<const char*>(v4.data()), 4U)});
-        } else {
-            const auto& v6 = your_ip->AsV6();
-            root.emplace("yourip",
-                         BencodeValue{std::string(reinterpret_cast<const char*>(v6.data()), 16U)});
-        }
-    }
-    if (!anonymous_mode) {
-        root.emplace("v", BencodeValue{std::string("Harbour ") + std::string(CoreVersion())});
-    }
-    return EncodeBencode(BencodeValue{std::move(root)});
+    return out.ToVector();
 }
 
 Result<ExtendedHandshake> ParseExtendedHandshake(std::span<const std::byte> payload) {
-    auto decoded = DecodeBencode(payload);
-    if (!decoded) {
-        return std::unexpected(decoded.error());
+    ffi::ScopedFfiHandle<HarbourExtendedHandshake, harbour_rs_free_extended_handshake> out;
+    ffi::ScopedFfiBytes error;
+    const auto status = harbour_rs_ext_handshake_parse(ByteView(payload), &out.raw, &error.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, error);
     }
-    const auto* dict = decoded->AsDict();
-    if (dict == nullptr) {
-        return MakeError(ErrorCode::ParseError, "Extended handshake is not a dictionary");
+    const auto optional_id = [](std::uint8_t id) -> std::optional<std::uint8_t> {
+        return id == 0U ? std::nullopt : std::optional{id};
+    };
+    ExtendedHandshake result;
+    result.ut_metadata_id = optional_id(out.raw.ut_metadata_id);
+    result.ut_pex_id = optional_id(out.raw.ut_pex_id);
+    result.ut_holepunch_id = optional_id(out.raw.ut_holepunch_id);
+    result.metadata_size = out.raw.metadata_size;
+    result.listen_port = out.raw.listen_port;
+    result.client_version = ffi::FfiBytesToString(out.raw.client_version);
+    if (out.raw.has_your_ip) {
+        result.your_ip = FromFfiIp(out.raw.your_ip);
     }
-
-    ExtendedHandshake hs;
-    if (const auto mit = dict->find("m"); mit != dict->end()) {
-        if (const auto* m = mit->second.AsDict()) {
-            if (const auto it = m->find("ut_metadata"); it != m->end() && it->second.IsInt()) {
-                const auto v = *it->second.AsInt();
-                if (v > 0 && v <= 255)
-                    hs.ut_metadata_id = static_cast<std::uint8_t>(v);
-            }
-            if (const auto it = m->find("ut_pex"); it != m->end() && it->second.IsInt()) {
-                const auto v = *it->second.AsInt();
-                if (v > 0 && v <= 255)
-                    hs.ut_pex_id = static_cast<std::uint8_t>(v);
-            }
-            if (const auto it = m->find("ut_holepunch"); it != m->end() && it->second.IsInt()) {
-                const auto v = *it->second.AsInt();
-                if (v > 0 && v <= 255)
-                    hs.ut_holepunch_id = static_cast<std::uint8_t>(v);
-            }
-        }
+    if (out.raw.reqq != 0U) {
+        result.reqq = out.raw.reqq;
     }
-    if (const auto it = dict->find("metadata_size"); it != dict->end() && it->second.IsInt()) {
-        const auto sz = *it->second.AsInt();
-        if (sz > 0 && sz <= static_cast<std::int64_t>(kMaxMetadataBytes)) {
-            hs.metadata_size = static_cast<std::uint32_t>(sz);
-        }
-    }
-    if (const auto it = dict->find("p"); it != dict->end() && it->second.IsInt()) {
-        const auto p = *it->second.AsInt();
-        if (p > 0 && p <= 65535)
-            hs.listen_port = static_cast<std::uint16_t>(p);
-    }
-    if (const auto it = dict->find("v"); it != dict->end() && it->second.IsBytes()) {
-        hs.client_version = *it->second.AsBytes();
-    }
-    if (const auto it = dict->find("reqq"); it != dict->end() && it->second.IsInt()) {
-        const auto rq = *it->second.AsInt();
-        if (rq > 0) {
-            hs.reqq = static_cast<std::uint32_t>(std::clamp<std::int64_t>(rq, 1, 2000));
-        }
-    }
-    if (const auto it = dict->find("upload_only"); it != dict->end() && it->second.IsInt()) {
-        hs.upload_only = (*it->second.AsInt() != 0);
-    }
-    if (const auto it = dict->find("yourip"); it != dict->end() && it->second.IsBytes()) {
-        const auto& raw = *it->second.AsBytes();
-        if (raw.size() == 4U) {
-            IpAddress::V4Bytes ip{
-                static_cast<std::uint8_t>(raw[0]), static_cast<std::uint8_t>(raw[1]),
-                static_cast<std::uint8_t>(raw[2]), static_cast<std::uint8_t>(raw[3])};
-            hs.your_ip = IpAddress(ip);
-        } else if (raw.size() == 16U) {
-            IpAddress::V6Bytes ip{};
-            std::memcpy(ip.data(), raw.data(), 16U);
-            hs.your_ip = IpAddress(ip);
-        }
-    }
-    return hs;
+    result.upload_only = out.raw.upload_only;
+    return result;
 }
 
 std::vector<std::byte> EncodeMetadataRequest(std::uint32_t piece) {
-    BencodeDict dict;
-    dict.emplace("msg_type", BencodeValue{std::int64_t{0}});
-    dict.emplace("piece", BencodeValue{static_cast<std::int64_t>(piece)});
-    return EncodeBencode(BencodeValue{std::move(dict)});
+    return EncodeMetadata(MetadataMsgType::Request, piece, 0, {});
 }
 
 std::vector<std::byte> EncodeMetadataData(std::uint32_t piece, std::uint32_t total_size,
                                           std::span<const std::byte> slice) {
-    BencodeDict dict;
-    dict.emplace("msg_type", BencodeValue{std::int64_t{1}});
-    dict.emplace("piece", BencodeValue{static_cast<std::int64_t>(piece)});
-    dict.emplace("total_size", BencodeValue{static_cast<std::int64_t>(total_size)});
-    auto out = EncodeBencode(BencodeValue{std::move(dict)});
-    out.insert(out.end(), slice.begin(), slice.end());
-    return out;
+    return EncodeMetadata(MetadataMsgType::Data, piece, total_size, slice);
 }
 
 std::vector<std::byte> EncodeMetadataReject(std::uint32_t piece) {
-    BencodeDict dict;
-    dict.emplace("msg_type", BencodeValue{std::int64_t{2}});
-    dict.emplace("piece", BencodeValue{static_cast<std::int64_t>(piece)});
-    return EncodeBencode(BencodeValue{std::move(dict)});
+    return EncodeMetadata(MetadataMsgType::Reject, piece, 0, {});
 }
 
 Result<MetadataMessage> ParseMetadataMessage(std::span<const std::byte> payload) {
-    auto prefix = DecodeBencodePrefix(payload);
-    if (!prefix) {
-        return std::unexpected(prefix.error());
+    HarbourMetadataMessage out{};
+    ffi::ScopedFfiBytes error;
+    const auto status = harbour_rs_ext_metadata_parse(ByteView(payload), &out, &error.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, error);
     }
-    const auto* dict = prefix->first.AsDict();
-    if (dict == nullptr) {
-        return MakeError(ErrorCode::ParseError, "Metadata message is not a dictionary");
+    if (out.payload_offset > payload.size()) {
+        return MakeError(ErrorCode::InternalFault, "Invalid metadata offset from Rust");
     }
-
-    const auto mt_it = dict->find("msg_type");
-    const auto pc_it = dict->find("piece");
-    if (mt_it == dict->end() || !mt_it->second.IsInt() || pc_it == dict->end() ||
-        !pc_it->second.IsInt()) {
-        return MakeError(ErrorCode::ParseError, "Metadata message missing msg_type or piece");
-    }
-    const std::int64_t mt = *mt_it->second.AsInt();
-    const std::int64_t pc = *pc_it->second.AsInt();
-    if (mt < 0 || mt > 2 || pc < 0) {
-        return MakeError(ErrorCode::OutOfRange, "Invalid metadata msg_type or piece");
-    }
-
-    MetadataMessage msg;
-    msg.type = static_cast<MetadataMsgType>(mt);
-    msg.piece = static_cast<std::uint32_t>(pc);
-    if (const auto ts_it = dict->find("total_size");
-        ts_it != dict->end() && ts_it->second.IsInt()) {
-        const auto ts = *ts_it->second.AsInt();
-        if (ts >= 0 && ts <= static_cast<std::int64_t>(kMaxMetadataBytes)) {
-            msg.total_size = static_cast<std::uint32_t>(ts);
-        }
-    }
-    const auto trailing = payload.subspan(prefix->second);
-    msg.data.assign(trailing.begin(), trailing.end());
-    return msg;
+    const auto trailing = payload.subspan(out.payload_offset);
+    return MetadataMessage{static_cast<MetadataMsgType>(out.kind),
+                           out.piece,
+                           out.total_size,
+                           {trailing.begin(), trailing.end()}};
 }
 
 MetadataFetcher::MetadataFetcher(std::optional<InfoHash> expected_v1,
@@ -351,166 +285,53 @@ PexState::BuildDeltaMessage(std::span<const Endpoint> current_peers) {
         return std::nullopt;
     }
 
+    const auto added_wire = ToFfiEndpoints(added);
+    const auto dropped_wire = ToFfiEndpoints(dropped);
+    ffi::ScopedFfiBytes out;
+    if (harbour_rs_ext_pex_encode(added_wire.data(), added_wire.size(), dropped_wire.data(),
+                                  dropped_wire.size(), &out.raw) != HARBOUR_FFI_OK) {
+        return std::nullopt;
+    }
     for (const auto& ep : added) {
         last_sent_peers_.insert(ep);
     }
     for (const auto& ep : dropped) {
         last_sent_peers_.erase(ep);
     }
-
-    std::string added_raw;
-    std::string added6_raw;
-    std::size_t v4_count = 0U;
-    std::size_t v6_count = 0U;
-    for (const auto& ep : added) {
-        if (ep.ip.IsV4()) {
-            ++v4_count;
-            const auto& v4 = ep.ip.AsV4();
-            added_raw.append(reinterpret_cast<const char*>(v4.data()), 4U);
-            added_raw.push_back(static_cast<char>((ep.port >> 8U) & 0xFFU));
-            added_raw.push_back(static_cast<char>(ep.port & 0xFFU));
-        } else {
-            ++v6_count;
-            const auto& v6 = ep.ip.AsV6();
-            added6_raw.append(reinterpret_cast<const char*>(v6.data()), 16U);
-            added6_raw.push_back(static_cast<char>((ep.port >> 8U) & 0xFFU));
-            added6_raw.push_back(static_cast<char>(ep.port & 0xFFU));
-        }
-    }
-    std::string dropped_raw;
-    std::string dropped6_raw;
-    for (const auto& ep : dropped) {
-        if (ep.ip.IsV4()) {
-            const auto& v4 = ep.ip.AsV4();
-            dropped_raw.append(reinterpret_cast<const char*>(v4.data()), 4U);
-            dropped_raw.push_back(static_cast<char>((ep.port >> 8U) & 0xFFU));
-            dropped_raw.push_back(static_cast<char>(ep.port & 0xFFU));
-        } else {
-            const auto& v6 = ep.ip.AsV6();
-            dropped6_raw.append(reinterpret_cast<const char*>(v6.data()), 16U);
-            dropped6_raw.push_back(static_cast<char>((ep.port >> 8U) & 0xFFU));
-            dropped6_raw.push_back(static_cast<char>(ep.port & 0xFFU));
-        }
-    }
-
-    BencodeDict dict;
-    dict.emplace("added", BencodeValue{std::move(added_raw)});
-    dict.emplace("added.f", BencodeValue{std::string(v4_count, '\0')});
-    dict.emplace("dropped", BencodeValue{std::move(dropped_raw)});
-    if (!added6_raw.empty()) {
-        dict.emplace("added6", BencodeValue{std::move(added6_raw)});
-        dict.emplace("added6.f", BencodeValue{std::string(v6_count, '\0')});
-    }
-    if (!dropped6_raw.empty()) {
-        dict.emplace("dropped6", BencodeValue{std::move(dropped6_raw)});
-    }
-    return EncodeBencode(BencodeValue{std::move(dict)});
+    return out.ToVector();
 }
 
 Result<PexMessage> ParsePexMessage(std::span<const std::byte> payload) {
-    auto decoded = DecodeBencode(payload);
-    if (!decoded) {
-        return std::unexpected(decoded.error());
+    ffi::ScopedFfiHandle<HarbourPexMessage, harbour_rs_free_pex_message> out;
+    ffi::ScopedFfiBytes error;
+    const auto status = harbour_rs_ext_pex_parse(ByteView(payload), &out.raw, &error.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, error);
     }
-    const auto* dict = decoded->AsDict();
-    if (dict == nullptr) {
-        return MakeError(ErrorCode::ParseError, "PEX message is not a dictionary");
-    }
-
-    PexMessage msg;
-    if (const auto it = dict->find("added"); it != dict->end() && it->second.IsBytes()) {
-        ParseCompactV4List(*it->second.AsBytes(), msg.added);
-    }
-    if (const auto it = dict->find("added6"); it != dict->end() && it->second.IsBytes()) {
-        ParseCompactV6List(*it->second.AsBytes(), msg.added);
-    }
-    if (const auto it = dict->find("dropped"); it != dict->end() && it->second.IsBytes()) {
-        ParseCompactV4List(*it->second.AsBytes(), msg.dropped);
-    }
-    if (const auto it = dict->find("dropped6"); it != dict->end() && it->second.IsBytes()) {
-        ParseCompactV6List(*it->second.AsBytes(), msg.dropped);
-    }
-    return msg;
+    return PexMessage{FromFfiEndpoints(out.raw.added), FromFfiEndpoints(out.raw.dropped)};
 }
 
 std::vector<std::byte> EncodeHolepunchMessage(const HolepunchMessage& msg) {
-    const bool is_v4 = msg.endpoint.ip.IsV4();
-    const std::size_t addr_len = is_v4 ? 4U : 16U;
-    std::vector<std::byte> out;
-    out.reserve(2U + addr_len + 2U + 4U);
-    out.push_back(static_cast<std::byte>(msg.type));
-    out.push_back(static_cast<std::byte>(is_v4 ? 0U : 1U));
-    if (is_v4) {
-        const auto& v4 = msg.endpoint.ip.AsV4();
-        for (std::uint8_t b : v4) {
-            out.push_back(static_cast<std::byte>(b));
-        }
-    } else {
-        const auto& v6 = msg.endpoint.ip.AsV6();
-        for (std::uint8_t b : v6) {
-            out.push_back(static_cast<std::byte>(b));
-        }
+    const HarbourHolepunchMessage input{static_cast<std::uint8_t>(msg.type),
+                                        {ToFfiIp(msg.endpoint.ip), msg.endpoint.port},
+                                        static_cast<std::uint32_t>(msg.error)};
+    ffi::ScopedFfiBytes out;
+    if (harbour_rs_ext_holepunch_encode(&input, &out.raw) != HARBOUR_FFI_OK) {
+        return {};
     }
-    out.push_back(static_cast<std::byte>((msg.endpoint.port >> 8U) & 0xFFU));
-    out.push_back(static_cast<std::byte>(msg.endpoint.port & 0xFFU));
-    const auto err = static_cast<std::uint32_t>(msg.error);
-    out.push_back(static_cast<std::byte>((err >> 24U) & 0xFFU));
-    out.push_back(static_cast<std::byte>((err >> 16U) & 0xFFU));
-    out.push_back(static_cast<std::byte>((err >> 8U) & 0xFFU));
-    out.push_back(static_cast<std::byte>(err & 0xFFU));
-    return out;
+    return out.ToVector();
 }
 
 Result<HolepunchMessage> ParseHolepunchMessage(std::span<const std::byte> payload) {
-    if (payload.size() < 2U) {
-        return MakeError(ErrorCode::ParseError, "Holepunch message too short");
+    HarbourHolepunchMessage out{};
+    ffi::ScopedFfiBytes error;
+    const auto status = harbour_rs_ext_holepunch_parse(ByteView(payload), &out, &error.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, error);
     }
-    const auto raw_type = std::to_integer<std::uint8_t>(payload[0]);
-    if (raw_type > 2U) {
-        return MakeError(ErrorCode::ProtocolError, "Invalid holepunch message type");
-    }
-    const auto addr_type = std::to_integer<std::uint8_t>(payload[1]);
-    if (addr_type > 1U) {
-        return MakeError(ErrorCode::ProtocolError, "Invalid holepunch address type");
-    }
-    const std::size_t addr_len = (addr_type == 0U) ? 4U : 16U;
-    const std::size_t expected_len = 2U + addr_len + 2U + 4U;
-    if (payload.size() != expected_len) {
-        return MakeError(ErrorCode::ParseError, "Holepunch message length mismatch");
-    }
-
-    IpAddress ip;
-    if (addr_type == 0U) {
-        IpAddress::V4Bytes v4{};
-        for (std::size_t i = 0; i < 4U; ++i) {
-            v4[i] = std::to_integer<std::uint8_t>(payload[2U + i]);
-        }
-        ip = IpAddress(v4);
-    } else {
-        IpAddress::V6Bytes v6{};
-        for (std::size_t i = 0; i < 16U; ++i) {
-            v6[i] = std::to_integer<std::uint8_t>(payload[2U + i]);
-        }
-        ip = IpAddress(v6);
-    }
-
-    const std::size_t port_off = 2U + addr_len;
-    const auto port = static_cast<std::uint16_t>(
-        (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(payload[port_off])) << 8U) |
-        static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(payload[port_off + 1U])));
-
-    const std::size_t err_off = port_off + 2U;
-    const auto err_raw =
-        (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(payload[err_off])) << 24U) |
-        (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(payload[err_off + 1U])) << 16U) |
-        (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(payload[err_off + 2U])) << 8U) |
-        static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(payload[err_off + 3U]));
-
-    HolepunchMessage msg;
-    msg.type = static_cast<HolepunchMsgType>(raw_type);
-    msg.endpoint = Endpoint{ip, port};
-    msg.error = static_cast<HolepunchError>(err_raw);
-    return msg;
+    return HolepunchMessage{static_cast<HolepunchMsgType>(out.kind),
+                            {FromFfiIp(out.endpoint.ip), out.endpoint.port},
+                            static_cast<HolepunchError>(out.error)};
 }
 
 } // namespace harbour

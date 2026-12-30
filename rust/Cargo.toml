@@ -14,5 +14,6 @@ license = "GPL-3.0-or-later"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 num-bigint = "0.4"
 roxmltree = "0.20"
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
 sha1 = { version = "0.10", features = ["compress"] }
 sha2 = { version = "0.10", features = ["compress"] }

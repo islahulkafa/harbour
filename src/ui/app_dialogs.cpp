@@ -858,21 +858,54 @@ void HarbourApp::OpenAboutWindow() {
 
     Win32Callbacks cb = MakeBaseDialogCallbacks(about_host_, about_dialog_);
     cb.on_mouse_button = [this](MouseButton btn, bool down, float px, float py, bool, bool) {
-        if (!down || btn != MouseButton::Left) {
+        if (btn != MouseButton::Left) {
+            return;
+        }
+        if (!down) {
+            about_dialog_.OnMouseUp();
+            about_host_.window.RequestRedraw();
             return;
         }
         const float dpi = std::max(1.0F, about_host_.window.DpiScale());
-        if (about_dialog_.OnMouseDown(px / dpi, py / dpi)) {
+        switch (about_dialog_.OnMouseDown(px / dpi, py / dpi)) {
+        case AboutDialog::Action::Close:
             CloseSecondaryHost(about_host_);
+            break;
+        case AboutDialog::Action::CopyInfo:
+            Win32Window::SetClipboardText(about_host_.window.Hwnd(),
+                                          AboutDialog::BuildSystemInfoText());
+            about_host_.window.RequestRedraw();
+            break;
+        case AboutDialog::Action::CheckUpdates:
+            CloseSecondaryHost(about_host_);
+            OpenUpdateWindow();
+            break;
+        case AboutDialog::Action::OpenSource:
+            ShellExecuteW(about_host_.window.Hwnd(), L"open",
+                          ToWide(AboutDialog::kSourceUrl).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        case AboutDialog::Action::None:
+            about_host_.window.RequestRedraw();
+            break;
+        }
+    };
+    cb.on_mouse_wheel = [this](float delta_y, float, float, bool) {
+        if (about_dialog_.OnMouseWheel(delta_y)) {
+            about_host_.window.RequestRedraw();
         }
     };
     cb.on_key = [this](std::uint32_t vk, bool down, bool, bool, bool) {
-        if (down && about_dialog_.OnKeyDown(vk)) {
+        if (!down) {
+            return;
+        }
+        if (about_dialog_.OnKeyDown(vk)) {
             CloseSecondaryHost(about_host_);
+        } else {
+            about_host_.window.RequestRedraw();
         }
     };
 
-    if (EnsureSecondaryHost(about_host_, L"About Harbour", 420, 258, std::move(cb), false)) {
+    if (EnsureSecondaryHost(about_host_, L"About Harbour", 460, 424, std::move(cb), false)) {
         RenderDialogHost(about_host_, about_dialog_);
     }
 }

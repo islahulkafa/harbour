@@ -1,0 +1,9 @@
+# Protocol seeds are byte fixtures; preserve wire line endings on every checkout.
+extensions/** -text
+http_response/** -text
+lsd_natpmp/** -text
+proxy_codecs/** -text
+tracker/** -text
+update_checker/** -text
+peer_client_id/** -text
+ipc_codec/** -text

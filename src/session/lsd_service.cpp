@@ -1,10 +1,8 @@
 #include "session/lsd_service.hpp"
 
 #include <array>
-#include <cctype>
-#include <charconv>
-#include <format>
 
+#include "core/rust_ffi.hpp"
 #include "crypto/random.hpp"
 
 namespace harbour {
@@ -15,29 +13,6 @@ constexpr IpAddress::V4Bytes kLsdMulticastV4{239, 192, 152, 143};
 constexpr IpAddress::V6Bytes kLsdMulticastV6{0xFF, 0x15, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                                              0x00, 0x00, 0x00, 0x00, 0xEF, 0xC0, 0x98, 0x8F};
 constexpr std::uint16_t kLsdPort = 6771U;
-
-[[nodiscard]] std::optional<InfoHash> ParseHex40(std::string_view hex) noexcept {
-    if (hex.size() != 40U)
-        return std::nullopt;
-    auto nib = [](char c) -> int {
-        if (c >= '0' && c <= '9')
-            return c - '0';
-        if (c >= 'a' && c <= 'f')
-            return 10 + c - 'a';
-        if (c >= 'A' && c <= 'F')
-            return 10 + c - 'A';
-        return -1;
-    };
-    InfoHash out{};
-    for (std::size_t i = 0; i < 20U; ++i) {
-        const int hi = nib(hex[i * 2U]);
-        const int lo = nib(hex[i * 2U + 1U]);
-        if (hi < 0 || lo < 0)
-            return std::nullopt;
-        out[i] = static_cast<std::byte>((hi << 4) | lo);
-    }
-    return out;
-}
 
 } // namespace
 
@@ -114,74 +89,32 @@ std::vector<std::pair<InfoHash, Endpoint>> LsdService::OnReadable() {
 std::vector<std::byte> LsdService::BuildAnnouncePacket(std::uint16_t listen_port,
                                                        std::span<const InfoHash> hashes,
                                                        std::string_view cookie, bool ipv6) {
-    const std::string_view host = ipv6 ? "[ff15::efc0:988f]:6771" : "239.192.152.143:6771";
-    std::string msg = std::format("BT-SEARCH * HTTP/1.1\r\n"
-                                  "Host: {}\r\n"
-                                  "Port: {}\r\n",
-                                  host, listen_port);
-    for (const auto& h : hashes) {
-        msg += std::format("Infohash: {}\r\n", ToHex(h));
+    static_assert(sizeof(InfoHash) == 20U);
+    ffi::ScopedFfiBytes out;
+    const auto* hash_bytes = reinterpret_cast<const std::uint8_t (*)[20]>(hashes.data());
+    const auto status = harbour_rs_lsd_encode(listen_port, hash_bytes, hashes.size(),
+                                               ffi::FfiByteView(cookie), ipv6, &out.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return {};
     }
-    if (!cookie.empty()) {
-        msg += std::format("cookie: {}\r\n", cookie);
-    }
-    msg += "\r\n\r\n";
-    const auto* p = reinterpret_cast<const std::byte*>(msg.data());
-    return {p, p + msg.size()};
+    return out.ToVector();
 }
 
 std::vector<std::pair<InfoHash, Endpoint>>
 LsdService::ParseAnnouncePacket(std::span<const std::byte> data, const IpAddress& source_ip,
                                 std::string_view local_cookie) {
-    const std::string_view text(reinterpret_cast<const char*>(data.data()), data.size());
-    if (!text.starts_with("BT-SEARCH * HTTP/1.1")) {
+    std::uint16_t port{};
+    ffi::ScopedFfiBytes hashes;
+    const auto status = harbour_rs_lsd_parse(ffi::FfiByteView(data), ffi::FfiByteView(local_cookie),
+                                              &port, &hashes.raw);
+    if (status != HARBOUR_FFI_OK) {
         return {};
     }
-
-    std::uint16_t port = 0;
-    std::string_view cookie;
-    std::vector<InfoHash> hashes;
-
-    std::size_t pos = 0;
-    while (pos < text.size()) {
-        const std::size_t eol = text.find("\r\n", pos);
-        const std::string_view line =
-            eol == std::string_view::npos ? text.substr(pos) : text.substr(pos, eol - pos);
-        pos = eol == std::string_view::npos ? text.size() : eol + 2U;
-
-        const std::size_t colon = line.find(':');
-        if (colon == std::string_view::npos)
-            continue;
-        std::string key(line.substr(0, colon));
-        for (char& c : key) {
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        }
-        std::string_view val = line.substr(colon + 1U);
-        while (!val.empty() && val.front() == ' ')
-            val.remove_prefix(1U);
-
-        if (key == "port") {
-            (void)std::from_chars(val.data(), val.data() + val.size(), port);
-        } else if (key == "cookie") {
-            cookie = val;
-        } else if (key == "infohash") {
-            if (auto h = ParseHex40(val); h.has_value()) {
-                hashes.push_back(*h);
-            }
-        }
-    }
-
-    if (!local_cookie.empty() && cookie == local_cookie) {
-        return {};
-    }
-    if (port == 0U || hashes.empty()) {
-        return {};
-    }
-
+    const auto parsed = ffi::FfiFlatHashes<InfoHash>(hashes.raw);
     std::vector<std::pair<InfoHash, Endpoint>> out;
-    out.reserve(hashes.size());
-    for (const auto& h : hashes) {
-        out.emplace_back(h, Endpoint{source_ip, port});
+    out.reserve(parsed.size());
+    for (const auto& hash : parsed) {
+        out.emplace_back(hash, Endpoint{source_ip, port});
     }
     return out;
 }

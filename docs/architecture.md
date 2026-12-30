@@ -15,6 +15,16 @@ flowchart LR
     Torrent --> Storage["DiskManager & SHA-1 / SHA-256 Merkle Engine"]
 ```
 
+## C++ and Rust boundary
+
+The C++ session and transport layers own socket and DNS I/O, scheduling, Windows paths, and the public application types. Pure data codecs are implemented in `harbour_core_rs`, which forbids unsafe code. `harbour_ffi` exposes a C ABI, contains pointer conversion and panic handling, and exports the free functions used by C++ RAII wrappers.
+
+Rust owns torrent metadata and fast-resume serialization, magnets, bencode, peer wire and extensions, uTP, DHT KRPC, tracker messages, HTTP response framing, SOCKS5 and HTTP CONNECT framing, LAN discovery, NAT-PMP, and SSDP/UPnP description parsing. It also handles IP filters and RSS/Torznab XML. Win32 path conversion, metadata fetching, PEX delta state, port-mapping I/O, and proxy DNS resolution remain in C++.
+
+Torrent export preserves the original encoded `info` dictionary exactly. Fast-resume files retain their existing schema; only excessive piece counts not backed by the supplied bitfield are rejected to limit allocation. The C++ libFuzzer harnesses include offline parser entry points and seed corpora; the standard fuzz build instruments the harnesses, not the Rust static library. The Rust workspace tests exercise the codecs directly.
+
+Auxiliary Rust codecs decode peer client names, GitHub release JSON (using `serde_json`), release tags and notes, and the single-instance argument payload. The headless `harbour_ui_layout` target delegates update and IPC codecs to Rust; update requests, UI rendering, and Windows message handling stay in C++. The IPC wire layout is unchanged for complete messages: little-endian counts and lengths, capped at 64 KiB. Oversize argument lists encode only the whole prefix that fits; decoders reject trailing bytes.
+
 ## Session and transfer lifecycle
 
 `Session` (`src/session/`) owns global settings, watch-folder polling, the Alt-Speed scheduler, RSS feed/rule automation (`src/session/rss_engine.hpp`), VPN interface binding with kill-switch enforcement, IP blocklist state, lifetime statistics (`src/session/session_stats.hpp`), and active `TorrentSession` instances:

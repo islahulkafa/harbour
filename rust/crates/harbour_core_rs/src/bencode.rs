@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::error::{Error, Result};
+use crate::krpc_codec::Endpoint;
+use crate::peer_codec::IpAddr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -313,9 +316,228 @@ pub fn encode(nodes: &[FlatNode], byte_slab: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+pub(crate) type BorrowedDict<'a> = BTreeMap<&'a [u8], BVal<'a>>;
+
+#[derive(Debug)]
+pub(crate) enum BVal<'a> {
+    Int(i64),
+    Bytes(&'a [u8]),
+    List(Vec<Self>),
+    Dict(BorrowedDict<'a>),
+}
+
+impl<'a> BVal<'a> {
+    pub(crate) fn get(&self, key: &[u8]) -> Option<&Self> {
+        self.as_dict()?.get(key)
+    }
+
+    pub(crate) fn as_bytes(&self) -> Option<&'a [u8]> {
+        match self {
+            Self::Bytes(val) => Some(val),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_int(&self) -> Option<i64> {
+        match self {
+            Self::Int(val) => Some(*val),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_list(&self) -> Option<&[Self]> {
+        match self {
+            Self::List(val) => Some(val),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_dict(&self) -> Option<&BorrowedDict<'a>> {
+        match self {
+            Self::Dict(val) => Some(val),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) struct DecodedTree<'a> {
+    pub(crate) root: BVal<'a>,
+    pub(crate) consumed: usize,
+    pub(crate) raw_info: Option<&'a [u8]>,
+}
+
+pub(crate) fn decode_tree(
+    input: &[u8],
+    max_depth: usize,
+    allow_trailing: bool,
+    track_top_info: bool,
+) -> Result<DecodedTree<'_>> {
+    fn build<'a>(nodes: &mut impl Iterator<Item = FlatNode>, input: &'a [u8]) -> BVal<'a> {
+        let node = nodes.next().expect("decoder emits complete node stream");
+        match node.tag {
+            BencodeTag::Int => BVal::Int(node.int_val),
+            BencodeTag::Bytes => BVal::Bytes(&input[node.offset..node.offset + node.len]),
+            BencodeTag::List => BVal::List((0..node.len).map(|_| build(nodes, input)).collect()),
+            BencodeTag::Dict => {
+                let mut entries = BTreeMap::new();
+                for _ in 0..node.len {
+                    let key = build(nodes, input)
+                        .as_bytes()
+                        .expect("decoder requires byte keys");
+                    entries.insert(key, build(nodes, input));
+                }
+                BVal::Dict(entries)
+            }
+        }
+    }
+
+    let decoded = decode(input, max_depth, allow_trailing, track_top_info)?;
+    Ok(DecodedTree {
+        root: build(&mut decoded.nodes.into_iter(), input),
+        consumed: decoded.consumed,
+        raw_info: decoded.raw_info.map(|(off, len)| &input[off..off + len]),
+    })
+}
+
+pub(crate) enum OwnedBVal {
+    Int(i64),
+    Bytes(Vec<u8>),
+    List(Vec<Self>),
+    Dict(BTreeMap<Vec<u8>, Self>),
+}
+
+pub(crate) fn encode_tree(root: &OwnedBVal) -> Vec<u8> {
+    fn push_bytes(bytes: &[u8], nodes: &mut Vec<FlatNode>, slab: &mut Vec<u8>) {
+        nodes.push(FlatNode {
+            tag: BencodeTag::Bytes,
+            int_val: 0,
+            offset: slab.len(),
+            len: bytes.len(),
+        });
+        slab.extend_from_slice(bytes);
+    }
+
+    fn flatten(val: &OwnedBVal, nodes: &mut Vec<FlatNode>, slab: &mut Vec<u8>) {
+        match val {
+            OwnedBVal::Int(int_val) => nodes.push(FlatNode {
+                tag: BencodeTag::Int,
+                int_val: *int_val,
+                offset: 0,
+                len: 0,
+            }),
+            OwnedBVal::Bytes(bytes) => push_bytes(bytes, nodes, slab),
+            OwnedBVal::List(items) => {
+                nodes.push(FlatNode {
+                    tag: BencodeTag::List,
+                    int_val: 0,
+                    offset: 0,
+                    len: items.len(),
+                });
+                for item in items {
+                    flatten(item, nodes, slab);
+                }
+            }
+            OwnedBVal::Dict(entries) => {
+                nodes.push(FlatNode {
+                    tag: BencodeTag::Dict,
+                    int_val: 0,
+                    offset: 0,
+                    len: entries.len(),
+                });
+                for (key, item) in entries {
+                    push_bytes(key, nodes, slab);
+                    flatten(item, nodes, slab);
+                }
+            }
+        }
+    }
+
+    let mut nodes = Vec::new();
+    let mut slab = Vec::new();
+    flatten(root, &mut nodes, &mut slab);
+    encode(&nodes, &slab).expect("flatten produces a complete node stream")
+}
+
+pub(crate) fn pack_compact_peers(peers: &[Endpoint], ipv6: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    for peer in peers {
+        match peer.ip {
+            IpAddr::V4(ip) if !ipv6 => out.extend_from_slice(&ip),
+            IpAddr::V6(ip) if ipv6 => out.extend_from_slice(&ip),
+            _ => continue,
+        }
+        out.extend_from_slice(&peer.port.to_be_bytes());
+    }
+    out
+}
+
+pub(crate) fn unpack_compact_peers(raw: &[u8], ipv6: bool) -> Vec<Endpoint> {
+    fn peer(ip: IpAddr, port: [u8; 2]) -> Option<Endpoint> {
+        let port = u16::from_be_bytes(port);
+        (port != 0).then_some(Endpoint { ip, port })
+    }
+    if ipv6 {
+        raw.as_chunks::<18>()
+            .0
+            .iter()
+            .filter_map(|entry| {
+                let ip = entry[..16].try_into().expect("sixteen address bytes");
+                peer(IpAddr::V6(ip), [entry[16], entry[17]])
+            })
+            .collect()
+    } else {
+        raw.as_chunks::<6>()
+            .0
+            .iter()
+            .filter_map(|&[a, b, c, d, hi, lo]| peer(IpAddr::V4([a, b, c, d]), [hi, lo]))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_uses_sorted_byte_keys_and_last_duplicate_value() {
+        let input = b"d1:\xffi3e1:zi1e1:zi2eeextra";
+        let decoded = decode_tree(input, 64, true, false).unwrap();
+        assert_eq!(decoded.consumed, input.len() - 5);
+        let entries = decoded.root.as_dict().unwrap();
+        assert_eq!(entries.keys().copied().collect::<Vec<_>>(), [b"z", b"\xff"]);
+        assert_eq!(decoded.root.get(b"z").and_then(BVal::as_int), Some(2));
+        let tree = OwnedBVal::Dict(
+            [
+                (b"\xff".to_vec(), OwnedBVal::Int(3)),
+                (b"z".to_vec(), OwnedBVal::Int(2)),
+            ]
+            .into(),
+        );
+        assert_eq!(encode_tree(&tree), b"d1:zi2e1:\xffi3ee");
+    }
+
+    #[test]
+    fn compact_peer_lists_keep_family_and_skip_invalid_decoded_entries() {
+        let v4 = Endpoint {
+            ip: IpAddr::V4([127, 0, 0, 1]),
+            port: 6881,
+        };
+        let v6 = Endpoint {
+            ip: IpAddr::V6([1; 16]),
+            port: 6881,
+        };
+        let zero = Endpoint { port: 0, ..v4 };
+        assert_eq!(
+            pack_compact_peers(&[v4, v6, zero], false),
+            b"\x7f\x00\x00\x01\x1a\xe1\x7f\x00\x00\x01\x00\x00"
+        );
+        let raw = b"\x01\x02\x03\x04\x00\x00\x7f\x00\x00\x01\x1a\xe1\x01";
+        assert_eq!(unpack_compact_peers(raw, false), [v4]);
+        let mut raw6 = vec![1; 16];
+        raw6.extend_from_slice(b"\x1a\xe1");
+        assert_eq!(pack_compact_peers(&[v4, v6], true), raw6);
+        assert_eq!(unpack_compact_peers(&raw6, true), [v6]);
+    }
 
     #[test]
     fn decodes_and_round_trips_canonical_types() {

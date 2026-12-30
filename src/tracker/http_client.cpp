@@ -9,6 +9,7 @@
 #include <variant>
 
 #include "core/inflate.hpp"
+#include "core/rust_ffi.hpp"
 #include "core/version.hpp"
 #include "net/http_proxy.hpp"
 #include "net/socks5.hpp"
@@ -38,51 +39,6 @@ constexpr std::size_t kMaxHttpResponseBytes = 4ULL * 1024ULL * 1024ULL;
     return out;
 }
 
-[[nodiscard]] std::string TrimValue(std::string_view sv) {
-    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) {
-        sv.remove_prefix(1U);
-    }
-    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r')) {
-        sv.remove_suffix(1U);
-    }
-    return std::string(sv);
-}
-
-[[nodiscard]] Result<std::vector<std::byte>> DecodeChunked(std::string_view raw_body) {
-    std::vector<std::byte> out;
-    std::size_t pos = 0;
-    while (pos < raw_body.size()) {
-        const std::size_t line_end = raw_body.find("\r\n", pos);
-        if (line_end == std::string_view::npos) {
-            return MakeError(ErrorCode::ParseError, "Malformed HTTP chunk header");
-        }
-        std::string_view size_sv = raw_body.substr(pos, line_end - pos);
-        if (const std::size_t semi = size_sv.find(';'); semi != std::string_view::npos) {
-            size_sv = size_sv.substr(0, semi);
-        }
-        std::size_t chunk_len = 0;
-        const auto [ptr, ec] =
-            std::from_chars(size_sv.data(), size_sv.data() + size_sv.size(), chunk_len, 16);
-        if (ec != std::errc{} || ptr != size_sv.data() + size_sv.size()) {
-            return MakeError(ErrorCode::ParseError, "Invalid HTTP chunk size");
-        }
-        pos = line_end + 2U;
-        if (chunk_len == 0U) {
-            return out;
-        }
-        if (chunk_len > raw_body.size() - pos) {
-            return MakeError(ErrorCode::ParseError, "Truncated HTTP chunk payload");
-        }
-        const auto* p = reinterpret_cast<const std::byte*>(raw_body.data() + pos);
-        out.insert(out.end(), p, p + chunk_len);
-        pos += chunk_len;
-        if (pos + 2U <= raw_body.size() && raw_body.substr(pos, 2U) == "\r\n") {
-            pos += 2U;
-        }
-    }
-    return out;
-}
-
 [[nodiscard]] bool IsHeaderComplete(std::span<const std::byte> data,
                                     std::size_t& header_end) noexcept {
     const std::string_view sv(reinterpret_cast<const char*>(data.data()), data.size());
@@ -97,122 +53,34 @@ constexpr std::size_t kMaxHttpResponseBytes = 4ULL * 1024ULL * 1024ULL;
 } // namespace
 
 Result<HttpResponse> ParseHttpResponse(std::span<const std::byte> raw_bytes) {
-    const std::string_view sv(reinterpret_cast<const char*>(raw_bytes.data()), raw_bytes.size());
-    const std::size_t hdr_end = sv.find("\r\n\r\n");
-    if (hdr_end == std::string_view::npos) {
-        return MakeError(ErrorCode::ParseError, "HTTP response missing header terminator");
+    ffi::ScopedFfiHandle<HarbourHttpResponse, harbour_rs_free_http_response> out;
+    ffi::ScopedFfiBytes error;
+    const HarbourFfiByteView input{reinterpret_cast<const std::uint8_t*>(raw_bytes.data()),
+                                   raw_bytes.size()};
+    const auto status =
+        harbour_rs_http_response_parse(input, kDefaultMaxInflateBytes, &out.raw, &error.raw);
+    if (status != HARBOUR_FFI_OK) {
+        return ffi::MakeFfiError(status, error);
     }
-
-    const std::string_view hdr_block = sv.substr(0, hdr_end);
-    const std::size_t first_line_end = hdr_block.find("\r\n");
-    const std::string_view status_line =
-        first_line_end == std::string_view::npos ? hdr_block : hdr_block.substr(0, first_line_end);
-
-    const std::size_t sp1 = status_line.find(' ');
-    if (sp1 == std::string_view::npos) {
-        return MakeError(ErrorCode::ParseError, "Malformed HTTP status line");
+    HttpResponse response;
+    response.status_code = out.raw.status_code;
+    for (std::size_t i = 0; i < out.raw.headers_len; ++i) {
+        const auto& header = out.raw.headers[i];
+        response.headers.emplace(ffi::FfiBytesToString(header.key),
+                                 ffi::FfiBytesToString(header.value));
     }
-    std::string_view code_sv = status_line.substr(sp1 + 1U);
-    while (!code_sv.empty() && code_sv.front() == ' ') {
-        code_sv.remove_prefix(1U);
-    }
-    if (code_sv.size() < 3U) {
-        return MakeError(ErrorCode::ParseError, "Missing HTTP status code");
-    }
-
-    int status_code = 0;
-    const std::string_view code_three = code_sv.substr(0, 3U);
-    const auto [ptr, ec] =
-        std::from_chars(code_three.data(), code_three.data() + code_three.size(), status_code);
-    if (ec != std::errc{} || ptr != code_three.data() + code_three.size()) {
-        return MakeError(ErrorCode::ParseError, "Invalid HTTP status code");
-    }
-
-    HttpResponse resp;
-    resp.status_code = status_code;
-
-    if (first_line_end != std::string_view::npos) {
-        std::size_t line_pos = first_line_end + 2U;
-        while (line_pos < hdr_block.size()) {
-            const std::size_t next = hdr_block.find("\r\n", line_pos);
-            const std::string_view line = next == std::string_view::npos
-                                              ? hdr_block.substr(line_pos)
-                                              : hdr_block.substr(line_pos, next - line_pos);
-            line_pos = next == std::string_view::npos ? hdr_block.size() : next + 2U;
-
-            const std::size_t colon = line.find(':');
-            if (colon == std::string_view::npos) {
-                continue;
-            }
-            resp.headers.insert_or_assign(LowerTrim(line.substr(0, colon)),
-                                          TrimValue(line.substr(colon + 1U)));
-        }
-    }
-
-    const std::string_view raw_body = sv.substr(hdr_end + 4U);
-    if (const auto te_it = resp.headers.find("transfer-encoding");
-        te_it != resp.headers.end() &&
-        LowerTrim(te_it->second).find("chunked") != std::string::npos) {
-        auto decoded = DecodeChunked(raw_body);
-        if (!decoded) {
-            return std::unexpected(decoded.error());
-        }
-        resp.body = std::move(*decoded);
-    } else if (const auto cl_it = resp.headers.find("content-length");
-               cl_it != resp.headers.end()) {
-        std::size_t cl = 0;
-        const auto [cl_ptr, cl_ec] =
-            std::from_chars(cl_it->second.data(), cl_it->second.data() + cl_it->second.size(), cl);
-        if (cl_ec != std::errc{} || cl_ptr != cl_it->second.data() + cl_it->second.size()) {
-            return MakeError(ErrorCode::ParseError, "Invalid Content-Length header");
-        }
-        const std::size_t copy_len = std::min(cl, raw_body.size());
-        const auto* p = reinterpret_cast<const std::byte*>(raw_body.data());
-        resp.body.assign(p, p + copy_len);
-    } else {
-        const auto* p = reinterpret_cast<const std::byte*>(raw_body.data());
-        resp.body.assign(p, p + raw_body.size());
-    }
-
-    if (const auto ce_it = resp.headers.find("content-encoding"); ce_it != resp.headers.end()) {
-        const std::string enc = LowerTrim(ce_it->second);
-        if (enc == "gzip" || enc == "x-gzip") {
-            auto unzipped = InflateGzip(resp.body);
-            if (!unzipped) {
-                return std::unexpected(unzipped.error());
-            }
-            resp.body = std::move(*unzipped);
-        } else if (enc == "deflate") {
-            auto inflated = InflateZlib(resp.body);
-            if (!inflated) {
-                inflated = InflateRaw(resp.body);
-            }
-            if (!inflated) {
-                return std::unexpected(inflated.error());
-            }
-            resp.body = std::move(*inflated);
-        }
-    }
-
-    return resp;
+    response.body = ffi::FfiBytesToVector(out.raw.body);
+    return response;
 }
 
 std::optional<std::uint32_t> ParseRetryAfterSeconds(std::string_view value) noexcept {
-    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
-        value.remove_prefix(1);
-    }
-    while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) {
-        value.remove_suffix(1);
-    }
-    if (value.empty()) {
+    const HarbourFfiByteView input{reinterpret_cast<const std::uint8_t*>(value.data()),
+                                   value.size()};
+    std::uint32_t seconds = 0;
+    if (!harbour_rs_retry_after_seconds(input, &seconds)) {
         return std::nullopt;
     }
-    std::uint32_t secs = 0U;
-    const auto [ptr, ec] = std::from_chars(value.data(), value.data() + value.size(), secs);
-    if (ec == std::errc{} && ptr == value.data() + value.size()) {
-        return secs;
-    }
-    return std::nullopt;
+    return seconds;
 }
 
 Result<HttpResponse> HttpClient::Get(std::string_view url, std::chrono::milliseconds timeout,

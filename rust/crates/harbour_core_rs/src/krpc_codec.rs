@@ -1,4 +1,4 @@
-use crate::bencode::{BencodeTag, FlatNode, decode as bencode_decode, encode as bencode_encode};
+use crate::bencode::{BVal, BencodeTag, FlatNode, decode_tree, encode as bencode_encode};
 use crate::error::{Error, Result};
 use crate::peer_codec::IpAddr;
 
@@ -71,81 +71,6 @@ impl KrpcMessage {
             bf_peers: None,
             error_code: 0,
             error_message: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-enum BVal<'a> {
-    Int(i64),
-    Bytes(&'a [u8]),
-    List(Vec<BVal<'a>>),
-    Dict(Vec<(&'a [u8], BVal<'a>)>),
-}
-
-impl<'a> BVal<'a> {
-    fn get(&self, key: &[u8]) -> Option<&BVal<'a>> {
-        if let BVal::Dict(entries) = self {
-            entries
-                .iter()
-                .rev()
-                .find(|(k, _)| *k == key)
-                .map(|(_, v)| v)
-        } else {
-            None
-        }
-    }
-
-    fn as_bytes(&self) -> Option<&'a [u8]> {
-        if let BVal::Bytes(b) = self {
-            Some(*b)
-        } else {
-            None
-        }
-    }
-
-    fn as_int(&self) -> Option<i64> {
-        if let BVal::Int(i) = self {
-            Some(*i)
-        } else {
-            None
-        }
-    }
-
-    fn as_list(&self) -> Option<&[BVal<'a>]> {
-        if let BVal::List(l) = self {
-            Some(l)
-        } else {
-            None
-        }
-    }
-}
-
-fn build_tree<'a>(nodes: &[FlatNode], input: &'a [u8], idx: &mut usize) -> Result<BVal<'a>> {
-    let n = nodes
-        .get(*idx)
-        .ok_or_else(|| Error::parse("Truncated KRPC bencode node stream"))?;
-    *idx += 1;
-    match n.tag {
-        BencodeTag::Int => Ok(BVal::Int(n.int_val)),
-        BencodeTag::Bytes => Ok(BVal::Bytes(&input[n.offset..n.offset + n.len])),
-        BencodeTag::List => {
-            let mut items = Vec::with_capacity(n.len);
-            for _ in 0..n.len {
-                items.push(build_tree(nodes, input, idx)?);
-            }
-            Ok(BVal::List(items))
-        }
-        BencodeTag::Dict => {
-            let mut pairs = Vec::with_capacity(n.len);
-            for _ in 0..n.len {
-                let k = build_tree(nodes, input, idx)?
-                    .as_bytes()
-                    .ok_or_else(|| Error::parse("KRPC dict key must be bytes"))?;
-                let v = build_tree(nodes, input, idx)?;
-                pairs.push((k, v));
-            }
-            Ok(BVal::Dict(pairs))
         }
     }
 }
@@ -724,9 +649,7 @@ pub fn build_error_response(tx_id: &[u8], code: i64, msg: &[u8]) -> Vec<u8> {
 }
 
 pub fn parse(data: &[u8]) -> Result<KrpcMessage> {
-    let decoded = bencode_decode(data, 64, false, false)?;
-    let mut idx = 0;
-    let root = build_tree(&decoded.nodes, data, &mut idx)?;
+    let root = decode_tree(data, 64, false, false)?.root;
     if !matches!(root, BVal::Dict(_)) {
         return Err(Error::parse("KRPC packet is not a dictionary"));
     }
@@ -885,6 +808,15 @@ pub fn parse(data: &[u8]) -> Result<KrpcMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_unsorted_duplicate_keys_and_uses_last_value() {
+        let packet = b"d1:t3:old1:y1:q1:q4:ping1:ad2:id20:abcdefghijklmnopqrste1:t3:newe";
+        let msg = parse(packet).unwrap();
+        assert_eq!(msg.transaction_id, b"new");
+        assert_eq!(msg.method, b"ping");
+        assert_eq!(msg.sender_id, *b"abcdefghijklmnopqrst");
+    }
 
     #[test]
     fn round_trips_ping_and_get_peers() {
