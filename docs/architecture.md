@@ -13,6 +13,7 @@ flowchart LR
     Torrent --> Transport["TCP, uTP (BEP 29), MSE/RC4, SOCKS5"]
     Torrent --> Discovery["Trackers (HTTP/UDP), DHT (BEP 5), PEX, LSD"]
     Torrent --> Storage["DiskManager & SHA-1 / SHA-256 Merkle Engine"]
+    Torrent --> Rust["harbour_core_rs (Codecs, Parsers, Crypto)"]
 ```
 
 ## C++ and Rust boundary
@@ -42,5 +43,5 @@ Auxiliary Rust codecs decode peer client names, GitHub release JSON (using `serd
 `HarbourApp` (`src/ui/app.hpp`, `src/ui/app*.cpp`) renders directly on Windows using Win32, Direct3D 12, Skia (`SK_GANESH`, `SK_DIRECT3D`), and Yoga Flexbox:
 
 - **Layout**: `YogaNode` (`src/ui/layout/yoga_node.hpp`) computes bounding boxes for the menu bar, toolbar, collapsible sidebar, torrent table, splitter, 5-tab bottom inspector, and status bar.
-- **Dialogs**: Secondary modal hosts (`SettingsDialog`, `AddTorrentDialog`, `CreateTorrentDialog`, `TorrentOptionsDialog`, `LabelDialog`, `RemoveTorrentDialog`, `RssDialog`, `StatisticsDialog`, `AboutDialog` under `src/ui/dialogs/`) run on owned `Win32Window` + `D3D12SkiaBackend` instances (`src/ui/platform/`).
-- **State persistence**: Window placement, splitter height, sidebar/inspector visibility, and 12-column widths/visibility persist atomically in `UiState` (`src/ui/layout/ui_state.hpp`).
+- **Dialogs**: Secondary modal hosts (`SettingsDialog`, `AddTorrentDialog`, `CreateTorrentDialog`, `TorrentOptionsDialog`, `LabelDialog`, `RemoveTorrentDialog`, `RssDialog`, `SearchDialog`, `StatisticsDialog`, `UpdateDialog`, `AboutDialog` under `src/ui/dialogs/`) run on owned `Win32Window` + `D3D12SkiaBackend` instances (`src/ui/platform/`).
+- **State persistence**: Window placement, splitter height, sidebar/inspector visibility, and 17-column widths/visibility/order (12 visible by default) persist atomically in `UiState` (`src/ui/layout/ui_state.hpp`).

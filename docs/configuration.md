@@ -31,6 +31,8 @@ Harbour writes compact crash minidumps (`.dmp`) and redacted session log reports
 
 Magnet links support BEP 53 `so=` file-index selection (`so=0,2-4`) in **Add Torrent**, background metadata arrival, and **Copy Magnet Link** when files are skipped.
 
+Open **Help > About Harbour** to copy version info, check for GitHub release updates, open the source repository, or click any shipped library to view its license text.
+
 ## State directory location
 
 By default on Windows, the desktop client stores runtime state under `%LOCALAPPDATA%\Harbour\state` (falling back to `./state` if `LOCALAPPDATA` is unset).

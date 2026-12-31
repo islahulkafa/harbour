@@ -5,7 +5,7 @@ Use `harbour_cli` (`src/cli/main.cpp`) to download torrents/magnets or generate 
 ## Download a torrent or magnet link
 
 ```text
-harbour_cli download <torrent_file|magnet_uri> [--out <dir>] [--port <n>] [--seed-seconds <n>]
+harbour_cli download <torrent_file|magnet_uri> [--out <dir>] [--port <n>] [--seed-seconds <n>] [--tcp] [--no-mse]
 ```
 
 | Flag | Description |
@@ -14,6 +14,8 @@ harbour_cli download <torrent_file|magnet_uri> [--out <dir>] [--port <n>] [--see
 | `--out <dir>` | Target download directory |
 | `--port <n>` | Listening port for incoming peer connections |
 | `--seed-seconds <n>` | Duration in seconds to keep seeding after download completes |
+| `--tcp` | Force TCP-only transport (`TransportMode::TcpOnly`) |
+| `--no-mse` | Disable MSE/RC4 encryption (`EncryptionPolicy::Disable`) |
 
 Example:
 

@@ -35,8 +35,9 @@ cmake --build build
 2. Run the unit and integration test suites via CTest (and optionally Rust checks directly):
 
 ```powershell
-cargo test --manifest-path rust/Cargo.toml
+cargo fmt --manifest-path rust/Cargo.toml --all --check
 cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path rust/Cargo.toml
 ctest --test-dir build --output-on-failure
 ```
 

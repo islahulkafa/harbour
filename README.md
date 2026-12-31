@@ -1,12 +1,13 @@
 # Harbour
 
 ![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?style=flat-square)
+![Rust](https://img.shields.io/badge/Rust-2024-DEA584?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=flat-square)
 ![Renderer](https://img.shields.io/badge/Renderer-Skia%20%2B%20D3D12-006C4C?style=flat-square)
 ![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)
 
-A native C++23 BitTorrent client for Windows featuring a Direct3D 12 + Skia GPU-accelerated desktop UI and a standalone CLI.
-Built from scratch without libtorrent, combining BEP 52 BitTorrent v2/hybrid support, uTP/MSE transport, and zero-dependency core networking.
+A native C++23 and Rust 2024 BitTorrent client for Windows featuring a Direct3D 12 + Skia GPU-accelerated desktop UI and a standalone CLI.
+Built from scratch without libtorrent, combining BEP 52 BitTorrent v2/hybrid support, uTP/MSE transport, and a `#![forbid(unsafe_code)]` Rust layer for untrusted-input parsers, codecs, and crypto primitives.
 
 ---
 
@@ -17,7 +18,7 @@ Built from scratch without libtorrent, combining BEP 52 BitTorrent v2/hybrid sup
 - **Peer & Tracker Discovery**: HTTP/HTTPS (with `gzip`/`deflate` support) and UDP trackers (BEP 15) with scrape support, Mainline DHT (BEP 5 / BEP 32 / BEP 33 scrapes / BEP 42 security / BEP 43), PEX (BEP 11), Local Service Discovery (BEP 14), UPnP/NAT-PMP, and HTTP WebSeeds (BEP 19 with backoff).
 - **Desktop Workflow & Automation**: Classic multi-pane desktop UI (Yoga Flexbox + Skia + D3D12) with Light/Dark themes, categories, tags, Auto-TMM relocation, RSS feed/rule downloader, watch folders, `.!hb` incomplete staging, queueing, Alt-Speed scheduler, lifetime statistics, post-download power actions, and fast-resume persistence.
 - **Torznab search**: [Search Prowlarr or Jackett](docs/configuration.md#torznab-search) with `Ctrl+K`, filter and sort locally, copy magnets or double-click to download.
-- **Windows desktop**: [Run in portable mode](docs/configuration.md#windows-desktop), opt into login startup or clipboard magnet prompts, track progress from the taskbar, reorder or auto-fit table columns, and filter/sort inspector tabs. Right-click the torrent header to show dates, availability, tags or save paths.
+- **Windows desktop**: [Run in portable mode](docs/configuration.md#windows-desktop), opt into login startup or clipboard magnet prompts, track progress from the taskbar, reorder or auto-fit table columns, and filter/sort inspector tabs. Right-click the torrent header to show dates, availability, tags or save paths. Includes a built-in GitHub release update checker and an About dialog with clickable third-party library licenses.
 
 ---
 
@@ -37,7 +38,7 @@ Prebuilt Windows x64 binaries are published on the [GitHub Releases](https://git
 ### Prerequisites
 
 - Windows 10/11 (x64)
-- Clang / LLVM, CMake 3.25+, Ninja, and Python 3 (for Skia dependency sync)
+- Clang / LLVM, CMake 3.25+, Ninja, Rust (`rustc` / `cargo`), and Python 3 (for Skia dependency sync)
 
 > [!NOTE]
 > Harbour links against a local static `skia.lib` built inside `third_party/skia`. Run `scripts/bootstrap-skia.ps1` once after cloning submodules before configuring CMake.
@@ -89,42 +90,8 @@ flowchart LR
     Torrent --> Transport["TCP / uTP / MSE / SOCKS5"]
     Torrent --> Discovery["Trackers (HTTP/UDP), DHT, PEX & LSD"]
     Torrent --> Storage["DiskManager & SHA-1 / SHA-256 Merkle Engine"]
+    Torrent --> Rust["harbour_core_rs (Codecs, Parsers, Crypto)"]
 ```
-
----
-
-## CLI Reference
-
-<details>
-<summary><strong>View harbour_cli commands and flags</strong></summary>
-
-### `harbour_cli download`
-
-```text
-harbour_cli download <torrent_file|magnet_uri> [--out <dir>] [--port <n>] [--seed-seconds <n>]
-```
-
-| Flag | Description |
-| :--- | :--- |
-| `--out <dir>` | Target download directory |
-| `--port <n>` | Listening port for incoming peer connections |
-| `--seed-seconds <n>` | Duration in seconds to keep seeding after completion |
-
-### `harbour_cli create`
-
-```text
-harbour_cli create <source_path> --out <file.torrent> [--format hybrid|v2|v1] [--piece-length <bytes>] [--tracker <url>] [--private]
-```
-
-| Flag | Description |
-| :--- | :--- |
-| `--out <file.torrent>` | Output `.torrent` file path |
-| `--format hybrid\|v2\|v1` | Torrent metadata format (defaults to `hybrid`) |
-| `--piece-length <bytes>` | Explicit piece size in bytes (power of two; `0` for auto) |
-| `--tracker <url>` | Add an announce tracker URL (repeatable) |
-| `--private` | Mark torrent as private (disables DHT, PEX, and LSD) |
-
-</details>
 
 ---
 
