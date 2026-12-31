@@ -26,7 +26,7 @@ void Session::RegeneratePeerId() {
     if (settings_.anonymous_mode) {
         (void)FillRandomBytes(local_peer_id_);
     } else {
-        const std::string prefix = "-HB0001-";
+        const std::string prefix = "-HB0002-";
         std::memcpy(local_peer_id_.data(), prefix.data(), 8U);
         (void)FillRandomBytes(std::span<std::byte>(local_peer_id_.data() + 8U, 12U));
     }

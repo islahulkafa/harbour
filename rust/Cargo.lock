@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "harbour_core_rs"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "flate2",
  "num-bigint",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "harbour_ffi"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "harbour_core_rs",
 ]

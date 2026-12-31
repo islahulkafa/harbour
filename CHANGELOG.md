@@ -2,6 +2,17 @@
 
 All notable changes to Harbour are documented in this file.
 
+## [0.0.2] - 2026-12-31
+
+### Added
+- **Rust Core & Codec Workspace (`rust/`)**: Migrated bencode, compression, crypto, torrent metadata, magnets, fast-resume, peer/extension/uTP/KRPC/tracker/HTTP/proxy/LAN codecs, URL/IP-filter/RSS/Torznab parsers, update checker, peer client IDs, and single-instance IPC framing to safe Rust (`#![forbid(unsafe_code)]`) behind a panic-safe `harbour_ffi` staticlib.
+- **Privacy, Proxy & Completion Controls**: Expanded privacy/proxy/preallocation options and added post-download completion actions.
+- **RSS & About Dialog**: Enhanced the RSS UI with temporary download error details on failure, and redesigned the About Harbour dialog with clickable shipped-library license views.
+
+### Changed
+- Hardened HTTP proxy handling, storage/tracker integration tests, and loopback seeder readiness checks.
+- Upgraded CI and Release workflows to LLVM 22+ and updated README and documentation for the current codebase.
+
 ## [0.0.1] - 2026-12-16
 
 Initial public release of Harbour, a native Windows C++23 BitTorrent client built with Direct3D 12, Skia, and Yoga Flexbox.

@@ -5,7 +5,7 @@
 
 TEST(SmokeTest, CoreVersionMatchesBuildVersion) {
     EXPECT_EQ(harbour::CoreVersion(), HARBOUR_VERSION_STRING);
-    EXPECT_EQ(harbour::CoreVersion(), "0.0.1");
+    EXPECT_EQ(harbour::CoreVersion(), "0.0.2");
 }
 
 TEST(SmokeTest, YogaLayoutComputesNodeWidth) {
